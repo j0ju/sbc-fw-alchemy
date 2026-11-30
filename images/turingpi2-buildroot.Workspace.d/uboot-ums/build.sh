@@ -7,7 +7,10 @@
 # Runs inside the img-mangler container with the turingpi2-buildroot volume
 # mounted at /workspace and the repository mounted at /src.
 #
-# usage: build.sh <eMMC|NVMe> <output directory>
+# usage: build.sh <eMMC|NVMe|Linux> <output directory>
+#
+# Linux: U-Boot that `bootm`s a kernel FIT appended to its own usb472 payload,
+#        see linux-ums/build-fit.sh, instead of running ums itself.
 #
 # see docs/TuringPi2-Alpine/RK1-Storage-Gadget-PoC.md
 set -eu
@@ -29,11 +32,25 @@ RKBIN_DIR="$W/rkbin"
 BUILD_DIR="$W/build-$VARIANT"
 FRAGMENT="$W/ums-$VARIANT.config"
 
+# Linux variant: the kernel FIT is appended to usb472 at KERNEL_FIT_ADDR (the
+# boot ROM loads usb472 to DRAM address 0). SPL's own U-Boot FIT and U-Boot
+# proper are moved above the kernel FIT area, so they do not overwrite it.
+KERNEL_FIT_ADDR=0x00200000
+EXTRA_CONFIG=
+BOOTDELAY=1
 case "$VARIANT" in
   eMMC ) BOOTCMD="echo === UMS eMMC ===; ums 0 mmc 0" ;;
   NVMe ) BOOTCMD="echo === UMS NVMe ===; pci enum; nvme scan; nvme info; ums 0 nvme 0" ;;
+  Linux )
+    BOOTCMD="echo === RK1 storage gadget kernel ===; bootm $KERNEL_FIT_ADDR"
+    EXTRA_CONFIG="CONFIG_SPL_LOAD_FIT_ADDRESS=0x03000000
+CONFIG_TEXT_BASE=0x03400000
+CONFIG_USE_BOOTARGS=y
+CONFIG_BOOTARGS=\"earlycon quiet maxcpus=4 ums.devices=auto ums.ro=1\""
+    BOOTDELAY=0
+    ;;
   * )
-    echo "E: usage: $0 <eMMC|NVMe> <output directory>" >&2
+    echo "E: usage: $0 <eMMC|NVMe|Linux> <output directory>" >&2
     exit 1
     ;;
 esac
@@ -76,8 +93,9 @@ CONFIG_ROCKCHIP_MASKROM_IMAGE=y
 CONFIG_CMD_USB_MASS_STORAGE=y
 CONFIG_USE_BOOTCOMMAND=y
 CONFIG_BOOTCOMMAND="$BOOTCMD"
-CONFIG_BOOTDELAY=1
+CONFIG_BOOTDELAY=$BOOTDELAY
 EOF
+[ -z "$EXTRA_CONFIG" ] || echo "$EXTRA_CONFIG" >> "$FRAGMENT"
 
 rm -rf "$BUILD_DIR"
 cd "$UBOOT_DIR"

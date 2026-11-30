@@ -27,13 +27,14 @@ D=/dev/sda
 up() { cut -d" " -f1 /proc/uptime; }
 dt() { awk "BEGIN { printf \"%.2f\", $2 - $1 }"; }
 
-if [ -b "$D" ]; then
-  echo "E: $D already exists, detach other USB storage first" >&2
-  exit 1
-fi
-
 tpi power off -n "$NODE" > /dev/null
 sleep 3
+# a previous gadget run of this node disappears with the power off
+for i in $(seq 1 25); do [ -b "$D" ] || break; sleep 0.2; done
+if [ -b "$D" ]; then
+  echo "E: $D still exists, detach other USB storage first" >&2
+  exit 1
+fi
 tpi usb flash -n "$NODE" --bmc > /dev/null
 
 t0=$(up)
