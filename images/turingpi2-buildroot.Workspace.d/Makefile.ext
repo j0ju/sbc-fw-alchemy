@@ -10,3 +10,23 @@ input/turingpi2-buildroot.tar: \
 	.deps/turingpi2-buildroot.workspace \
 
 		$(Q) ./bin/img-mangler -w /workspace --init --name "make-$$( basename $(@:.tar=) )" -e HOME=/workspace -v $(NAME_PFX)$(NAME)-$$( basename $(@:.tar=) ):/workspace sh /src/$< && : >> $@ || rm -f $@
+
+# Maskrom (USB) loadable mainline U-Boot for RK1, exporting a block device as
+# USB mass storage to the BMC, see docs/TuringPi2-Alpine/RK1-Storage-Gadget-PoC.md
+TURINGPI2_RK1_UBOOT_UMS_VARIANTS := eMMC NVMe
+TURINGPI2_RK1_UBOOT_UMS_TARGETS := $(addprefix output/turingpi2-rk1-uboot-ums-,$(TURINGPI2_RK1_UBOOT_UMS_VARIANTS))
+
+turingpi2-rk1-uboot-ums: $(TURINGPI2_RK1_UBOOT_UMS_TARGETS)
+
+$(TURINGPI2_RK1_UBOOT_UMS_TARGETS): output/turingpi2-rk1-uboot-ums-%: \
+	images/turingpi2-buildroot.Workspace.d/uboot-ums/build.sh \
+	images/turingpi2-buildroot.Workspace.d/uboot-ums/rkboot_pack.py \
+	images/turingpi2-buildroot.Workspace.d/uboot-ums/bmc-ums-run.sh \
+	.deps/img-mangler.built \
+	.deps/turingpi2-buildroot.volume \
+
+		$(E) "U-BOOT UMS $@"
+		$(Q) mkdir -p output
+		$(Q) ./bin/img-mangler -w /workspace --init --name "make-turingpi2-rk1-uboot-ums-$*" -e HOME=/workspace -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh /src/$< $* /src/$@ || { rm -rf $@; exit 1; }
+
+.PHONY: turingpi2-rk1-uboot-ums
