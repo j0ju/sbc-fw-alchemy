@@ -1,0 +1,32 @@
+From: J0erg Jungermann <jj@borkum.net>
+Subject: [PATCH] lib/zstd: build with -O2 and without -mstrict-align on arm64
+
+U-Boot builds with -Os and, on arm64, with -mstrict-align. The zstd decoder's
+hot paths use 8/16 byte (unaligned) loads and copies, which -mstrict-align
+turns into byte loops / calls to the generic memcpy. Decompressing a 15 MB
+arm64 Image on a RK3588 (A55) took ~1.6 s, gzip takes ~0.25 s.
+zstd decompression (bootm) runs with MMU and caches enabled, where unaligned
+accesses to normal memory are fine.
+
+---
+ lib/zstd/Makefile | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/lib/zstd/Makefile b/lib/zstd/Makefile
+index 2003e184..405535c9 100644
+--- a/lib/zstd/Makefile
++++ b/lib/zstd/Makefile
+@@ -8,6 +8,13 @@
+ # in the COPYING file in the root directory of this source tree).
+ # You may select, at your option, one of the above-listed licenses.
+ # ################################################################
++# speed over size: the decoder is unusably slow with -Os and -mstrict-align
++# (hot paths use 8/16 byte unaligned loads/copies, which become byte loops).
++# Decompression only runs with MMU and caches on (bootm), unaligned access is fine there.
++# -mstrict-align comes via PLATFORM_CPPFLAGS, appended to ccflags-y by Makefile.build.
++ccflags-y += -O2
++ccflags-remove-$(CONFIG_ARM64) += -mstrict-align
++
+ obj-y += zstd_decompress.o
+ obj-y += zstd_common.o
+ 

@@ -22,6 +22,7 @@ $(TURINGPI2_RK1_UBOOT_UMS_TARGETS) output/turingpi2-rk1-uboot-ums-Linux: output/
 	images/turingpi2-buildroot.Workspace.d/uboot-ums/build.sh \
 	images/turingpi2-buildroot.Workspace.d/uboot-ums/rkboot_pack.py \
 	images/turingpi2-buildroot.Workspace.d/uboot-ums/bmc-ums-run.sh \
+	$(wildcard images/turingpi2-buildroot.Workspace.d/uboot-ums/patches/*.patch) \
 	.deps/img-mangler.built \
 	.deps/turingpi2-buildroot.volume \
 
@@ -36,6 +37,8 @@ $(TURINGPI2_RK1_UBOOT_UMS_TARGETS) output/turingpi2-rk1-uboot-ums-Linux: output/
 #   output/turingpi2-rk1-uboot-ums-Linux   U-Boot that bootm's the appended kernel FIT
 #   output/turingpi2-rk1-linux-ums         combined loader for `rkdeveloptool db`
 LINUX_UMS_D := images/turingpi2-buildroot.Workspace.d/linux-ums
+# kernel compression in the FIT: zstd | lzma | gzip
+TURINGPI2_RK1_LINUX_UMS_COMP ?= zstd
 
 turingpi2-rk1-linux-ums: output/turingpi2-rk1-linux-ums
 
@@ -59,6 +62,6 @@ output/turingpi2-rk1-linux-ums: \
 	output/turingpi2-rk1-uboot-ums-Linux \
 
 		$(E) "LINUX UMS LOADER $@"
-		$(Q) ./bin/img-mangler -w /workspace --init --name "make-turingpi2-rk1-linux-ums" -e HOME=/workspace -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh /src/$< /src/output/turingpi2-rk1-linux-ums-kernel /src/output/turingpi2-rk1-uboot-ums-Linux /src/$@ || { rm -rf $@; exit 1; }
+		$(Q) ./bin/img-mangler -w /workspace --init --name "make-turingpi2-rk1-linux-ums" -e HOME=/workspace -e KERNEL_COMP=$(TURINGPI2_RK1_LINUX_UMS_COMP) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh /src/$< /src/output/turingpi2-rk1-linux-ums-kernel /src/output/turingpi2-rk1-uboot-ums-Linux /src/$@ || { rm -rf $@; exit 1; }
 
 .PHONY: turingpi2-rk1-uboot-ums turingpi2-rk1-linux-ums

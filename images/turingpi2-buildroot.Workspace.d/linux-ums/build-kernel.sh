@@ -17,7 +17,6 @@ SRC="$(cd "${0%/*}" && pwd)"
 
 ARMBIAN=/src/input/armbian
 KSRC_ARMBIAN="${KSRC_ARMBIAN:-$( ls -d $ARMBIAN/cache/sources/linux-kernel-worktree/*__rockchip64__arm64 2> /dev/null | sort -V | tail -1 )}"
-KCONFIG_ARMBIAN="${KCONFIG_ARMBIAN:-$ARMBIAN/config/kernel/linux-rockchip64-current.config}"
 
 W=/workspace/linux-ums
 KSRC="$W/src"
@@ -27,9 +26,9 @@ if [ -z "$OUT" ]; then
   echo "E: usage: $0 <output directory>" >&2
   exit 1
 fi
-if [ ! -f "$KSRC_ARMBIAN/Makefile" ] || [ ! -f "$KCONFIG_ARMBIAN" ]; then
-  echo "E: Armbian current kernel sources or config not found, build Armbian first (lib/Armbian.Makefile)" >&2
-  echo "   KSRC_ARMBIAN=$KSRC_ARMBIAN KCONFIG_ARMBIAN=$KCONFIG_ARMBIAN" >&2
+if [ ! -f "$KSRC_ARMBIAN/Makefile" ]; then
+  echo "E: Armbian current kernel sources not found, build Armbian first (lib/Armbian.Makefile)" >&2
+  echo "   KSRC_ARMBIAN=$KSRC_ARMBIAN" >&2
   exit 1
 fi
 
@@ -55,11 +54,9 @@ rsync -a --delete \
   "$KSRC_ARMBIAN/" "$KSRC/"
 make -s -C "$KSRC" mrproper
 
-#- config: Armbian current without any modules + fragment
-#  with CONFIG_MODULES=n, Kconfig would promote all =m symbols to =y, so drop them first
-sed -E 's/^(CONFIG_[A-Za-z0-9_]+)=m$/# \1 is not set/' "$KCONFIG_ARMBIAN" > "$KBUILD/.config"
-"$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KBUILD" "$KBUILD/.config" "$SRC/kernel.config" > /dev/null
-make -s -C "$KSRC" O="$KBUILD" ARCH=arm64 olddefconfig
+#- config: allnoconfig + fragment (everything not in the fragment stays off)
+rm -f "$KBUILD/.config"
+make -s -C "$KSRC" O="$KBUILD" ARCH=arm64 KCONFIG_ALLCONFIG="$SRC/kernel.config" allnoconfig
 
 # verify every requested option made it into .config
 grep -E '^(CONFIG_[A-Z0-9_]+=|# CONFIG_[A-Z0-9_]+ is not set)' "$SRC/kernel.config" | while read -r opt; do
@@ -81,7 +78,7 @@ cp "$KBUILD/.config" "$OUT/kernel.config"
 cat > "$OUT/VERSION" << EOF
 kernel:   $(make -s -C "$KSRC" O="$KBUILD" kernelrelease)
 source:   $KSRC_ARMBIAN
-config:   $KCONFIG_ARMBIAN + linux-ums/kernel.config
+config:   allnoconfig + linux-ums/kernel.config
 EOF
 
 if [ -n "${OWNER:-}" ]; then

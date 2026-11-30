@@ -45,6 +45,10 @@ case "$VARIANT" in
     BOOTCMD="echo === RK1 storage gadget kernel ===; bootm $KERNEL_FIT_ADDR"
     EXTRA_CONFIG="CONFIG_SPL_LOAD_FIT_ADDRESS=0x03000000
 CONFIG_TEXT_BASE=0x03400000
+CONFIG_ZSTD=y
+# CONFIG_ZSTD_LIB_MINIFY is not set
+# CONFIG_CMD_UNLZ4 is not set
+# CONFIG_LZ4 is not set
 CONFIG_USE_BOOTARGS=y
 CONFIG_BOOTARGS=\"earlycon quiet maxcpus=4 ums.devices=auto ums.ro=1\""
     BOOTDELAY=0
@@ -78,6 +82,15 @@ if [ ! -d "$UBOOT_DIR/.git" ]; then
   rm -rf "$UBOOT_DIR"
   git -c advice.detachedHead=false clone -q --depth 1 -b "$UBOOT_TAG" "$UBOOT_REPO" "$UBOOT_DIR"
 fi
+#- local patches, applied once (idempotent)
+for p in "$SRC"/patches/*.patch; do
+  [ -f "$p" ] || continue
+  if git -C "$UBOOT_DIR" apply --check --reverse "$p" 2> /dev/null; then
+    : # already applied
+  else
+    git -C "$UBOOT_DIR" apply "$p"
+  fi
+done
 if [ ! -d "$RKBIN_DIR/.git" ]; then
   rm -rf "$RKBIN_DIR"
   git clone -q --depth 1 --filter=blob:none --sparse "$RKBIN_REPO" "$RKBIN_DIR"
