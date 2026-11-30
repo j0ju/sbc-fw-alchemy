@@ -265,6 +265,11 @@ CONFIG_ATOMIC64_SELFTEST=y
 CONFIG_THUMB2_KERNEL=y
 # CONFIG_OABI_COMPAT is not set
 
+#- IPv6 without tunnel drivers: no sit0 (6in4, enabled by default) and no ip6tnl0 (IP-in-IPv6,
+#  enabled upstream); both create a fallback device in every network namespace
+# CONFIG_IPV6_SIT is not set
+# CONFIG_IPV6_TUNNEL is not set
+
 #- BPF
 CONFIG_BPF_SYSCALL=y
 CONFIG_BPF_JIT=y
