@@ -1,5 +1,5 @@
 # (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
-# meta: onestep
+# meta: #onestep
 
 FROM sbc:turingpi2-buildroot AS donor
 FROM sbc:armv7-alpine-3.24
@@ -8,7 +8,7 @@ COPY --from=donor /target/boot        /target/boot
 COPY --from=donor /target/lib/modules /target/lib/modules
 
 # add pre-build bmcd suite
-COPY input/artifacts/turingpi2-alpine-bmcd.tar.zst /
+#COPY input/artifacts/turingpi2-alpine-bmcd.tar.zst /
 #COPY input/artifacts/turingpi2-alpine-rkdevelop.tar.zst /
 
 # populate modules and boot from vanilla
