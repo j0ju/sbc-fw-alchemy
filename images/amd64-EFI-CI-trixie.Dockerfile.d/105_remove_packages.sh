@@ -9,6 +9,7 @@ set -x
 chroot "$DST" \
   apt-get remove --purge -y \
     dhcpcd dhcpcd-base \
+    grub-cloud-amd64 \
     \
   #
 #
