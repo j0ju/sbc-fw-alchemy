@@ -1,0 +1,3 @@
+#- if bond and dummy is compiled into the kernel delete initial devices
+  ip link del bond0 2> /dev/null || :
+  ip link del dummy0 2> /dev/null || :

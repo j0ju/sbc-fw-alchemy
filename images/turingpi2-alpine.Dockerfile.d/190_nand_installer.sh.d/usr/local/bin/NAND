@@ -367,20 +367,20 @@ EOF
 CMD="${1:-}"
 shift 2> /dev/null || :
 case "$CMD" in
-  unlock | u )       unlock "$@" ;;
-  lock   | l )       lock "$@" ;;
+  unlock | u )         unlock "$@" ;;
+  lock   | l )         lock "$@" ;;
 
-  status | st )      status "$@" ;;
-  flash | fl )       flash "$@" ;;
+  status | stat | st ) status "$@" ;;
+  flash | fl )         flash "$@" ;;
 
-  attach | a )       attach "$@" ;;
-  detach | d )       detach "$@" ;;
+  attach | a )         attach "$@" ;;
+  detach | d )         detach "$@" ;;
 
-  sync )             sync_config "$@" ;;
-  backup )           backup_overlay "$@" ;;
+  sync )               sync_config "$@" ;;
+  backup )             backup_overlay "$@" ;;
 
-  "" )               help ; status ;;
-  -h | --help )      help ;;
+  "" )                 help ; status ;;
+  -h | --help )        help ;;
 esac
 
 # vim: foldmethod=indent ft=shell
