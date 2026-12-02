@@ -41,6 +41,11 @@ PKGS="$PKGS
   btrfs-progs
   libevdev-tools
   linux-tools-gpio
+
+  screen
+  keepalived
+
+  bird2
 "
 
 PKGS="$PKGS

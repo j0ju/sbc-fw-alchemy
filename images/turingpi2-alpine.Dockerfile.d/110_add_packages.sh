@@ -34,15 +34,12 @@ PKGS="$PKGS
 PKGS="$PKGS
   avahi avahi-tools
   rdnssd
-  keepalived
-  bird2
 " # EO PKGS
 
 # user convinience and debugging extras
 PKGS="$PKGS
   vim
   tmux
-  screen
   minicom
   picocom
   pv

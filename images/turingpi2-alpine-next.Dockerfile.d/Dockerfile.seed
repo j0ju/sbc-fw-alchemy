@@ -3,8 +3,9 @@
 FROM sbc:turingpi2-alpine
 
 # add pre-build bmcd suite
-#COPY input/artifacts/turingpi2-alpine-bmcd.tar.zst /
-#COPY input/artifacts/turingpi2-alpine-rkdevelop.tar.zst /
-#COPY input/artifacts/turingpi2-alpine-rpiboot.tar.zst /
+COPY input/artifacts/turingpi2-alpine-bmcd.tar.zst /
+# add some dev tools for RK1 and CM4
+COPY input/artifacts/turingpi2-alpine-rkdevelop.tar.zst /
+COPY input/artifacts/turingpi2-alpine-rpiboot.tar.zst /
 
 #RECIPE alpine/keepalived
