@@ -1,0 +1,79 @@
+-- LICENSE: GPL v2, see LICENSE
+-- (C) 2026 Joerg Jungermann
+--
+-- Board profiles: everything that differs between Turing Pi 2 revisions is
+-- data in here, the logic in ops.lua does not branch on the revision.
+-- Source: BMC-Firmware tp2bmc/board/tp2bmc/sun8i-t113s-turing-pi2-v2.{4,5}.dts
+-- and bmcd hal/power_controller.rs (sequencing, latch shadow layout).
+
+local board = {}
+
+local common = {
+  nodes = 4,
+  -- regulator-output (userspace consumer), "enabled" | "disabled"
+  regulator = "/sys/bus/platform/devices/node%d-power/state",
+  -- line on the "nodes" gpio-aggregator chip, logical value 1 = enabled
+  -- (the active-low inversion is done by the aggregator, as in bmcd)
+  en_line = "node%d-en",
+  -- bmcd: wait between regulator and enable line
+  settle_ms = 100,
+  leds = {
+    power = { "/sys/class/leds/fp::power/brightness", "/sys/class/leds/fp:sys/brightness" },
+    status = { "/sys/class/leds/fp::status/brightness", "/sys/class/leds/fp:reset/brightness" },
+  },
+}
+
+local function profile(extra)
+  local p = {}
+  for k, v in pairs(common) do p[k] = v end
+  for k, v in pairs(extra) do p[k] = v end
+  return p
+end
+
+board.profiles = {
+  -- no latch: enable lines are SoC pins PD8..PD11
+  v2_4 = profile {
+    name = "v2_4",
+    model = "Turing Pi 2 (v2.4)",
+  },
+  -- enable lines and rails go through a gpio-latch, its shadow word is kept
+  -- in SoC SRAM across a warm BMC reboot (cleared by the SPL on cold boot)
+  v2_5 = profile {
+    name = "v2_5",
+    model = "Turing Pi 2 (v2.5)",
+    latch = {
+      dir = "/sys/bus/platform/devices/gpio-latch",
+      atx_bit = 0,
+      node1_en_bit = 8, -- node n is bit 8 - (n - 1), active low
+    },
+  },
+}
+
+-- picks the profile from the device tree model string
+-- override with BMCLI_BOARD=v2_4|v2_5
+function board.detect(hal)
+  local forced = os.getenv("BMCLI_BOARD")
+  if forced and forced ~= "" then
+    local p = board.profiles[forced]
+    if not p then
+      return nil, { errmsg = "unknown BMCLI_BOARD '" .. forced .. "', use v2_4 or v2_5", exitcode = 2 }
+    end
+    return p
+  end
+  local model = hal.read("/proc/device-tree/model")
+  if not model then
+    return nil, { errmsg = "cannot read /proc/device-tree/model, set BMCLI_BOARD", exitcode = 2 }
+  end
+  model = model:gsub("%z", "")
+  if model:find("Turing Pi 2", 1, true) then
+    if model:find("v2.4", 1, true) then
+      return board.profiles.v2_4
+    end
+    return board.profiles.v2_5 -- v2.5, v2.5.1
+  end
+  return nil, { errmsg = "unsupported board '" .. model .. "', set BMCLI_BOARD", exitcode = 2 }
+end
+
+return board
+
+-- vim: ts=2 et sw=2 ft=lua

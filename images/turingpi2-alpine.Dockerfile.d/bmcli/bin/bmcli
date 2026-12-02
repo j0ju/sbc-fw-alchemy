@@ -1,0 +1,25 @@
+#!/usr/bin/env lua5.4
+-- LICENSE: GPL v2, see LICENSE
+-- (C) 2026 Joerg Jungermann
+--
+-- bmcli - board management CLI for the Turing Pi 2 BMC
+-- Modules are searched in BMCLI_LIB, then <dir of this script>/../lib
+-- (repo layout bin/ + lib/, installed layout /usr/bin + /usr/lib/bmcli).
+
+local dir = (arg and arg[0] or ""):match("^(.*)/[^/]*$") or "."
+local lib = os.getenv("BMCLI_LIB") or (dir .. "/../lib")
+package.path = lib .. "/?.lua;" .. package.path
+
+local cli = require("bmcli.cli")
+local ok, rs, err = pcall(cli.main, arg)
+if not ok then
+  io.stderr:write("E: internal error: ", tostring(rs), "\n")
+  os.exit(3)
+end
+if err then
+  io.stderr:write("E: ", tostring(err.errmsg), "\n")
+  os.exit(err.exitcode or 1)
+end
+os.exit(0)
+
+-- vim: ts=2 et sw=2 ft=lua

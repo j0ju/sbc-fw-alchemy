@@ -1,0 +1,145 @@
+#!/bin/sh
+# LICENSE: GPL v2, see LICENSE
+# (C) 2026 Joerg Jungermann
+#
+# bmc-kexec - reboot the BMC with kexec, keeping the node power state
+#
+# A normal reboot resets the SoC, so on v2.4 the node power rails go off.
+# kexec skips the reset, but the next kernel would still switch every
+# regulator-fixed rail off when it probes it, unless its node has
+# "regulator-boot-on". So the next kernel gets the device tree the running
+# one booted with, plus "regulator-boot-on" on every node power rail that
+# is enabled now, and on the enabled supplies of those rails (atx-psu).
+#
+#   bmc-kexec dtb OUT      write that device tree to OUT, show what is kept
+#   bmc-kexec kernel OUT   write the kernel of the booted FIT config to OUT
+#   bmc-kexec load         load kernel and device tree with kexec -l
+#   bmc-kexec reboot       load, then shut down and kexec (openrc-shutdown -K)
+#   bmc-kexec exec         load, then kexec -e at once, no clean shutdown
+#
+# Needs: dtc (fdtget, fdtput), u-boot-tools (dumpimage), kexec-tools, and a
+# kernel with CONFIG_KEXEC.
+
+set -eu
+PS4="${0##*/}: "
+
+: "${BMC_KEXEC_FDT:=/sys/firmware/fdt}"
+# the FIT of the rootfs booted next (OS update switches CURRENT)
+: "${BMC_KEXEC_ITB:=/rom/mnt/boot/turing-pi2.itb}"
+: "${BMC_KEXEC_REGULATORS:=/sys/class/regulator}"
+: "${BMC_KEXEC_BOOTCONF:=}"
+: "${BMC_KEXEC_CMDLINE:=}"
+: "${TMPDIR:=/tmp}"
+
+die()  { echo "E: $*" >&2; exit 1; }
+info() { echo "I: $*"; }
+
+need() {
+  for c in "$@"; do
+    command -v "$c" > /dev/null || die "$c missing (apk add dtc u-boot-tools kexec-tools)"
+  done
+}
+
+# regulators (sysfs dirs) to keep: every enabled rail feeding a nodeN-power
+# consumer, then the enabled supplies of what is already kept
+keep_list() {
+  r="$BMC_KEXEC_REGULATORS"
+  keep=
+  for d in "$r"/regulator.*; do
+    [ "$(cat "$d/state" 2> /dev/null)" = enabled ] || continue
+    for l in "$d"/node[1-4]-power-vout; do
+      [ -e "$l" ] || [ -L "$l" ] || continue
+      keep="$keep ${d##*/}"
+      break
+    done
+  done
+  # follow the supply chain: a supply has a link "<consumer rdev>-SUPPLY"
+  todo="$keep"
+  while [ -n "$todo" ]; do
+    next=
+    for k in $todo; do
+      for d in "$r"/regulator.*; do
+        [ -L "$d/$k-SUPPLY" ] || continue
+        case " $keep " in *" ${d##*/} "*) continue ;; esac
+        [ "$(cat "$d/state" 2> /dev/null)" = enabled ] || continue
+        keep="$keep ${d##*/}"
+        next="$next ${d##*/}"
+      done
+    done
+    todo="$next"
+  done
+  echo $keep
+}
+
+# DT path of a regulator sysfs dir, from its of_node link
+of_path() {
+  p="$(readlink "$BMC_KEXEC_REGULATORS/$1/of_node")" || return 1
+  echo "/${p#*/devicetree/base/}"
+}
+
+make_dtb() {
+  out="$1"
+  need fdtget fdtput
+  [ -r "$BMC_KEXEC_FDT" ] || die "cannot read $BMC_KEXEC_FDT"
+  cp "$BMC_KEXEC_FDT" "$out"
+  # marker, so the next system can tell it was started by bmc-kexec
+  fdtput -t s "$out" /chosen bmc-kexec "$(date -u +%s)" || die "fdtput failed on $out"
+  n=0
+  for k in $(keep_list); do
+    p="$(of_path "$k")" || die "$k has no of_node"
+    # no value: a boolean property, the kernel warns about one with a value
+    fdtput "$out" "$p" regulator-boot-on || die "fdtput $p failed"
+    info "keep on: $p ($(cat "$BMC_KEXEC_REGULATORS/$k/name" 2> /dev/null))"
+    n=$((n + 1))
+  done
+  [ $n -gt 0 ] || info "no node power rail is on, nothing to keep"
+}
+
+# kernel of the FIT configuration U-Boot booted
+extract_kernel() {
+  out="$1"
+  need fdtget dumpimage
+  itb="$BMC_KEXEC_ITB"
+  [ -r "$itb" ] || die "cannot read $itb"
+  conf="$BMC_KEXEC_BOOTCONF"
+  if [ -z "$conf" ]; then
+    f=/sys/firmware/devicetree/base/chosen/u-boot,bootconf
+    [ -r "$f" ] && conf="$(tr -d '\0' < "$f")"
+  fi
+  [ -n "$conf" ] || conf="$(fdtget "$itb" /configurations default)"
+  conf="${conf%%#*}"
+  kname="$(fdtget "$itb" "/configurations/$conf" kernel)" || die "no kernel in FIT config '$conf'"
+  i=0
+  for img in $(fdtget -l "$itb" /images); do
+    if [ "$img" = "$kname" ]; then
+      dumpimage -T flat_dt -p $i -o "$out" "$itb" > /dev/null || die "dumpimage failed"
+      info "kernel: $kname (FIT config $conf)"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  die "kernel image '$kname' not found in $itb"
+}
+
+load() {
+  need kexec
+  [ -e /proc/sys/kernel/kexec_load_disabled ] || die "kernel without kexec (CONFIG_KEXEC)"
+  dir="$(mktemp -d "$TMPDIR/bmc-kexec.XXXXXX")"
+  trap 'rm -rf "$dir"' EXIT
+  extract_kernel "$dir/zImage"
+  make_dtb "$dir/dtb"
+  cmdline="${BMC_KEXEC_CMDLINE:-$(cat /proc/cmdline)}"
+  kexec -l "$dir/zImage" --dtb="$dir/dtb" --command-line="$cmdline" || die "kexec -l failed"
+  info "loaded, cmdline: $cmdline"
+}
+
+case "${1:-}" in
+  dtb )    [ $# = 2 ] || die "usage: ${0##*/} dtb OUT"; make_dtb "$2" ;;
+  kernel ) [ $# = 2 ] || die "usage: ${0##*/} kernel OUT"; extract_kernel "$2" ;;
+  load )   load ;;
+  reboot ) load; exec openrc-shutdown -K now ;;
+  exec )   load; sync; exec kexec -e ;;
+  * )      sed -n '5,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac
+
+# vim: ts=2 sw=2 et ft=sh

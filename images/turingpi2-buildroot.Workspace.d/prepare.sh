@@ -16,17 +16,37 @@ ulimit -n 1024
 # /root is volatile
 cd /workspace
 
-if [ ! -d bmc-firmware ]; then
-  #git clone https://github.com/turing-machines/BMC-Firmware.git bmc-firmware
-  #git clone https://github.com/j0ju/turing-pi-bmc-firmware.git bmc-firmware
-  git clone https://github.com/excavador-turing/BMC-Firmware.git bmc-firmware
-  cd bmc-firmware
+#- BMC-Firmware tree, pinned: our defconfigs below reference its patch dirs
+#  (tp2bmc/patches/linux/{generic,net-dsa,tp2}) and its buildroot version,
+#  so an old checkout must be moved to this revision before they are copied in
+#BMC_FIRMWARE_URL=https://github.com/turing-machines/BMC-Firmware.git
+#BMC_FIRMWARE_URL=https://github.com/j0ju/turing-pi-bmc-firmware.git
+BMC_FIRMWARE_URL="${BMC_FIRMWARE_URL:-https://github.com/excavador-turing/BMC-Firmware.git}"
 
-  #- prepare /workspace/bmc-firmware/buildroot
+# 2026-11-26 master: Linux 6.18.63, buildroot 2025.02.17
+#BMC_FIRMWARE_REV="${BMC_FIRMWARE_REV:-efd9d51e816932ac306f3b6db05c42a48e101184}"
+
+BMC_FIRMWARE_REV="${BMC_FIRMWARE_REV:-HEAD}"
+
+if [ ! -d bmc-firmware/.git ]; then
+  git clone "$BMC_FIRMWARE_URL" bmc-firmware || exit 1
+fi
+cd bmc-firmware
+if [ "$(git rev-parse HEAD)" != "$BMC_FIRMWARE_REV" ]; then
+  git cat-file -e "$BMC_FIRMWARE_REV^{commit}" 2> /dev/null ||
+    git fetch "$BMC_FIRMWARE_URL" "$BMC_FIRMWARE_REV" ||
+    git fetch "$BMC_FIRMWARE_URL" || exit 1
+  # -f: the defconfigs installed below overwrite tracked files
+  git checkout -f --detach "$BMC_FIRMWARE_REV" || exit 1
+fi
+
+#- prepare /workspace/bmc-firmware/buildroot, again after a revision change,
+#  as the buildroot version (and its patches) come with the revision.
+#  configure.sh replaces buildroot/ including output/: a full rebuild
+if [ ! -d buildroot ] || [ "$(cat .git/sbc-configured-rev 2> /dev/null)" != "$BMC_FIRMWARE_REV" ]; then
   chmod 755 ./tp2bmc/scripts/*.sh
-  ./scripts/configure.sh
-else
-  cd bmc-firmware
+  ./scripts/configure.sh || exit 1
+  echo "$BMC_FIRMWARE_REV" > .git/sbc-configured-rev
 fi
 
 #- patch kernel, uboot and buildroot config

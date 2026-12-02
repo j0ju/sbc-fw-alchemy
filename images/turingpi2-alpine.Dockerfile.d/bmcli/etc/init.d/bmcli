@@ -1,0 +1,39 @@
+#!/sbin/openrc-run
+# LICENSE: GPL v2, see LICENSE
+# (C) 2026 Joerg Jungermann
+#
+# Restores the node power state on boot and syncs the front panel LEDs.
+# Saves the state on shutdown. Not a daemon: bmcli keeps no line requested.
+
+description="Turing Pi 2 node power state restore/save"
+
+: "${BMCLI:=/usr/bin/bmcli}"
+: "${BMCLI_RESTORE_OPTS:=}"
+: "${BMCLI_SAVE_ON_STOP:=yes}"
+
+depend() {
+  need sysfs dev localmount
+  after modules mdev hwdrivers
+  use logger
+}
+
+start() {
+  # bmcd applies its own state and holds the node lines, both would fight
+  if rc-update show default 2> /dev/null | grep -qw bmcd; then
+    ewarn "bmcd is enabled, not restoring node power with bmcli"
+    return 0
+  fi
+  ebegin "Restoring node power state"
+  $BMCLI board restore $BMCLI_RESTORE_OPTS
+  rc=$?
+  $BMCLI board sync > /dev/null
+  eend $rc "bmcli board restore failed"
+}
+
+stop() {
+  [ "$BMCLI_SAVE_ON_STOP" = yes ] || return 0
+  rc-update show default 2> /dev/null | grep -qw bmcd && return 0
+  ebegin "Saving node power state"
+  $BMCLI board save > /dev/null
+  eend $?
+}

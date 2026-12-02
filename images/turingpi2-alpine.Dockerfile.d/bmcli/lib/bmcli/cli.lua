@@ -1,0 +1,276 @@
+-- LICENSE: GPL v2, see LICENSE
+-- (C) 2026 Joerg Jungermann
+--
+-- bmcli command table, argument parsing and text output.
+-- All hardware work is done by ops.lua.
+
+local CLI = require("bmcli.CLI")
+local board = require("bmcli.board")
+local ops_mod = require("bmcli.ops")
+
+local M = {}
+
+local function out(fmt, ...) io.stdout:write(string.format(fmt, ...), "\n") end
+local function info(ctx, fmt, ...)
+  if ctx.verbose then io.stderr:write("I: ", string.format(fmt, ...), "\n") end
+end
+
+local USAGE = [[
+Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARGS]
+
+  Names can be abbreviated if unique, eg. 'n 2 p of' for 'node 2 power off'.
+  IDs: 1..4, all, lists and ranges like 1,3 or 2-4 (default: all).
+
+  node [ID] [status]          show node power state (rail, enable line, latch)
+  node [ID] power             same
+  node [ID] power on|off      switch nodes, idempotent, saves the state
+  node set ID power on|off    same, iproute2 style
+  board [status]              show board and node state
+  board save                  save current state to $BMCLI_STATE
+                              (default /var/lib/bmcli/state)
+  board restore [stagger MS]  apply saved state, falls back to /etc/bmcli/state,
+                              no state file: nothing is touched
+                              (stagger: wait before each further node switched on,
+                              default 1000)
+  board sync                  set front panel LEDs from the actual node state
+  help                        this text
+
+Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
+             BMCLI_STATE, BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock]]
+
+local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
+
+-- "2", "1,3", "2-4", "all" -> appends to ctx.nodes; true if it was an id
+local function parse_ids(tok, ctx, max)
+  if tok == "all" then
+    ctx.nodes = ctx.nodes or {}
+    for n = 1, max do ctx.nodes[#ctx.nodes + 1] = n end
+    return true
+  end
+  if not tok:find("^%d[%d,%-]*$") then return false end
+  ctx.nodes = ctx.nodes or {}
+  for part in tok:gmatch("[^,]+") do
+    local a, b = part:match("^(%d+)%-(%d+)$")
+    a, b = tonumber(a or part), tonumber(b or a or part)
+    if not a or not b or a < 1 or b > max or a > b then
+      return nil, { errmsg = string.format("invalid node '%s', expected 1..%d", part, max), exitcode = 1 }
+    end
+    for n = a, b do ctx.nodes[#ctx.nodes + 1] = n end
+  end
+  return true
+end
+
+local function nodes_of(ctx)
+  local seen, list = {}, {}
+  for _, n in ipairs(ctx.nodes or {}) do
+    if not seen[n] then seen[n] = true; list[#list + 1] = n end
+  end
+  if #list == 0 then
+    for n = 1, ctx.ops.p.nodes do list[#list + 1] = n end
+  end
+  table.sort(list)
+  return list
+end
+
+local function fmt(v) if v == nil then return "-" end return tostring(v) end
+
+local function print_status(ctx, list)
+  local st = ctx.ops:status()
+  local latch = st.latch ~= nil
+  out("%-5s %-8s %-5s %-3s%s", "NODE", "POWER", "RAIL", "EN", latch and " LATCH" or "")
+  for _, n in ipairs(list) do
+    local s = st.nodes[n]
+    out("%-5s %-8s %-5s %-3s%s%s", "node" .. n, s.power, fmt(s.rail), fmt(s.en),
+      latch and (" " .. fmt(s.latch)) or "",
+      s.mismatch and ("  ! " .. s.mismatch) or "")
+    if s.en_err and ctx.verbose then io.stderr:write("W: node", n, ": ", s.en_err, "\n") end
+  end
+  if ctx.verbose then
+    info(ctx, "board %s, hal %s, power LED %s", st.board, ctx.ops.hal.name, fmt(st.power_led and st.power_led:gsub("%s+$", "")))
+    if st.latch then info(ctx, "latch shadow %s valid %s", st.latch.shadow, st.latch.valid) end
+  end
+  return st
+end
+
+local function print_power(ctx, r)
+  local line
+  if r.changed then
+    line = string.format("node%d: %s -> %s (%s)", r.node, r.before, r.after, table.concat(r.actions, ", "))
+  else
+    line = string.format("node%d: %s (unchanged)", r.node, r.after)
+  end
+  if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+  out("%s", line)
+end
+
+-- after a change: keep LEDs and the saved state in line
+local function after_change(ctx, nodes)
+  if ctx.dry then return true end
+  local s, e = ctx.ops:sync()
+  if not s then return nil, e end
+  if os.getenv("BMCLI_AUTOSAVE") ~= "0" then
+    local r, se = ctx.ops:save(nodes)
+    if not r then return nil, se end
+    if r.changed then info(ctx, "state saved to %s", r.path) end
+  end
+  return true
+end
+
+--- command table ---
+
+local node = { PRIORITY = { "power", "status", "set" } }
+node.SELECT = function(tok, ctx) return parse_ids(tok, ctx, ctx.ops.p.nodes) end
+
+function node.status(argv, i, ctx)
+  while argv[i] do
+    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
+    if e then return nil, e end
+    if not ok then return err("unexpected '" .. argv[i] .. "'") end
+    i = i + 1
+  end
+  print_status(ctx, nodes_of(ctx))
+  return true
+end
+node.DEFAULT = node.status
+
+function node.power(argv, i, ctx)
+  local want
+  while argv[i] do
+    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
+    if e then return nil, e end
+    if not ok then
+      local w, me = CLI.match({ "on", "off" }, argv[i])
+      if me then return nil, me end
+      if not w then return err("unexpected '" .. argv[i] .. "', expected on, off or a node id") end
+      if want and want ~= w then return err("both on and off given") end
+      want = w
+    end
+    i = i + 1
+  end
+  if not want then
+    print_status(ctx, nodes_of(ctx))
+    return true
+  end
+  local changed = false
+  local first_err
+  local touched = {}
+  for _, n in ipairs(nodes_of(ctx)) do
+    local r, e = ctx.ops:power_set(n, want)
+    if r then
+      print_power(ctx, r)
+      changed = changed or r.changed
+      if r.changed then touched[#touched + 1] = n end
+    else
+      io.stderr:write("E: ", e.errmsg, "\n")
+      first_err = first_err or e
+      changed = true
+    end
+  end
+  if changed then
+    local ok, e = after_change(ctx, touched)
+    if not ok then return nil, e end
+  end
+  if first_err then return nil, { errmsg = "not all nodes reached '" .. want .. "'", exitcode = first_err.exitcode } end
+  return true
+end
+
+node.set = node -- "node set 2 power on" == "node 2 power on"
+
+local boardcmd = {}
+
+function boardcmd.status(argv, i, ctx)
+  if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
+  out("board: %s (%s)", ctx.ops.p.name, ctx.ops.p.model)
+  print_status(ctx, nodes_of(ctx))
+  return true
+end
+boardcmd.DEFAULT = boardcmd.status
+
+function boardcmd.save(argv, i, ctx)
+  if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
+  local r, e = ctx.ops:save()
+  if not r then return nil, e end
+  for _, s in ipairs(r.skipped) do io.stderr:write("W: not saved, undefined state: ", s, "\n") end
+  out("saved to %s%s", r.path, r.changed and "" or " (unchanged)")
+  return true
+end
+
+function boardcmd.restore(argv, i, ctx)
+  local opts, e = CLI.parse_into_table({ stagger = tonumber(os.getenv("BMCLI_STAGGER_MS") or "") or 1000 }, argv, i)
+  if not opts then return nil, e end
+  local r, re = ctx.ops:restore(opts)
+  if not r then return nil, re end
+  if not r.source then
+    out("no state file, nothing restored")
+    return true
+  end
+  info(ctx, "restoring from %s", r.source)
+  if r.warning then io.stderr:write("W: ", r.warning, "\n") end
+  local changed = false
+  for _, res in ipairs(r.results) do
+    print_power(ctx, res)
+    changed = changed or res.changed
+  end
+  if changed and not ctx.dry then
+    local s, se = ctx.ops:sync()
+    if not s then return nil, se end
+  end
+  return true
+end
+
+function boardcmd.sync(argv, i, ctx)
+  if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
+  local r, e = ctx.ops:sync()
+  if not r then return nil, e end
+  if r.warning then io.stderr:write("W: ", r.warning, "\n") end
+  out("power LED %s%s", r.power_led, r.changed and " (set)" or " (unchanged)")
+  for _, s in ipairs(r.status.nodes) do
+    if s.power ~= "on" and s.power ~= "off" then
+      io.stderr:write(string.format("W: node%d is %s\n", s.node, s.power))
+    end
+    if s.mismatch then
+      io.stderr:write(string.format("W: node%d %s\n", s.node, s.mismatch))
+    end
+  end
+  return true
+end
+
+local function help() out("%s", USAGE) return true end
+
+M.commands = {
+  PRIORITY = { "node", "board" },
+  node = node,
+  board = boardcmd,
+  help = help,
+  DEFAULT = function(argv, i)
+    if argv[i] then return err("unknown object '" .. argv[i] .. "', try 'help'") end
+    return help()
+  end,
+}
+
+--- entry ---
+
+function M.main(argv)
+  local ctx = {}
+  local rest = {}
+  for _, a in ipairs(argv) do
+    if #rest == 0 and (a == "-n" or a == "--dry-run") then ctx.dry = true
+    elseif #rest == 0 and (a == "-v" or a == "--verbose") then ctx.verbose = true
+    elseif #rest == 0 and (a == "-t" or a == "--timing") then ctx.timing = true
+    elseif #rest == 0 and (a == "-h" or a == "--help") then rest[#rest + 1] = "help"
+    elseif #rest == 0 and a:find("^%-") then return nil, { errmsg = "unknown option '" .. a .. "'", exitcode = 1 }
+    else rest[#rest + 1] = a end
+  end
+  if rest[1] == "help" or #rest == 0 then return help() end
+
+  local hal = require("bmcli.hal." .. (os.getenv("BMCLI_HAL") or "linux"))
+  local profile, perr = board.detect(hal)
+  if not profile then return nil, perr end
+  if ctx.dry then hal = require("bmcli.hal.dryrun")(hal) end
+  ctx.ops = ops_mod.new(hal, profile)
+  return CLI.action(M.commands, rest, 1, ctx)
+end
+
+return M
+
+-- vim: ts=2 et sw=2 ft=lua

@@ -1,0 +1,108 @@
+-- LICENSE: GPL v2, see LICENSE
+-- (C) 2026 Joerg Jungermann
+--
+-- Hardware access on the BMC: sysfs files and libgpiod v2 tools.
+-- Lines are addressed by name (gpio-line-names of the "nodes" aggregator),
+-- never by chip number, which differs between v2.4 and v2.5.
+
+local hal = { name = "linux" }
+
+local function shquote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+-- runs a shell command, returns rc, combined output (portable 5.1 .. 5.4)
+local function run(cmd)
+  local p = io.popen(cmd .. " 2>&1; echo \"@rc=$?\"")
+  local out = p:read("*a")
+  p:close()
+  local rc = tonumber(out:match("@rc=(%d+)%s*$")) or 255
+  out = out:gsub("@rc=%d+%s*$", "")
+  return rc, out
+end
+hal.run = run
+
+function hal.read(path)
+  local f = io.open(path, "rb")
+  if not f then
+    return nil
+  end
+  local s = f:read("*a")
+  f:close()
+  return s
+end
+
+function hal.exists(path)
+  local f = io.open(path, "rb")
+  if f then f:close() return true end
+  return false
+end
+
+function hal.write(path, value)
+  local f, err = io.open(path, "wb")
+  if not f then
+    return nil, { errmsg = "cannot open " .. path .. ": " .. tostring(err), exitcode = 2 }
+  end
+  local ok, werr = f:write(value)
+  local cok, cerr = f:close()
+  if not ok or not cok then
+    return nil, { errmsg = "cannot write " .. path .. ": " .. tostring(werr or cerr), exitcode = 2 }
+  end
+  return true
+end
+
+-- logical value of a line, without changing its direction (--as-is)
+function hal.gpio_get(line)
+  local rc, out = run("gpioget --as-is --numeric --strict " .. shquote(line))
+  local v = tonumber(out:match("^%s*([01])%s*$") or "")
+  if rc ~= 0 or v == nil then
+    return nil, { errmsg = "gpioget " .. line .. ": " .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  return v
+end
+
+-- sets a line and releases it again (-t0): the value has to be kept by the
+-- driver / the latch. Whether it is, is exactly what the PoC measures.
+function hal.gpio_set(line, value)
+  local rc, out = run("gpioset --strict -t0 " .. shquote(line .. "=" .. tostring(value)))
+  if rc ~= 0 then
+    return nil, { errmsg = "gpioset " .. line .. ": " .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  return true
+end
+
+function hal.sleep_ms(ms)
+  if ms and ms > 0 then
+    os.execute(string.format("sleep %.3f", ms / 1000))
+  end
+end
+
+-- monotonic milliseconds, 10ms resolution
+function hal.now_ms()
+  local s = hal.read("/proc/uptime") or "0"
+  return math.floor((tonumber(s:match("^(%S+)")) or 0) * 1000 + 0.5)
+end
+
+function hal.mkdir_p(dir)
+  local rc, out = run("mkdir -p " .. shquote(dir))
+  if rc ~= 0 then
+    return nil, { errmsg = "mkdir " .. dir .. ": " .. out, exitcode = 2 }
+  end
+  return true
+end
+
+-- atomic replace: write a temp file next to it, then rename
+function hal.write_atomic(path, content)
+  local tmp = path .. ".tmp"
+  local ok, err = hal.write(tmp, content)
+  if not ok then return nil, err end
+  local rok, rerr = os.rename(tmp, path)
+  if not rok then
+    return nil, { errmsg = "rename " .. tmp .. ": " .. tostring(rerr), exitcode = 2 }
+  end
+  return true
+end
+
+return hal
+
+-- vim: ts=2 et sw=2 ft=lua
