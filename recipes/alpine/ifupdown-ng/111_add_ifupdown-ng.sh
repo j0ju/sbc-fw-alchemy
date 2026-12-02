@@ -14,7 +14,7 @@ PKGS="
 "
 
 # install packages for tarballs
-  chroot /target apk add $PKGS
+  chroot-apk /target add $PKGS
 
 # fixes
   rm -f /target/sbin/ifstat

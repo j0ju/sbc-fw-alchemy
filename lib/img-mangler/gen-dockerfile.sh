@@ -50,9 +50,18 @@ recipe_RECIPE_transform() {
     )
 }
 
+# provide build helpers only to images using them
+helpers_used() {
+  local h="chroot-apk"
+  if grep -rlq -- "$h" $( recipe_list_dirs ) "$SEEDDIR" 2> /dev/null; then
+    echo "COPY lib/img-mangler/$h.sh /usr/local/sbin/$h"
+  fi
+}
+
 cat <<EOF
 #---- BEGIN "$SEEDFILE"
 $( recipe_RECIPE_transform )
+$( helpers_used )
 ENV SRC=/src/$SEEDDIR
 #---- END "$SEEDFILE"
 
@@ -67,7 +76,8 @@ recipe_list_sorted_snippets() {
     while read path; do
       cd "$pwd"
       cd "$path"
-      find -L . -maxdepth 1 -type f -name "[0-9][0-9][0-9]_*"
+      find -L . -maxdepth 1 -type f -name "[0-9][0-9][0-9]_*" \
+      | grep -v "disabled$"
     done | \
       sort -u
 }

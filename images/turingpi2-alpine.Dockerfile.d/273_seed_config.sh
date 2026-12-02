@@ -116,7 +116,7 @@ rc-update add networking default
 rc-update add sshd default
 rc-update add avahi-daemon default
 rc-update add chronyd default
-rc-update add bmcd default
+#rc-update add bmcd default
 rc-update add dot default
 rc-update add mmc default
 rc-update add rdnssd default

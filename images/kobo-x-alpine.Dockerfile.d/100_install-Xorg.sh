@@ -6,6 +6,6 @@ umask 022
 PS4='> ${0##*/}: '
 set -x
 
-chroot /target \
-  apk add \
+chroot-apk /target \
+  add \
     fluxbox xeyes xorg-server

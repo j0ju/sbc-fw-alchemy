@@ -16,6 +16,6 @@ PKGS="$PKGS
   kexec-tools
 " # EO PKGS
 
-chroot /target apk add $PKGS
+chroot-apk /target add $PKGS
 
 find /target/etc -name "*.apk-*" -delete

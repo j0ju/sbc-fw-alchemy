@@ -13,7 +13,7 @@ PKGS="
   mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
 
 # install packages for tarballs
-  chroot /target apk add $PKGS
+  chroot-apk /target add $PKGS
 
 # copy over config seed
 DST="${DST:-/target}"

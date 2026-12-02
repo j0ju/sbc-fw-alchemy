@@ -75,5 +75,5 @@ PKGS="$PKGS
 
 # install packages for tarballs
   mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper /target/tmp/cache/vim
-  chroot /target apk add $PKGS
+  chroot-apk /target add $PKGS
 

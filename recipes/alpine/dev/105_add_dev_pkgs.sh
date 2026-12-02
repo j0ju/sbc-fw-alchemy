@@ -50,4 +50,4 @@ PKGS="$PKGS
     /target/tmp/cache/apk \
     /target/var/cache/apk \
   # EO mkdir
-  chroot /target apk add $PKGS
+  chroot-apk /target add $PKGS

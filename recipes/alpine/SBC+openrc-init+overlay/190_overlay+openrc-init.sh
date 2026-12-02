@@ -6,7 +6,7 @@ PS4='> ${0##*/}: '
 #set -x
 
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
-chroot /target apk add \
+chroot-apk /target add \
   openrc openrc-init openrc-bash-completion \
   f2fs-tools e2fsprogs dosfstools mtools mount \
   sfdisk sgdisk partx blkid wipefs \

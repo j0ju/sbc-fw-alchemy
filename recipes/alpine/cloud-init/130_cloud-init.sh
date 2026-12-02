@@ -9,8 +9,8 @@ PS4='> ${0##*/}: '
 
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
 
-chroot /target \
-  apk add cloud-init sudo doas
+chroot-apk /target \
+  add cloud-init sudo doas
 
 rm -f /target/boot/*.template
 

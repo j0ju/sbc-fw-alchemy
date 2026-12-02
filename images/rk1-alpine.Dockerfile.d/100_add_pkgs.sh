@@ -8,13 +8,13 @@ PS4='> ${0##*/}: '
 
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper /target/tmp/cache/vim
 
-chroot /target \
-  apk add \
+chroot-apk /target \
+  add \
     rdnssd dnsmasq \
     libgpiod \
     squashfs-tools \
     pciutils hwdata-pci usbutils hwdata-usb \
     dtc make \
-# EO chroot /target apk add
+# EO chroot-apk /target add
 
 rm -f /target/etc/.git/HEAD.lock

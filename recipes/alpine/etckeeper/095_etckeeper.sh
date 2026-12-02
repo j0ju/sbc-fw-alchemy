@@ -34,7 +34,7 @@ git commit -m "initial commit" -q
 
 cd /
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
-chroot /target apk add --no-cache etckeeper etckeeper-bash-completion
+chroot-apk /target add --no-cache etckeeper etckeeper-bash-completion
 
 # FIXME: why? the commit is successful
 rm -f /target/etc/.git/HEAD.lock /target/etc/.git/refs/heads/main.lock

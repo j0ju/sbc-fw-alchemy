@@ -8,8 +8,8 @@ PS4='> ${0##*/}: '
 
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper /target/tmp/cache/vim
 
-chroot /target \
-  apk add \
+chroot-apk /target \
+  add \
     iw wireless-tools \
     wpa_supplicant wpa_supplicant-openrc \
     dnsmasq hostapd hostapd-openrc \
@@ -18,6 +18,6 @@ chroot /target \
     busybox-mdev-openrc \
     avahi avahi-openrc avahi-tools \
     shadow \
-# EO chroot /target apk add
+# EO chroot-apk /target add
 
 rm -f /target/etc/.git/HEAD.lock

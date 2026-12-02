@@ -14,6 +14,6 @@ mkdir -p \
   tmp/cache/vim \
 # EO
 
-chroot /target \
-  apk add \
+chroot-apk /target \
+  add \
     alpine-sdk xorg-server-dev libx11-dev libxdamage-dev libxfixes-dev

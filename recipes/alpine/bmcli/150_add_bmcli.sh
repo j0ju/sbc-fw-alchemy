@@ -20,12 +20,12 @@ fi
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
 
 # lua and libgpiod v2 tools (gpioset/gpioget --as-is)
-chroot /target apk add lua5.4 libgpiod
+chroot-apk /target add lua5.4 libgpiod
 chroot /target sh -c 'command -v gpioset > /dev/null' || \
-  chroot /target apk add libgpiod-tools
+  chroot-apk /target add libgpiod-tools
 
 # bmc-kexec: reboot without SoC reset, keeps the node power state
-chroot /target apk add kexec-tools dtc u-boot-tools
+chroot-apk /target add kexec-tools dtc u-boot-tools
 
 # code: /usr/bin/bmcli finds its modules in /usr/bin/../lib/bmcli
 install -D -m 0755 "$BMCLI_SRC/bin/bmcli" /target/usr/bin/bmcli
