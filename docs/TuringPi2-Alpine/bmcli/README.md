@@ -96,6 +96,29 @@ the CM4 can treat it as a power button, too: `dtoverlay=gpio-shutdown,gpio_pin=<
 in `config.txt` (pull and debounce as needed). Then `power shutdown` works the
 same way for CM4 nodes, the link drop is the same sign of the module being off.
 
+## Reboot keeping the node power (kexec)
+
+A normal reboot resets the SoC, on v2.4 that switches all nodes off. A kexec
+reboot skips the reset and keeps them. Two generic services from
+`recipes/alpine/SBC+kexec` (based on the Alpine wiki page "Kexec") do it,
+the Turing Pi 2 specifics are hooks in their conf.d files:
+
+| file | does |
+|---|---|
+| `/etc/init.d/kexec-load` (default runlevel) | on reboot (not poweroff): runs `kexec_load_prepare()`, then `kexec -l` |
+| `/etc/conf.d/kexec-load` (from bmcli) | `kexec_load_prepare()`: kernel from the FIT booted next, device tree with `regulator-boot-on` on every node rail that is on (`bmc-kexec kernel`, `bmc-kexec dtb`) |
+| `/etc/init.d/kexec` (shutdown runlevel) | after `mount-ro`: runs `kexec_prepare()`, then `kexec -e` |
+| `/etc/conf.d/kexec` (from bmcli) | `kexec_prepare()`: `bmc-kexec quiesce`, WORKAROUND for the EMAC PHY reset |
+
+```
+rc-update add kexec-load default
+rc-update add kexec shutdown
+reboot                          # kexec, nodes keep their power
+touch /run/nokexec; reboot      # real reset, nodes go off (v2.4)
+```
+
+`bmc-kexec load|reboot|exec` still do the same by hand.
+
 ## State
 
 `/var/lib/bmcli/state`, a shell-sourceable `key=value` file:

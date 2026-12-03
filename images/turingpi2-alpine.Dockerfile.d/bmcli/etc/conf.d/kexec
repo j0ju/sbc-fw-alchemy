@@ -1,0 +1,10 @@
+# /etc/conf.d/kexec, Turing Pi 2 BMC, see /etc/init.d/kexec
+#
+# WORKAROUND: the next kernel finds the RMII PHY of the EMAC held in reset
+# and its EMAC probe fails (no network). bmc-kexec quiesce unbinds the switch
+# and the EMAC and releases the PHY reset. See bmc-kexec and
+# docs/TuringPi2-Alpine/bmcli/CLAUDE.md, the real fix belongs in the kernel.
+
+kexec_prepare() {
+  bmc-kexec quiesce
+}

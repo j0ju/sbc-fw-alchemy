@@ -1,7 +1,13 @@
-# conf for /etc/init.d/kexec-load
+# /etc/conf.d/kexec-load, see /etc/init.d/kexec-load
 
-# BOOTPART="/boot"
-# KERNEL="vmlinuz-$(uname -r | awk -F \- '{print $NF }')"
-# INITRD="initramfs-$(uname -r | awk -F \- '{print $NF}')"
-# CMDLINE="$(cat /proc/cmdline)"
-# DTB=
+# where the kernel is, defaults:
+#BOOTPART="/boot"
+#KERNEL="vmlinuz-<flavor of the running kernel>"
+#INITRD="initramfs-<flavor>"     # empty: none; skipped if it does not exist
+#CMDLINE="<the running one, /proc/cmdline>"
+#DTB=""                          # device tree for the next kernel
+
+# runs before kexec -l, may set the variables above
+#kexec_load_prepare() {
+#  KERNEL=...
+#}

@@ -425,6 +425,27 @@ BMC_KEXEC_UNBIND= BMC_KEXEC_LINES= kx_run 0 quiesce
 expect_not "unbind"
 expect_not "gpiochip0"
 
+#--- kexec conf.d hooks (etc/conf.d/kexec-load, kexec) with a bmc-kexec stub
+conf="$tests_dir/../etc/conf.d"
+for f in "$conf"/kexec-load "$conf"/kexec "$conf"/bmcli; do
+  current="syntax $f"
+  if sh -n "$f" > "$tmp/out" 2>&1; then ok; else fail "syntax"; fi
+done
+printf '#!/bin/sh\necho "bmc-kexec $*" >> "%s/calls"\n[ "$1" = quiesce ] || : > "$2"\n' "$kx" > "$kx/bin/bmc-kexec"
+chmod +x "$kx/bin/bmc-kexec"
+: > "$kx/calls"
+current="conf.d/kexec-load: kexec_load_prepare"
+# the real hook writes to /run, run it with its dir mapped into the test tree
+sed "s|/run/kexec-load|$kx/run|" "$conf/kexec-load" > "$kx/conf-kexec-load"
+PATH="$kx/bin:$PATH" sh -c '. "$1" && kexec_load_prepare && echo "$BOOTPART/$KERNEL|$INITRD|$DTB|$BMC_KEXEC_ITB"' sh "$kx/conf-kexec-load" > "$tmp/out" 2>&1
+expect "$kx/run/zImage||$kx/run/dtb|/rom/mnt/boot/turing-pi2.itb"
+expect_call "bmc-kexec kernel $kx/run/zImage"
+expect_call "bmc-kexec dtb $kx/run/dtb"
+current="conf.d/kexec: kexec_prepare"
+: > "$kx/calls"
+PATH="$kx/bin:$PATH" sh -c '. "$1" && kexec_prepare' sh "$conf/kexec" > "$tmp/out" 2>&1
+expect_call "bmc-kexec quiesce"
+
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ]
 

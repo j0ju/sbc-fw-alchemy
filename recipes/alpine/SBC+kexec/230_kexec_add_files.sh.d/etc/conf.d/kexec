@@ -1,0 +1,6 @@
+# /etc/conf.d/kexec, see /etc/init.d/kexec
+
+# runs right before kexec -e, filesystems are read-only by then
+#kexec_prepare() {
+#  :
+#}

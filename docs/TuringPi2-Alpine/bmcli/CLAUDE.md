@@ -30,7 +30,15 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 
-## kexec (bin/bmc-kexec)
+## kexec (bin/bmc-kexec, services kexec-load and kexec)
+
+- Structure: generic services in `recipes/alpine/SBC+kexec` (`kexec-load`
+  loads on reboot only, `kexec` runs `kexec -e` in the shutdown runlevel),
+  board fixes as hooks in `bmcli/etc/conf.d/kexec-load` and `kexec`, which
+  call `bmc-kexec kernel|dtb|quiesce`. Tested: plain `reboot` keeps node 3,
+  `touch /run/nokexec; reboot` does a real reset. openrc-init sets
+  `RC_REBOOT=YES` on reboot, the load is gated on it (poweroff must not kexec).
+- Cleanup left: `bmc-kexec load|reboot|exec` duplicate the services.
 
 - Works: node state kept over controlled reboots (CM4, RK1, all off), BMC back
   in ~17 s plus DHCP. Kernel needs `CONFIG_KEXEC=y`
@@ -78,10 +86,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 ## Ideas, not done
 
-- kexec services from the Alpine wiki: `kexec-load` (stop() runs
-  `bmc-kexec load` when `RC_GOINGDOWN`) and `kexec-exec` (shutdown runlevel,
-  after mount-ro, `kexec -e`), conf.d for `BMC_KEXEC_ITB`/`BMC_KEXEC_CMDLINE`.
-  The boot side should run `bmcli board sync` to drive the en lines again.
+- After a kexec boot run `bmcli board sync` (en lines come back undriven,
+  power LED is 0): eg. in the bmcli service or a kexec-load start() hook.
 - Generic kexec without `regulator-boot-on` edits: `preserve-boot-state` in
   the v2.4 DTS plus a `fixed.c` patch that syncs `ena_gpio_state` with the
   inherited GPIO level.
@@ -93,6 +99,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - `power shutdown` for all nodes in parallel (press all, wait for all links).
 - Autosave on a read-only overlay: power switches exit 2 when the state file
   cannot be written. Undecided: remount rw, state on `/mmc`, or warn only.
-- `recipes/alpine/bmcli/150_add_bmcli.sh` (installs bmcli, bmc-kexec, dtc,
-  u-boot-tools, kexec-tools) is not linked into the image yet.
+- `recipes/alpine/bmcli/` (150: packages lua, libgpiod, kexec-tools, dtc,
+  u-boot-tools; 350: bmcli, bmc-kexec, service, kexec hooks) is not linked
+  into the image yet.
 - Power LED is 0 after a kexec although a node is on: run `board sync` at boot.

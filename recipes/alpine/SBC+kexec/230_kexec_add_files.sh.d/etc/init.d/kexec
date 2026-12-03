@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# kexec: shutdown runlevel, starts the kernel loaded by kexec-load.
+# Based on https://wiki.alpinelinux.org/wiki/Kexec
+#
+# Hook: /etc/conf.d/kexec may define kexec_prepare(); it runs right before
+# kexec -e, after all filesystems are read-only (eg. to put hardware into a
+# state the next kernel can take over).
+
+description="reboot into the kernel loaded by kexec-load"
+
+depend() {
+  after killprocs savecache mount-ro
+}
+
+start() {
+  if [ "$(cat /sys/kernel/kexec_loaded 2> /dev/null)" != 1 ]; then
+    einfo "kexec: no kernel loaded, normal reboot"
+    return 0
+  fi
+  ebegin "kexec: rebooting into the loaded kernel"
+  if command -v kexec_prepare > /dev/null; then
+    kexec_prepare || ewarn "kexec: kexec_prepare failed"
+  fi
+  kexec -e
+  eend $? "kexec -e failed, normal reboot"
+  return 0
+}

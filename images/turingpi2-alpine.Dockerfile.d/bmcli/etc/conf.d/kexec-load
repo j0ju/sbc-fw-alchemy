@@ -1,0 +1,20 @@
+# /etc/conf.d/kexec-load, Turing Pi 2 BMC, see /etc/init.d/kexec-load
+#
+# The BMC boots a FIT image, so the kernel is extracted from it, and the
+# next kernel gets the running device tree with regulator-boot-on on every
+# node power rail that is on, so the nodes keep their power over the reboot.
+# Both done by bmc-kexec, see docs/TuringPi2-Alpine/bmcli/.
+
+# the FIT of the rootfs booted next (OS update switches CURRENT)
+export BMC_KEXEC_ITB=/rom/mnt/boot/turing-pi2.itb
+
+kexec_load_prepare() {
+  local dir=/run/kexec-load
+  rm -rf "$dir" && mkdir -p "$dir" || return 1
+  bmc-kexec kernel "$dir/zImage" || return 1
+  bmc-kexec dtb "$dir/dtb" || return 1
+  BOOTPART="$dir"
+  KERNEL=zImage
+  INITRD=
+  DTB="$dir/dtb"
+}

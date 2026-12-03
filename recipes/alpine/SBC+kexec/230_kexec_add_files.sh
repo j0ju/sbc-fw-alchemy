@@ -38,7 +38,7 @@ find . ! -type d | \
 #  - 2nd. enable kexec-load
 
 #chroot /target rc-update add kexec-load default
-chroot /target rc-update add kexec-exec shutdown
+chroot /target rc-update add kexec shutdown
 
 ! chroot /target which etckeeper > /dev/null 2>&1 || \
   chroot /target etckeeper commit -m "${0##*/} finish"
