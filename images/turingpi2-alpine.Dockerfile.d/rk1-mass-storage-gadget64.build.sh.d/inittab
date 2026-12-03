@@ -1,0 +1,7 @@
+# /etc/inittab of the RK1 storage gadget initramfs (busybox init, started by
+# /init once the gadget is up): login shells on the serial console (/init
+# puts its tty in for @CONSOLE@) and on the USB ACM port of the gadget
+# (ttyGS0, the BMC's /dev/ttyACM*), respawned
+::respawn:/bin/getty -n -l /bin/autologin -L 115200 @CONSOLE@ vt100
+::respawn:/bin/getty -n -l /bin/autologin -L 115200 ttyGS0 vt100
+::ctrlaltdel:/bin/reboot
