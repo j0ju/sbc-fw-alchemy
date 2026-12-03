@@ -78,6 +78,20 @@ install_patches patches/uboot tp2bmc/patches/uboot uboot "uboot-*"
 # kernel: our patches go last, after the BMC-Firmware ones (tp2bmc_defconfig)
 install_patches patches/linux tp2bmc/patches/linux/sbc linux "linux-[0-9]*"
 
+#- patches to the BMC-Firmware tree itself (board files, eg. the DTS). The
+#  checkout above resets them (with BMC_FIRMWARE_REV=HEAD on every run), an
+#  already applied one is skipped. The kernel copies the board DTS in its
+#  build step: rebuild it after applying, unless it is reconfigured anyway.
+LINUXREBUILD=
+for p in "${0%/*}"/patches/tp2bmc/*.patch; do
+  [ -f "$p" ] || continue
+  git apply --reverse --check "$p" 2> /dev/null && continue
+  git apply "$p" || exit 1
+  ! ls -d buildroot/output/build/linux-[0-9]* > /dev/null 2>&1 ||
+    LINUXREBUILD=linux-rebuild
+done
+case " $RECONFIGURE " in *" linux-reconfigure "*) LINUXREBUILD= ;; esac
+
 BR=buildroot/output
 make -C buildroot BR2_EXTERNAL=../tp2bmc tp2bmc_defconfig || exit 1
 
@@ -92,6 +106,7 @@ reconfigure() {
 
 [ -z "$DIRCLEAN" ] || make -C buildroot $DIRCLEAN || exit 1
 [ -z "$RECONFIGURE" ] || reconfigure $RECONFIGURE
+[ -z "$LINUXREBUILD" ] || make -C buildroot $LINUXREBUILD || exit 1
 
 #- out-of-tree kernel modules (e.g. rockusb) are not rebuilt by buildroot when
 #  the kernel changes; rebuild them, if the kernel got installed after they
