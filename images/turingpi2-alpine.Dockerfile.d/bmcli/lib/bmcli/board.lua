@@ -26,14 +26,19 @@ local common = {
   -- power reset: how long the rail stays off, so the module really loses
   -- its supply (bulk capacitors) before it is switched on again
   reset = { off_ms = 2000 },
-  -- node msd: an RK1 booted into maskrom over USB, the SPL loader (usbplug)
-  -- makes it a Rockusb device, the rockusb kernel module a block device
-  -- (vendor "Rockchip"); as bmcd does for "tpi advanced msd"
-  rockusb = {
-    vid = "2207",
-    tool = "rkdeveloptool",
-    loader = "/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin",
-    vendor = "Rockchip",
+  -- node msd, as bmcd does for "tpi advanced msd": the module boots from
+  -- USB; by USB vendor:product, boot = the module waiting for its loader,
+  -- disk = the USB device its storage hangs off once loaded:
+  --  RK1: maskrom 2207:350b, the SPL loader (usbplug) makes it a Rockusb
+  --       device (2207:350b again), the rockusb kernel module a block device
+  --  CM4: 0a5c:2711, rpiboot sends bootcode4.bin/start4.elf (the legacy msd
+  --       firmware, as rustpiboot), the VideoCore shows the eMMC as USB
+  --       storage (0a5c:0001)
+  usbboot = {
+    { name = "rockusb", boot = { "2207:350b" }, disk = { "2207:350b" }, tool = "rkdeveloptool",
+      loader = "/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin", env = "BMCLI_RK_LOADER" },
+    { name = "rpiboot", boot = { "0a5c:2711" }, disk = { "0a5c:0001" }, tool = "rpiboot",
+      loader = "/opt/rpiboot/share/rpiboot/msd", env = "BMCLI_RPIBOOT_DIR", timeout_s = 60 },
   },
   usb_devices = "/sys/bus/usb/devices",
   block = "/sys/block",

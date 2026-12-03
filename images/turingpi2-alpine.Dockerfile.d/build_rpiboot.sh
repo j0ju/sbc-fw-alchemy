@@ -17,6 +17,12 @@ umask 022
 #- settings
   ROOT=/workspace/alpine.build-rpiboot
   PREFIX=/opt/rpiboot
+  # CM4 msd (bmcli node N msd): the legacy msd firmware, the VideoCore shows
+  # the eMMC as USB storage; usbboot no longer ships it for the BCM2711, these
+  # are the ones bmcd embeds (rustpiboot)
+  MSD_URL=https://raw.githubusercontent.com/MathiasKoch/rustpiboot/master/src/msd
+  MSD_FILES="bootcode4.bin:796487521d9834111bf089bf24528c77d6c6f89a49ab9e89c514d70f16cce694
+start4.elf:f527b904bd1cc2767b50a6a404f0053c7b7f8e64a400dc68765865ee4fdbf3c1"
 
 #- ensure build env
   rm -rf "$ROOT"
@@ -34,6 +40,11 @@ umask 022
 
 #- fetch sources
   git clone --recurse-submodules --shallow-submodules --depth=1 https://github.com/raspberrypi/usbboot "$ROOT"/src/rpiboot
+  mkdir -p "$ROOT$PREFIX"/share/rpiboot/msd
+  for f in $MSD_FILES; do
+    wget -q -O "$ROOT$PREFIX/share/rpiboot/msd/${f%%:*}" "$MSD_URL/${f%%:*}"
+    echo "${f#*:}  $ROOT$PREFIX/share/rpiboot/msd/${f%%:*}" | sha256sum -c -
+  done
 
 #- build & install
 chroot "$ROOT" /bin/sh -eu <<EOchroot

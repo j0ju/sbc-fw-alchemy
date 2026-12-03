@@ -41,6 +41,22 @@ mkdir -p /target/var/lib/bmcli /target/etc/bmcli
 # so after SBC+kexec/230_kexec_add_files.sh, which installs the generic ones
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/kexec-load" /target/etc/conf.d/kexec-load
 
+# mdev hook: the storage of a node in msd (bmcli node N msd) as
+# /dev/nodeN/mmcblk0*; its rule goes before the $MODALIAS rule of
+# /etc/mdev.conf (mdev-conf), the first match wins
+install -D -m 0755 "$BMCLI_SRC/etc/mdev.d/node-storage" /target/etc/mdev.d/node-storage
+MDEV_RULE='sd[a-z][0-9]*    root:disk 660 */etc/mdev.d/node-storage'
+if ! grep -qF "$MDEV_RULE" /target/etc/mdev.conf; then
+  if grep -q '^\$MODALIAS' /target/etc/mdev.conf; then
+    awk -v r="$MDEV_RULE" '/^\$MODALIAS/ && !done { print r; done = 1 } { print }' \
+      /target/etc/mdev.conf > /target/etc/mdev.conf.new
+    cat /target/etc/mdev.conf.new > /target/etc/mdev.conf
+    rm -f /target/etc/mdev.conf.new
+  else
+    echo "$MDEV_RULE" >> /target/etc/mdev.conf
+  fi
+fi
+
 if [ "${BMC_ENABLE:-yes}" = yes ]; then
   chroot /target rc-update add bmc default
 fi

@@ -387,14 +387,17 @@ for BMCLI_BOARD in v2_4 v2_5; do
     run 0 node 1 power on
     mock clear
     run 0 -t node 1 msd
-    expect "node1: msd /dev/sda (31.3 GB, Rockusb device), exported on musb-hdrc.2.auto"
+    expect "node1: msd /dev/sda (31.3 GB, Rockusb device, rockusb), exported on musb-hdrc.2.auto"
     # the order bmcd uses: off, route, mux, boot pin, settle, on, pin released
     if mock log | tr '\n' ' ' | grep -q "node1-power/state disabled .*gpiochip0:197=1 .*usb-port-power/state disabled .*gpiochip0:195=1 .*node1-rpiboot=1 .*node1-power/state enabled .*node1-en=1 .*node1-rpiboot=0 .*rkdeveloptool db .*lun.0/file /dev/sda .*ln -s .*UDC musb-hdrc.2.auto"; then ok; else
       current="msd order"; fail "$(mock log | tr '\n' ' ')"; fi
     t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
     if [ "${t:-0}" -ge 3000 ]; then ok; else current="msd settle"; fail "took ${t}ms"; fi
     run 0 node 1
-    expect "node1 on       on    1  "
+    expect "node1 on       on    1    msd /dev/sda (rockusb), exported"
+    run 0 board
+    expect "node1 on       on    1    msd /dev/sda (rockusb), exported"
+    expect_not "node2 off      off   0    msd"
     # again: the LUN is replaced, not linked twice
     mock clear
     run 0 node 1 msd
@@ -408,6 +411,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect_changes 8
     run 0 node 1
     expect "node1 off      off   0  "
+    expect_not "msd"
     mock clear
     run 0 node 1 msd stop
     expect "node1: msd stopped"
@@ -417,18 +421,36 @@ for BMCLI_BOARD in v2_4 v2_5; do
     run 0 node 1 msd noexport
     expect "node1: msd /dev/sda"
     expect_not "exported"
+    run 0 node 1
+    expect "node1 on       on    1    msd /dev/sda (rockusb)"
+    expect_not "exported"
     if mock log | grep -q 'ln -s'; then current="msd noexport"; fail "linked"; else ok; fi
     run 0 node 1 msd stop
-    # a CM4 never shows up as Rockchip device
-    run 2 node 3 msd
-    expect "node3: no Rockchip USB device after 15s"
-    expect "bmcli node 3 msd stop"
+    # CM4: rpiboot with the msd firmware, the eMMC as RPi-MSD- disk
+    mock clear
+    run 0 node 3 msd
+    expect "node3: msd /dev/sda (63.9 GB, 0001, rpiboot), exported on musb-hdrc.2.auto"
+    run 0 node 3
+    expect "node3 on       on    1    msd /dev/sda (rpiboot), exported"
+    if mock log | tr '\n' ' ' | grep -q "gpiochip0:193=1 gpioset gpiochip0:194=1 gpioset gpiochip0:192=0 gpioset gpiochip0:195=0 .*node3-rpiboot=1 .*rpiboot -d /opt/rpiboot/share/rpiboot/msd .*lun.0/file /dev/sda"; then ok; else
+      current="msd cm4"; fail "$(mock log | tr '\n' ' ')"; fi
+    if mock log | grep -q rkdeveloptool; then current="msd cm4 rkdeveloptool"; fail "rkdeveloptool called"; else ok; fi
+    run 0 node 3 msd stop
+    expect "node3: msd stopped (gadget lun released, power off)"
+    # a node without a module that boots from USB: timeout, left on
+    run 2 node 2 msd
+    expect "node2: no USB boot device (RK1, CM4) after 15s"
+    expect "bmcli node 2 msd stop"
+    run 0 node 2 msd stop
+    # boot files missing
+    BMCLI_RPIBOOT_DIR=/nonexistent run 2 node 3 msd
+    expect "rpiboot: /nonexistent missing"
     run 0 node 3 msd stop
     # dry run: prints the sequence, changes nothing
     mock clear
     run 0 -n node 1 msd
     expect "would: gpioset -t0 -c gpiochip0 193=0 194=0 192=1 195=1"
-    expect "would: rkdeveloptool db /opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin"
+    expect "would: gpioset -t0 node1-rpiboot=0"
     expect "node1: msd (dry run)"
     expect_changes 0
   else
@@ -468,6 +490,59 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 0 node 2 power on
   expect "node2: partial -> on (en=1)"
 done
+
+#--- mdev hook (etc/mdev.d/node-storage): links the storage of a node in
+# msd as /dev/nodeN/mmcblk0*, matched by the USB ids of its device
+md="$tmp/mdev"
+mkdir -p "$md/dev" "$md/sys/block"
+for x in "sda 2-1 2207 350b" "sdb 1-1 0a5c 0001" "sdc 3-1 2207 350a" "sdd 4-1 0781 5567"; do
+  set -- $x
+  u="$md/sys/devices/usb/$2"
+  mkdir -p "$u/$2:1.0/host0/block/$1"
+  echo "$3" > "$u/idVendor"; echo "$4" > "$u/idProduct"
+  ln -s "../devices/usb/$2/$2:1.0/host0/block/$1" "$md/sys/block/$1"
+done
+# bmcli stub: the node in msd and its disk
+cat > "$md/bmcli" << EOS
+#!/bin/sh
+echo "node1 on       on    1    msd \$MSD_DEV (rockusb), exported"
+EOS
+chmod +x "$md/bmcli"
+hook() {
+  current="mdev hook: $*"
+  ACTION="$1" MDEV="$2" SYSFS="$md/sys" DEVDIR="$md/dev" BMCLI="$md/bmcli" MSD_DEV="$md/dev/${3:-sda}" \
+    sh "$tests_dir/../etc/mdev.d/node-storage" > "$tmp/out" 2>&1
+  if [ $? = 0 ]; then ok; else fail "exit code"; fi
+}
+expect_link() {
+  current="mdev hook: $1"
+  if [ "$(readlink "$md/dev/$1" 2> /dev/null)" = "$2" ]; then ok; else fail "$1 -> '$(readlink "$md/dev/$1")', expected $2"; fi
+}
+expect_nolink() {
+  current="mdev hook: no $1"
+  if [ -e "$md/dev/$1" ] || [ -L "$md/dev/$1" ]; then fail "$1 exists"; else ok; fi
+}
+# RK1
+hook add sda; hook add sda1; hook add sda2
+expect_link node1/mmcblk0 ../sda
+expect_link node1/mmcblk0p1 ../sda1
+expect_link node1/mmcblk0p2 ../sda2
+hook remove sda1; hook remove sda2; hook remove sda
+expect_nolink node1
+# CM4
+hook add sdb sdb; hook add sdb1 sdb
+expect_link node1/mmcblk0 ../sdb
+expect_link node1/mmcblk0p1 ../sdb1
+hook remove sdb1 sdb; hook remove sdb sdb
+expect_nolink node1
+# other ids (another Rockchip id, a USB stick): not linked
+hook add sdc sdc; hook add sdd sdd
+expect_nolink node1
+# not the disk bmcli reports in msd: not linked
+hook add sda sdb
+expect_nolink node1
+current="mdev hook: syntax"
+if sh -n "$tests_dir/../etc/mdev.d/node-storage"; then ok; else fail "syntax"; fi
 
 #--- kexec hook (etc/conf.d/kexec-load) against a fake sysfs and fake
 # device trees, sourced like the init script does: a DT is a directory

@@ -33,8 +33,8 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
                               button (en), wait until its switch port link
                               drops (at most S seconds, default 60), then off
   node ID msd [noexport]      the node's storage as a block device on the BMC
-                              (RK1, v2.4): USB to the BMC, boot from USB
-                              (maskrom), usbplug, rockusb; then exported as
+                              (RK1, CM4; v2.4): USB to the BMC, boot from USB,
+                              RK1: usbplug + rockusb, CM4: rpiboot msd; then exported as
                               mass storage on the BMC USB OTG port (gadget)
   node ID msd stop            gadget released, node off, USB boot released
   node set ID power on|off    same, iproute2 style
@@ -53,7 +53,7 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
 
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_STATE, BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock,
-             BMCLI_RK_LOADER (RK3588 loader for msd)]]
+             BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files)]]
 
 local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
 
@@ -98,9 +98,13 @@ local function print_status(ctx, list)
   for _, n in ipairs(list) do
     local s = st.nodes[n]
     local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
+    local note = s.mismatch and ("  ! " .. s.mismatch) or ""
+    if s.msd then
+      note = note .. string.format("  msd %s (%s)%s", s.msd.disk and s.msd.disk.dev or "no disk yet",
+        s.msd.driver, s.msd.exported and ", exported" or "")
+    end
     out("%-5s %-8s %-5s %-3s%s%s", "node" .. n, s.power, fmt(s.rail), en,
-      latch and (" " .. fmt(s.latch)) or "",
-      s.mismatch and ("  ! " .. s.mismatch) or "")
+      latch and (" " .. fmt(s.latch)) or "", note)
     if s.en_err and ctx.verbose then io.stderr:write("W: node", n, ": ", s.en_err, "\n") end
   end
   if ctx.verbose then
@@ -250,7 +254,8 @@ function node.msd(argv, i, ctx)
     if ctx.dry then
       out("node%d: msd (dry run)", n)
     else
-      local line = string.format("node%d: msd %s (%s, %s)", n, r.disk.dev, human(r.disk.size), r.disk.model or "?")
+      local line = string.format("node%d: msd %s (%s, %s, %s)", n, r.disk.dev, human(r.disk.size),
+        r.disk.model or "?", r.driver)
       if r.export then
         line = line .. string.format(", exported on %s", r.export.udc)
       elseif export then

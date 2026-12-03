@@ -1,0 +1,75 @@
+#!/bin/sh
+# (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
+#
+# mdev hook (etc/mdev.conf: sd[a-z][0-9]*) for the storage of a node in msd
+# (bmcli node N msd): links it as the node sees it itself,
+#   /dev/sda  -> /dev/nodeN/mmcblk0
+#   /dev/sda1 -> /dev/nodeN/mmcblk0p1
+# The disk is matched by the USB vendor and product id of the device it hangs
+# off (NODE_STORAGE_IDS), the node is the one bmcli reports in msd (USB
+# routed to the BMC, selected in the mux, its USB boot device present).
+# RK1 (rockusb) and CM4 (rpiboot msd firmware): their eMMC.
+# Env from mdev: ACTION (add, remove), MDEV (sda, sda1, ...)
+
+# mdev runs hooks with a minimal environment
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+
+: "${SYSFS:=/sys}"
+: "${DEVDIR:=/dev}"
+: "${BMCLI:=bmcli}"
+# "vendor:product:name" of USB storage of a node in msd, name as the node
+# names that disk; partitions get "p<N>"
+#  2207:350b  RK1 after the usbplug (Rockusb, rockusb module), eMMC
+#  0a5c:0001  CM4 after rpiboot with the msd firmware, eMMC
+: "${NODE_STORAGE_IDS:=2207:350b:mmcblk0 0a5c:0001:mmcblk0}"
+
+# vendor:product of the USB device a block device hangs off
+usb_id() {
+  d="$(readlink -f "$SYSFS/block/$1")" || return 1
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    if [ -f "$d/idVendor" ] && [ -f "$d/idProduct" ]; then
+      echo "$(cat "$d/idVendor"):$(cat "$d/idProduct")"
+      return 0
+    fi
+    d="${d%/*}"
+  done
+  return 1
+}
+
+log() { logger -t "${0##*/}" "$*" 2> /dev/null || :; }
+
+disk="$(echo "$MDEV" | sed -n 's/^\(sd[a-z]*\)[0-9]*$/\1/p')"
+part="${MDEV#"$disk"}"
+[ -n "$disk" ] || exit 0
+
+case "$ACTION" in
+  add )
+    id="$(usb_id "$disk")" || exit 0
+    name=
+    for e in $NODE_STORAGE_IDS; do
+      [ "${e%:*}" = "$id" ] && name="${e##*:}" && break
+    done
+    [ -n "$name" ] || exit 0
+    node="$($BMCLI node 2> /dev/null | awk '$0 ~ "  msd '"$DEVDIR/$disk"' " { print $1; exit }')"
+    case "$node" in
+      node[1-9] ) ;;
+      * ) log "$MDEV ($id): no node in msd, not linked"; exit 0 ;;
+    esac
+    [ -z "$part" ] || name="${name}p$part"
+    mkdir -p "$DEVDIR/$node"
+    ln -sfn "../$MDEV" "$DEVDIR/$node/$name"
+    log "$DEVDIR/$node/$name -> $MDEV"
+    ;;
+  remove )
+    for l in "$DEVDIR"/node[1-9]/*; do
+      [ -L "$l" ] || continue
+      [ "$(readlink "$l")" = "../$MDEV" ] || continue
+      rm -f "$l"
+      log "removed $l"
+      rmdir "${l%/*}" 2> /dev/null || :
+    done
+    ;;
+esac
+exit 0

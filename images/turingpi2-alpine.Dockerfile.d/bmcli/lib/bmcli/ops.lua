@@ -74,6 +74,8 @@ function ops:status()
     nodes[n] = self:node_status(n, latch)
   end
   local led = trim(self:led_read("power"))
+  local msd = self:msd_status()
+  if msd and nodes[msd.node] then nodes[msd.node].msd = msd end
   return { board = self.p.name, nodes = nodes, latch = latch, power_led = led }
 end
 
@@ -308,28 +310,76 @@ function ops:wait_for(timeout_ms, poll_ms, fn)
   end
 end
 
--- USB device dir of the Rockusb vendor (one node at a time on the v2.4 mux)
-function ops:rockusb_device()
+-- "vendor:product" of a USB device dir, nil if it is none
+function ops:usb_id(dir)
+  local v = trim(self.hal.read(dir .. "/idVendor"))
+  local p = trim(self.hal.read(dir .. "/idProduct"))
+  if v and p then return v .. ":" .. p end
+  return nil
+end
+
+-- "vendor:product" of the USB device a block device hangs off
+function ops:block_usb_id(name)
+  local d = self.hal.realpath(self.p.block .. "/" .. name)
+  while d and d ~= "" and d ~= "/" do
+    local id = self:usb_id(d)
+    if id then return id end
+    d = d:match("^(.*)/[^/]*$")
+  end
+  return nil
+end
+
+-- the USB boot device of a module (one node at a time on the v2.4 mux),
+-- waiting for its loader or loaded: its sysfs dir and the usbboot driver
+function ops:usbboot_device()
   local base = self.p.usb_devices
   for _, d in ipairs(self.hal.listdir(base)) do
-    if trim(self.hal.read(base .. "/" .. d .. "/idVendor")) == self.p.rockusb.vid then
-      return base .. "/" .. d
+    local id = self:usb_id(base .. "/" .. d)
+    for _, drv in ipairs(self.p.usbboot) do
+      if id and (has(drv.boot, id) or has(drv.disk, id)) then return base .. "/" .. d, drv end
     end
   end
   return nil
 end
 
--- block device the rockusb driver made: { name, dev, size (bytes), model }
-function ops:rockusb_disk()
+-- block device of a USB boot driver, by the USB ids it hangs off:
+-- { name, dev, size (bytes), model, id }
+function ops:usbboot_disk(drv)
   local base = self.p.block
   for _, b in ipairs(self.hal.listdir(base)) do
-    if trim(self.hal.read(base .. "/" .. b .. "/device/vendor")) == self.p.rockusb.vendor then
+    local id = self:block_usb_id(b)
+    if id and has(drv.disk, id) then
       local sectors = tonumber(trim(self.hal.read(base .. "/" .. b .. "/size")) or "")
-      return { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512,
+      return { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512, id = id,
         model = trim(self.hal.read(base .. "/" .. b .. "/device/model")) }
     end
   end
   return nil
+end
+
+-- loads what makes the module a USB storage device; returns a description
+function ops:usbboot_load(drv)
+  local loader = os.getenv(drv.env) or drv.loader
+  if not self.hal.exists(loader) then
+    error({ errmsg = drv.name .. ": " .. loader .. " missing", exitcode = 2 })
+  end
+  if drv.name == "rockusb" then
+    local rc, out = self.hal.exec({ drv.tool, "ld" })
+    if rc == 0 and out:find("Maskrom") then
+      local drc, dout = self.hal.exec({ drv.tool, "db", loader })
+      if drc ~= 0 then
+        error({ errmsg = drv.tool .. " db: " .. dout:gsub("%s+$", ""), exitcode = 2 })
+      end
+      return "usbplug loaded"
+    end
+    return nil
+  elseif drv.name == "rpiboot" then
+    local rc, out = self.hal.exec({ "timeout", tostring(drv.timeout_s), drv.tool, "-d", loader })
+    if rc ~= 0 then
+      error({ errmsg = drv.tool .. ": " .. out:gsub("%s+$", ""):gsub(".*\n", ""), exitcode = 2 })
+    end
+    return "msd firmware loaded"
+  end
 end
 
 -- is the mass storage function linked into the gadget config?
@@ -392,17 +442,44 @@ function ops:gadget_unexport()
   return true
 end
 
+-- which node is in msd, read from the hardware: its USB routed to the
+-- BMC, selected in the mux, a USB boot device present; returns
+-- { node, driver, disk = { dev, ... } | nil, exported } or nil
+function ops:msd_status()
+  local u = self.p.usb
+  if not u or u.route.chip ~= u.mux.chip then return nil end
+  local lines = { u.route.line }
+  for _, l in ipairs(u.mux.lines) do lines[#lines + 1] = l end
+  local v = self.hal.gpio_get_lines(u.route.chip, lines)
+  if not v or v[u.route.line] ~= u.route.bmc then return nil end
+  local node
+  for n, want in ipairs(u.mux.nodes) do
+    local match = true
+    for i, l in ipairs(u.mux.lines) do
+      if v[l] ~= want[i] then match = false break end
+    end
+    if match then node = n break end
+  end
+  if not node then return nil end
+  local dev, drv = self:usbboot_device()
+  if not dev then return nil end
+  local m = { node = node, driver = drv.name, disk = self:usbboot_disk(drv), exported = false }
+  if m.disk and self:gadget_exported() then
+    local g = self.p.gadget
+    m.exported = trim(self.hal.read(g.dir .. "/" .. g.func .. "/lun.0/file")) == m.disk.dev
+  end
+  return m
+end
+
 -- node n into USB boot towards the BMC, its storage as a block device,
 -- exported as mass storage of the BMC gadget unless opts.export == false.
--- RK1 only for now (maskrom + usbplug + rockusb), v2.4 only (USB mux).
+-- RK1 (maskrom, usbplug, rockusb) and CM4 (rpiboot msd), v2.4 only (USB mux).
 function ops:msd(n, opts)
   opts = opts or {}
   local u = self.p.usb
   if not u then
     return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2 }
   end
-  local rk = self.p.rockusb
-  local loader = os.getenv("BMCLI_RK_LOADER") or rk.loader
   local dry = self.hal.name:find("dryrun")
   local t0 = self.hal.now_ms()
   local r = { node = n, actions = {} }
@@ -412,9 +489,6 @@ function ops:msd(n, opts)
   end
 
   local ok, perr = pcall(function()
-    if not dry and not self.hal.exists(loader) then
-      error({ errmsg = "loader " .. loader .. " missing", exitcode = 2 })
-    end
     if self:gadget_exported() then step("gadget lun released", self:gadget_unexport()) end
     local off, oerr = self:power_set(n, "off")
     step(off and off.changed and "power off" or nil, off, oerr)
@@ -434,28 +508,25 @@ function ops:msd(n, opts)
     step("power on", on, onerr)
     self.hal.sleep_ms(u.boot_hold_ms)
     step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
-    if dry then
-      step(nil, self.hal.exec({ rk.tool, "db", loader }))
-      return
-    end
+    if dry then return end
 
-    local usbdev = self:wait_for(u.enum_timeout_ms, u.poll_ms, function() return self:rockusb_device() end)
+    local drv
+    local usbdev = self:wait_for(u.enum_timeout_ms, u.poll_ms, function()
+      local d, dr = self:usbboot_device()
+      drv = dr
+      return d
+    end)
     if not usbdev then
-      error({ errmsg = string.format("node%d: no Rockchip USB device after %ds (an RK1?), "
+      error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4) after %ds, "
         .. "the node is left on in USB boot: bmcli node %d msd stop", n, u.enum_timeout_ms // 1000, n), exitcode = 2 })
     end
-    local rc, out = self.hal.exec({ rk.tool, "ld" })
-    if rc == 0 and out:find("Maskrom") then
-      local drc, dout = self.hal.exec({ rk.tool, "db", loader })
-      if drc ~= 0 then
-        error({ errmsg = rk.tool .. " db: " .. dout:gsub("%s+$", ""), exitcode = 2 })
-      end
-      r.actions[#r.actions + 1] = "usbplug loaded"
-    end
-    local disk = self:wait_for(u.disk_timeout_ms, u.poll_ms, function() return self:rockusb_disk() end)
+    r.driver = drv.name
+    local loaded = self:usbboot_load(drv)
+    if loaded then r.actions[#r.actions + 1] = loaded end
+    local disk = self:wait_for(u.disk_timeout_ms, u.poll_ms, function() return self:usbboot_disk(drv) end)
     if not disk then
-      error({ errmsg = string.format("node%d: no %s block device after %ds (rockusb module loaded?)",
-        n, rk.vendor, u.disk_timeout_ms // 1000), exitcode = 2 })
+      error({ errmsg = string.format("node%d: no block device on %s after %ds (%s)",
+        n, table.concat(drv.disk, ", "), u.disk_timeout_ms // 1000, drv.name), exitcode = 2 })
     end
     r.disk = disk
   end)

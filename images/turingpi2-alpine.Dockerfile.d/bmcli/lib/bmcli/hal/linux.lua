@@ -84,6 +84,23 @@ function hal.gpio_set(line, value)
   return true
 end
 
+-- values of several lines (offsets on chip), as they are (--as-is);
+-- returns { [line] = 0|1 }
+function hal.gpio_get_lines(chip, lines)
+  local q = {}
+  for i, l in ipairs(lines) do q[i] = shquote(l) end
+  local rc, out = run("gpioget --as-is --numeric --strict -c " .. shquote(chip) .. " " .. table.concat(q, " "))
+  if rc ~= 0 then
+    return nil, { errmsg = "gpioget " .. chip .. ": " .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  local t, i = {}, 1
+  for v in out:gmatch("[01]") do t[lines[i]] = tonumber(v); i = i + 1 end
+  if i - 1 ~= #lines then
+    return nil, { errmsg = "gpioget " .. chip .. ": unexpected '" .. out:gsub("%s+$", "") .. "'", exitcode = 2 }
+  end
+  return t
+end
+
 -- several lines in one go; chip nil: lines by name, else offsets on chip
 -- list: { { line, value }, ... }
 function hal.gpio_set_lines(chip, list)
@@ -115,6 +132,14 @@ function hal.exec(argv)
   local q = {}
   for i, a in ipairs(argv) do q[i] = shquote(a) end
   return run(table.concat(q, " "))
+end
+
+-- canonical path (symlinks resolved), nil if it does not exist
+function hal.realpath(path)
+  local rc, out = run("readlink -f " .. shquote(path))
+  out = out:gsub("%s+$", "")
+  if rc ~= 0 or out == "" then return nil end
+  return out
 end
 
 function hal.symlink(target, link)

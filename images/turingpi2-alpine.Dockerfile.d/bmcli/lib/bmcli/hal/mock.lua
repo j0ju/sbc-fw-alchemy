@@ -74,6 +74,7 @@ local function new_world(board)
       "/sys/bus/usb/devices", "/sys/block" }) do w.dirs[d] = true end
     w.files["/sys/kernel/config/usb_gadget/g1/UDC"] = "musb-hdrc.2.auto\n"
     w.files["/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin"] = "loader\n"
+    w.dirs["/opt/rpiboot/share/rpiboot/msd"] = true
   end
   if board == "v2_5" then
     -- en lines active low: logical 0 (disabled) is bit set
@@ -135,7 +136,7 @@ local MUX = { { 0, 0, 1, 1 }, { 1, 0, 1, 1 }, { 1, 1, 0, 0 }, { 1, 1, 1, 0 } }
 
 local function usb_tick(w)
   if not w.dirs then return end
-  local present = false
+  local present = nil
   if w.lines["gpiochip0:197"] == 1
     and w.files["/sys/bus/platform/devices/usb-port-power/state"] == "disabled\n" then
     local sel = { w.lines["gpiochip0:193"], w.lines["gpiochip0:194"], w.lines["gpiochip0:192"], w.lines["gpiochip0:195"] }
@@ -145,16 +146,21 @@ local function usb_tick(w)
         and w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n"
         and w.lines[string.format("node%d-en", n)] == 1
         and w.lines[string.format("node%d-usbotg-dev", n)] == 1
-        and w.usbboot[n] and w.modules[n] == "rk1" then
-        present = true
+        and w.usbboot[n] and (w.modules[n] == "rk1" or w.modules[n] == "cm4") then
+        present = w.modules[n]
       end
     end
   end
   if present then
-    w.dirs[USB_DEV] = true
-    w.files[USB_DEV .. "/idVendor"] = "2207\n"
-    w.files[USB_DEV .. "/idProduct"] = "350b\n"
+    -- the boot device appears once; rpiboot then changes its product id
+    if w.usbmod ~= present then
+      w.dirs[USB_DEV] = true
+      w.files[USB_DEV .. "/idVendor"] = present == "rk1" and "2207\n" or "0a5c\n"
+      w.files[USB_DEV .. "/idProduct"] = present == "rk1" and "350b\n" or "2711\n"
+    end
+    w.usbmod = present
   else
+    w.usbmod = nil
     w.dirs[USB_DEV] = nil
     w.files[USB_DEV .. "/idVendor"] = nil
     w.files[USB_DEV .. "/idProduct"] = nil
@@ -187,6 +193,17 @@ function hal.listdir(path)
   return t
 end
 
+function hal.gpio_get_lines(chip, lines)
+  local w = load()
+  local t = {}
+  for _, l in ipairs(lines) do
+    local v = w.lines[chip .. ":" .. l]
+    if v == nil then return nil, { errmsg = "gpioget " .. chip .. " " .. l .. ": no such line", exitcode = 2 } end
+    t[l] = v
+  end
+  return t
+end
+
 function hal.gpio_set_lines(chip, list)
   local w = load()
   for _, lv in ipairs(list) do
@@ -201,6 +218,13 @@ function hal.gpio_set_lines(chip, list)
   usb_tick(w)
   save()
   return true
+end
+
+function hal.realpath(path)
+  local w = load()
+  if w.realpaths and w.realpaths[path] then return w.realpaths[path] end
+  if w.dirs and w.dirs[path] then return path end
+  return real.realpath(path)
 end
 
 function hal.symlink(target, link)
@@ -242,11 +266,37 @@ function hal.mkdir_p(dir)
   return true
 end
 
--- rkdeveloptool against the simulated RK1
+local function add_disk(w, vendor, model, sectors)
+  w.realpaths = w.realpaths or {}
+  w.realpaths[DISK] = USB_DEV .. "/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sda"
+  w.dirs[DISK] = true
+  w.dirs[DISK .. "/device"] = true
+  w.files[DISK .. "/size"] = sectors .. "\n"
+  w.files[DISK .. "/device/vendor"] = vendor .. "\n"
+  w.files[DISK .. "/device/model"] = model .. "\n"
+end
+
+-- rkdeveloptool against the simulated RK1, rpiboot against the CM4
 function hal.exec(argv)
   local w = load()
+  if argv[1] == "timeout" then
+    local a = {}
+    for i = 3, #argv do a[#a + 1] = argv[i] end
+    argv = a
+  end
+  if argv[1] == "rpiboot" then
+    w.log[#w.log + 1] = "rpiboot " .. table.concat(argv, " ", 2)
+    if w.usbmod ~= "cm4" then save() return 124, "Waiting for BCM2835/6/7/2711/2712...\n" end
+    if not w.usbplug then
+      w.usbplug = true
+      w.files[USB_DEV .. "/idProduct"] = "0001\n"
+      add_disk(w, "RPi-MSD-", "0001            ", 124735488)
+    end
+    save()
+    return 0, "Second stage boot server done\n"
+  end
   if argv[1] ~= "rkdeveloptool" then return 127, argv[1] .. ": not simulated" end
-  local present = w.files and w.files[USB_DEV .. "/idVendor"]
+  local present = w.usbmod == "rk1"
   if argv[2] == "ld" then
     if not present then return 0, "not found any devices!\n" end
     return 0, "DevNo=1\tVid=0x2207,Pid=0x350b,LocationID=201\t" .. (w.usbplug and "Loader" or "Maskrom") .. "\n"
@@ -254,11 +304,7 @@ function hal.exec(argv)
     w.log[#w.log + 1] = "rkdeveloptool db " .. tostring(argv[3])
     if not present or w.usbplug then save() return 1, "Creating Comm Object failed!\n" end
     w.usbplug = true
-    w.dirs[DISK] = true
-    w.dirs[DISK .. "/device"] = true
-    w.files[DISK .. "/size"] = "61071360\n"
-    w.files[DISK .. "/device/vendor"] = "Rockchip\n"
-    w.files[DISK .. "/device/model"] = "Rockusb device  \n"
+    add_disk(w, "Rockchip", "Rockusb device  ", 61071360)
     save()
     return 0, "Downloading bootloader succeeded.\n"
   end

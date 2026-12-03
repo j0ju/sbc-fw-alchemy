@@ -94,14 +94,19 @@ use `power shutdown` first if it still reacts.
 
 ### Node storage on the BMC: `msd`
 
-Like `tpi advanced msd` (bmcd). For an RK1 on a v2.4 board:
+Like `tpi advanced msd` (bmcd). For an RK1 or a CM4 on a v2.4 board:
 
 1. node off, its USB routed to the BMC (USB mux, `USB_SWITCH`, USB-A port
    power off), USB device mode and the boot pin (`nodeN-rpiboot`) set,
-2. 2 s off, power on, boot pin released after 1 s: the RK1 starts in maskrom,
-3. `rkdeveloptool db` loads the RK3588 SPL loader (usbplug, the one bmcd
-   uses, `/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin`), the
-   `rockusb` kernel module makes its eMMC a block device (vendor `Rockchip`),
+2. 2 s off, power on, boot pin released after 1 s: the module boots from USB,
+   by the vendor of its USB boot device:
+   * RK1 (`2207`, maskrom): `rkdeveloptool db` loads the RK3588 SPL loader
+     (usbplug, the one bmcd uses, `/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin`),
+     the `rockusb` kernel module makes its eMMC a block device (vendor `Rockchip`),
+   * CM4 (`0a5c`): `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
+     legacy msd firmware (`bootcode4.bin`, `start4.elf`, the ones bmcd
+     embeds), the VideoCore shows the eMMC as USB storage (vendor `RPi-MSD-`),
+3. waits for that block device,
 4. that block device becomes LUN 0 of the BMC gadget (`mass_storage.0` in
    `/sys/kernel/config/usb_gadget/g1`, service `otg`): a host on the BMC USB
    OTG port sees the eMMC. `noexport` skips this.
@@ -113,10 +118,21 @@ node1: msd /dev/sda (31.3 GB, Rockusb device), exported on musb-hdrc.2.auto 6580
 node1: msd stopped (gadget lun released, power off)
 ```
 
+The storage of the node in msd is also linked as the node names it itself,
+by the mdev hook `/etc/mdev.d/node-storage` (rule `sd[a-z][0-9]*` in
+`/etc/mdev.conf`, both from `350_bmcli_add_files.sh`), matched by the USB
+ids of the device the disk hangs off (`2207:350b` RK1, `0a5c:0001` CM4):
+
+```
+/dev/node1/mmcblk0   -> ../sda
+/dev/node1/mmcblk0p1 -> ../sda1
+```
+
 `msd stop` releases the LUN, switches the node off and releases the boot pin;
 `power on` then boots it from its eMMC again. Not yet: v2.5 (USB hub, other
-lines), CM4 (rpiboot). A module that does not show up as a Rockchip device
-within 15 s is left on in USB boot mode: `msd stop`.
+lines), the CM4 `mass-storage-gadget64` (all its block devices, eg. NVMe). A
+module that does not show up as a USB boot device within 15 s is left on in
+USB boot mode: `msd stop`.
 
 ### Clean shutdown: `power shutdown`
 
