@@ -8,6 +8,7 @@
 --   mockctl.lua clear      - clear the change log
 --   mockctl.lua set PATH VALUE | line NAME VALUE  - poke the simulated hardware
 --   mockctl.lua undriven NAME VALUE  - line reads VALUE but is an input
+--   mockctl.lua sata N 0|1 - a SATA disk on node N (CM4 gadget: 2nd LUN)
 
 local dir = (arg[0]:match("^(.*)/[^/]*$") or ".")
 package.path = (os.getenv("BMCLI_LIB") or (dir .. "/../lib")) .. "/?.lua;" .. package.path
@@ -30,8 +31,10 @@ elseif cmd == "line" then
   mock.ctl_clear_log()
 elseif cmd == "undriven" then
   mock.ctl_undriven(arg[2], tonumber(arg[3]))
+elseif cmd == "sata" then
+  mock.ctl_sata(tonumber(arg[2]), arg[3] == "1")
 else
-  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|line|undriven ...\n")
+  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|line|undriven|sata ...\n")
   os.exit(1)
 end
 

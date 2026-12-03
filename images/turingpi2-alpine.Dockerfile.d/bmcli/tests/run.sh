@@ -17,13 +17,22 @@ LUAC="${LUAC:-luac5.4}"
 VERBOSE="${VERBOSE:-}"
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+# removes the temp dir only if it is one: set, a directory, not /
+cleanup() {
+  case "$(readlink -f "${tmp:-/}" 2> /dev/null)" in
+    "" | / ) echo "E: not removing temp dir '$tmp'" >&2 ;;
+    * ) [ -d "$tmp" ] && rm -rf "$tmp" ;;
+  esac
+}
+[ -n "$tmp" ] && [ -d "$tmp" ] || { echo "E: mktemp failed" >&2; exit 1; }
+trap cleanup EXIT INT TERM
 
 export BMCLI_HAL=mock
 export BMCLI_MOCK_FILE="$tmp/mock.lua"
 export BMCLI_STATE="$tmp/var/lib/bmcli/state"
 export BMCLI_STATE_DEFAULT="$tmp/etc/bmcli/state"
-unset BMCLI_AUTOSAVE BMCLI_STAGGER_MS
+export BMCLI_STATE_CACHE="$tmp/run/cache/bmcli/state"
+unset BMCLI_AUTOSAVE BMCLI_STAGGER_MS BMCLI_STATE_FLUSH_S
 
 passed=0
 failed=0
@@ -45,6 +54,17 @@ run() {
   [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out"; }
   if [ "$rc" -ne "$expected_rc" ]; then fail "exit code $rc, expected $expected_rc"; else ok; fi
 }
+# run_as <name> <exit code> ARGS: bmcli called by another name (multicall)
+run_as() {
+  name="$1"; shift
+  expected_rc="$1"; shift
+  current="$name $*"
+  [ -e "$tmp/$name" ] || ln -s "$bmcli" "$tmp/$name"
+  "$LUA" "$tmp/$name" "$@" > "$tmp/out" 2>&1
+  rc=$?
+  [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out"; }
+  if [ "$rc" -ne "$expected_rc" ]; then fail "exit code $rc, expected $expected_rc"; else ok; fi
+}
 expect()     { if grep -qF -- "$1" "$tmp/out"; then ok; else fail "output lacks '$1'"; fi; }
 expect_not() { if grep -qF -- "$1" "$tmp/out"; then fail "output has '$1'"; else ok; fi; }
 # expect_file <file> <fixed string>
@@ -59,7 +79,7 @@ expect_changes() {
     fail "expected $1 hardware changes, got $n:"; mock log | sed 's/^/  > /'
   fi
 }
-fresh() { mock reset "$1"; rm -rf "${tmp:?}/var" "${tmp:?}/etc"; }
+fresh() { mock reset "$1"; rm -rf "${tmp:?}/var" "${tmp:?}/etc" "${tmp:?}/run/cache"; }
 
 #--- static checks
 for f in "$tests_dir"/../lib/bmcli/*.lua "$tests_dir"/../lib/bmcli/hal/*.lua "$bmcli" "$mockctl"; do
@@ -88,12 +108,12 @@ for BMCLI_BOARD in v2_4 v2_5; do
 
   #--- power on, idempotent
   mock clear
-  run 0 node 2 power on
+  run 0 node power on 2
   expect "node2: off -> on (rail on, en=1)"
   expect_changes 3            # rail, en, power LED
   expect_file "$BMCLI_STATE" "node2_power=on"
   mock clear
-  run 0 node 2 power on
+  run 0 node power on 2
   expect "node2: on (unchanged)"
   expect_changes 0
   run 0 node 2
@@ -101,41 +121,41 @@ for BMCLI_BOARD in v2_4 v2_5; do
 
   #--- power off, idempotent, abbreviations
   mock clear
-  run 0 n 2 p of
+  run 0 n p of 2
   expect "node2: on -> off (rail off, en=0)"
   expect_changes 3
   mock clear
   run 0 node power off 2
   expect "node2: off (unchanged)"
   expect_changes 0
-  run 1 n 2 p o
+  run 1 n p o 2
   expect "ambiguous"
 
-  #--- selectors and the iproute2 form
-  run 0 node set 1,3 power on
+  #--- selectors, several node words
+  run 0 node power on 1 3
   expect "node1: off -> on"
   expect "node3: off -> on"
   expect_not "node2:"
-  run 0 node 2-4 power off
+  run 0 node power off 2-4
   expect "node3: on -> off"
   expect "node2: off (unchanged)"
-  run 0 node all power
+  run 0 node power status all
   expect "node1 on"
   run 0 node st
   expect "node4 off"
-  run 1 node 5 power on
+  run 1 node power on 5
   expect "invalid node '5'"
-  run 1 node 0 power on
-  run 1 node 1 power up
+  run 1 node power on 0
+  run 1 node power up 1
   expect "unexpected 'up'"
-  run 1 node 1 power on off
+  run 1 node power on off 1
   expect "both on and off"
   run 1 frobnicate
   expect "unknown object"
 
   #--- dry run changes nothing
   mock clear
-  run 0 -n node all power off
+  run 0 -n node power off all
   expect "would: gpioset -t0 node1-en=0"
   expect "node1: on -> off"
   expect_changes 0
@@ -143,21 +163,23 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect "node1 on"
 
   #--- timing output
-  run 0 -t node 4 power on
+  run 0 -t node power on 4
   expect "ms"
 
-  #--- save
+  #--- save: the cache to the persistent file, always
+  run 0 board save
+  expect "saved to $BMCLI_STATE"
+  expect_file "$BMCLI_STATE" "node4_power=on"
   run 0 board save
   expect "(unchanged)"
-  expect_file "$BMCLI_STATE" "node4_power=on"
   expect_file "$BMCLI_STATE" "board=$BMCLI_BOARD"
-  BMCLI_AUTOSAVE=0 run 0 node 4 power off
+  BMCLI_AUTOSAVE=0 run 0 node power off 4
   expect_file "$BMCLI_STATE" "node4_power=on"
   run 0 board save
   expect_file "$BMCLI_STATE" "node4_power=off"
 
   #--- sync
-  run 0 node 1 power on
+  run 0 node power on 1
   mock set /sys/class/leds/fp::power/brightness 0
   run 0 board sync
   expect "power LED 1 (set)"
@@ -215,7 +237,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
 
   #--- reboot persistence (expected behaviour, see hal/mock.lua)
   fresh "$BMCLI_BOARD"
-  run 0 node 1,3 power on
+  run 0 node power on 1,3
   mock reboot warm
   run 0 node
   if [ "$BMCLI_BOARD" = v2_5 ]; then
@@ -230,24 +252,75 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect "node3: off -> on"
   fi
   mock reboot cold
-  run 0 node
+  run 0 -v node
   expect "node1 off"
   if [ "$BMCLI_BOARD" = v2_5 ]; then
     expect "node2 off      off   1"   # en asserted after the SPL cleared the latch
-    run 0 node 2 power off
+    run 0 node power off 2
     expect "node2: off -> off (en=0)"
   fi
   run 0 board restore
   expect "node1: off -> on"
   expect "node3: off -> on"
 
+  #--- state cache: changes go to the cache, copied to the persistent
+  #    file when it is missing or the mtimes are BMCLI_STATE_FLUSH_S apart
+  fresh "$BMCLI_BOARD"
+  run 0 -v node power on 2
+  expect "state flushed to $BMCLI_STATE"
+  expect_file "$BMCLI_STATE_CACHE" "node2_power=on"
+  expect_file "$BMCLI_STATE" "node2_power=on"
+  run 0 -v node power on 3
+  expect "state not flushed to $BMCLI_STATE: not due"
+  expect_file "$BMCLI_STATE_CACHE" "node3_power=on"
+  if grep -q node3 "$BMCLI_STATE"; then current="cache: not due"; fail "flushed too early"; else ok; fi
+  # restore and status read the cache first
+  run 0 board restore
+  expect "node3: on (unchanged)"
+  # the persistent file 2000 s older than the cache: flushed with the next change
+  touch -d "@$(( $(stat -c %Y "$BMCLI_STATE_CACHE") - 2000 ))" "$BMCLI_STATE"
+  run 0 -v node power off 2
+  expect "state flushed to $BMCLI_STATE"
+  expect_file "$BMCLI_STATE" "node2_power=off"
+  expect_file "$BMCLI_STATE" "node3_power=on"
+  # or older: the clock set late at boot
+  touch -d "@$(( $(stat -c %Y "$BMCLI_STATE_CACHE") + 2000 ))" "$BMCLI_STATE"
+  run 0 -v node power off 3
+  expect "state flushed to $BMCLI_STATE"
+  expect_file "$BMCLI_STATE" "node3_power=off"
+  BMCLI_STATE_FLUSH_S=0 run 0 -v node power on 4
+  expect "state flushed to $BMCLI_STATE"
+  expect_file "$BMCLI_STATE" "node4_power=on"
+  # board flush: always, when they differ
+  run 0 node power off 4
+  expect_file "$BMCLI_STATE" "node4_power=on"
+  run 0 board flush
+  expect "$BMCLI_STATE: flushed"
+  expect_file "$BMCLI_STATE" "node4_power=off"
+  run 0 board flush
+  expect "(unchanged)"
+  rm -rf "${tmp:?}/run/cache"
+  run 0 board flush
+  expect "(nothing cached)"
+  # after a reboot (no cache): merged from the persistent file
+  run 0 node power on 1
+  expect_file "$BMCLI_STATE_CACHE" "node4_power=off"
+  expect_file "$BMCLI_STATE_CACHE" "node1_power=on"
+  # the cache not writable: a warning, as for the persistent file
+  fresh "$BMCLI_BOARD"
+  mkdir -p "$tmp/run"; : > "$tmp/run/cache"
+  run 0 node power on 2
+  expect "W: state not saved:"
+  rm -f "$tmp/run/cache"
+
   #--- autosave merges only the touched node, the desired state of others stays
   fresh "$BMCLI_BOARD"
-  run 0 node 1,3 power on
+  run 0 node power on 1,3
   mock reboot cold
-  run 0 node 4 power on
-  expect_file "$BMCLI_STATE" "node1_power=on"
-  expect_file "$BMCLI_STATE" "node4_power=on"
+  rm -rf "${tmp:?}/run/cache" # tmpfs
+  run 0 node power on 4
+  expect_file "$BMCLI_STATE_CACHE" "node1_power=on"
+  expect_file "$BMCLI_STATE_CACHE" "node4_power=on"
   run 0 board restore
   expect "node1: off -> on"
   expect "node4: on (unchanged)"
@@ -256,27 +329,27 @@ for BMCLI_BOARD in v2_4 v2_5; do
   #    power on must still drive it, an RK1 needs it driven
   fresh "$BMCLI_BOARD"
   mock undriven node3-en 1
-  run 0 node 3
+  run 0 -v node 3
   expect "node3 off      off   1*"
-  run 0 node 3 power on
+  run 0 node power on 3
   expect "node3: off -> on (rail on, en=1)"
-  run 0 node 3
+  run 0 -v node 3
   expect "node3 on       on    1  "
   # rail on and en reads 1, but undriven: on drives it, nothing else
   mock undriven node3-en 1
   mock clear
-  run 0 node 3 power on
+  run 0 node power on 3
   expect "node3: on -> on (en=1)"
   expect_changes 1
   # off with an undriven 0 drives it
   mock set /sys/bus/platform/devices/node3-power/state disabled
   mock undriven node3-en 0
-  run 0 node 3 power off
+  run 0 node power off 3
   expect "node3: off -> off (en=0)"
 
   #--- board sync drives en to match the rails
   fresh "$BMCLI_BOARD"
-  run 0 node 2 power on
+  run 0 node power on 2
   mock undriven node1-en 1
   mock undriven node2-en 1
   mock undriven node4-en 0
@@ -285,7 +358,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect "node2: en=1 (driven)"
   expect "node4: en=0 (driven)"
   expect_not "node3: en"
-  run 0 board
+  run 0 -v board
   expect "node1 off      off   0  "
   mock clear
   run 0 board sync
@@ -294,48 +367,48 @@ for BMCLI_BOARD in v2_4 v2_5; do
 
   #--- power shutdown (en as power button, the switch port link drops)
   fresh "$BMCLI_BOARD"
-  run 0 node 1 power on
+  run 0 node power on 1
   mock set /sys/class/net/node1/carrier 1
-  run 0 -t node 1 power shutdown
+  run 0 -t node power shutdown 1
   expect "node1: on -> off (en pressed 1000ms, link down after 2.0s"
   expect "rail off, en=0)"
-  expect_file "$BMCLI_STATE" "node1_power=off"
-  run 0 node 1
+  expect_file "$BMCLI_STATE_CACHE" "node1_power=off"
+  run 0 -v node 1
   expect "node1 off      off   0  "
   # no link to watch: waits the whole timeout, then off
-  run 0 node 1 power on
-  run 0 node 1 power shutdown timeout 5
+  run 0 node power on 1
+  run 0 node power shutdown timeout 5 1
   expect "no link to watch, waited 5s"
   expect "rail off, en=0"
   # link stays up (module ignores the button): forced after the timeout
-  run 0 node 1 power on
+  run 0 node power on 1
   mock set /sys/class/net/node1/carrier 1
   mock line node1-en 0
   mock line node1-en 1
-  run 0 node 1 power shutdown timeout 2
+  run 0 node power shutdown timeout 2 1
   expect "node1: on -> off"
   expect "W: node1: did not go off in time, power cut"
   # off already: unchanged; dry run changes nothing
   mock clear
-  run 0 node 1 power shutdown
+  run 0 node power shutdown 1
   expect "node1: off (unchanged)"
   expect_changes 0
-  run 0 node 1 power on
+  run 0 node power on 1
   mock set /sys/class/net/node1/carrier 1
   mock clear
-  run 0 -n node 1 power shutdown
+  run 0 -n node power shutdown 1
   expect "would: gpioset -t0 node1-en=0"
   expect_changes 0
-  run 1 node 1 power on timeout 3
+  run 1 node power on timeout 3 1
   expect "timeout only goes with shutdown"
-  run 1 node 1 power shutdown timeout x
+  run 1 node power shutdown timeout x 1
   expect "expected seconds"
 
   #--- power reset: power cycle, rail off, wait, on again
   fresh "$BMCLI_BOARD"
-  run 0 node 1,2 power on
+  run 0 node power on 1,2
   mock clear
-  run 0 -t node 1 power reset
+  run 0 -t node power reset 1
   expect "node1: on -> on (rail off, en=0, off 2.0s, rail on, en=1)"
   expect_changes 4
   # the order on the hardware: off first, then on
@@ -344,167 +417,330 @@ for BMCLI_BOARD in v2_4 v2_5; do
   # the time off: default 2 s plus settle twice, delay overrides it
   t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
   if [ "${t:-0}" -ge 2200 ] && [ "$t" -lt 2300 ]; then ok; else current="power reset time"; fail "took ${t}ms"; fi
-  run 0 -t node 1 power reset delay 0.5
+  run 0 -t node power reset delay 0.5 1
   expect "off 0.5s"
   t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
   if [ "${t:-0}" -ge 700 ] && [ "$t" -lt 800 ]; then ok; else current="power reset delay"; fail "took ${t}ms"; fi
-  run 0 node 1
+  run 0 -v node 1
   expect "node1 on       on    1  "
   expect_file "$BMCLI_STATE" "node1_power=on"
   # off nodes stay off, all: only the ones that are on are cycled
   mock clear
-  run 0 node power reset
+  run 0 node power reset all
   expect "node1: on -> on"
   expect "node2: on -> on"
   expect "node3: off (unchanged)"
   expect "node4: off (unchanged)"
   expect_changes 8
-  run 0 node 3
+  run 0 -v node 3
   expect "node3 off      off   0  "
   # partial (rail on, en 0) is cycled too and comes back on
   mock set /sys/bus/platform/devices/node3-power/state enabled
-  run 0 node 3 power reset
+  run 0 node power reset 3
   expect "node3: partial -> on (rail off, off 2.0s, rail on, en=1)"
   # dry run: prints the cycle, changes nothing
   mock clear
-  run 0 -n node 2 power reset
+  run 0 -n node power reset 2
   expect "would: echo disabled > /sys/bus/platform/devices/node2-power/state"
   expect "would: sleep 2000ms"
   expect "would: echo enabled > /sys/bus/platform/devices/node2-power/state"
   expect "would: gpioset -t0 node2-en=1"
   expect "node2: on -> on"
   expect_changes 0
-  run 1 node 1 power on delay 3
+  run 1 node power on delay 3 1
   expect "delay only goes with reset"
-  run 1 node 1 power reset delay x
+  run 1 node power reset delay x 1
   expect "delay: expected seconds"
-  run 1 node 1 power reset timeout 3
+  run 1 node power reset timeout 3 1
   expect "timeout only goes with shutdown"
 
-  #--- node msd: RK1 storage as a block device, exported by the BMC gadget
+  #--- node msd: RK1 storage as a block device on the BMC
   fresh "$BMCLI_BOARD"
   if [ "$BMCLI_BOARD" = v2_4 ]; then
-    run 0 node 1 power on
+    run 0 node power on 1
     mock clear
-    run 0 -t node 1 msd
-    expect "node1: msd /dev/sda (31.3 GB, Rockusb device, rockusb), exported on musb-hdrc.2.auto"
+    run 0 -t node msd start 1
+    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
     # the order bmcd uses: off, route, mux, boot pin, settle, on, pin released
-    if mock log | tr '\n' ' ' | grep -q "node1-power/state disabled .*gpiochip0:197=1 .*usb-port-power/state disabled .*gpiochip0:195=1 .*node1-rpiboot=1 .*node1-power/state enabled .*node1-en=1 .*node1-rpiboot=0 .*rkdeveloptool db .*lun.0/file /dev/sda .*ln -s .*UDC musb-hdrc.2.auto"; then ok; else
+    if mock log | tr '\n' ' ' | grep -q "node1-power/state disabled .*gpiochip0:197=1 .*usb-port-power/state disabled .*gpiochip0:195=1 .*node1-rpiboot=1 .*node1-power/state enabled .*node1-en=1 .*node1-rpiboot=0 .*rkdeveloptool db "; then ok; else
       current="msd order"; fail "$(mock log | tr '\n' ' ')"; fi
     t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
     if [ "${t:-0}" -ge 3000 ]; then ok; else current="msd settle"; fail "took ${t}ms"; fi
-    run 0 node 1
-    expect "node1 on       on    1    msd /dev/sda (rockusb), exported"
-    run 0 board
-    expect "node1 on       on    1    msd /dev/sda (rockusb), exported"
+    run 0 -v node 1
+    expect "node1 on       on    1   device 0    rockusb"
+    run 0 -v board
+    expect "node1 on       on    1   device 0    rockusb"
     expect_not "node2 off      off   0    msd"
-    # again: the LUN is replaced, not linked twice
+    # the line the mdev hook takes the node in msd from
+    run 0 node
+    expect "node1: USB 2207:350b, RockChip / USB-MSC"
+    if grep -c '^node[0-9]*: USB ' "$tmp/out" | grep -qx 1; then ok; else current="status: one USB line"; fail "$(cat "$tmp/out")"; fi
+    # again: already in msd, nothing changes
     mock clear
-    run 0 node 1 msd
-    expect "node1: msd /dev/sda"
-    if [ "$(mock log | grep -c '^ln -s')" = 1 ] && mock log | grep -q '^rm .*configs/c.1/mass_storage.0'; then ok; else
-      current="msd twice"; fail "$(mock log | tr '\n' ' ')"; fi
-    # stop: gadget released, node off, boot pin released
+    run 0 node msd start 1
+    expect "node1: msd already, /dev/sda mmcblk0 31.3 GB (rockusb)"
+    expect_changes 0
+    # another node while one is in msd: refused
+    run 2 node msd 3
+    expect "node1 is in msd, one node at a time: bmcli node msd stop 1"
+    run 2 node msd start 3
+    expect "node1 is in msd"
+    # stop: node off, boot pin released
     mock clear
-    run 0 node 1 msd stop
-    expect "node1: msd stopped (gadget lun released, power off)"
-    expect_changes 8
-    run 0 node 1
+    run 0 node msd stop 1
+    expect "node1: msd stopped (power off)"
+    expect_changes 4
+    run 0 -v node 1
     expect "node1 off      off   0  "
     expect_not "msd"
     mock clear
-    run 0 node 1 msd stop
+    run 0 node msd stop 1
     expect "node1: msd stopped"
     expect_not "gadget"
-    # noexport: the block device only
+    # the BMC's own USB gadget is not touched
     mock clear
-    run 0 node 1 msd noexport
+    run 0 node msd start 1
     expect "node1: msd /dev/sda"
-    expect_not "exported"
-    run 0 node 1
-    expect "node1 on       on    1    msd /dev/sda (rockusb)"
-    expect_not "exported"
-    if mock log | grep -q 'ln -s'; then current="msd noexport"; fail "linked"; else ok; fi
-    run 0 node 1 msd stop
+    if mock log | grep -q 'usb_gadget'; then current="msd: BMC gadget untouched"; fail "$(mock log | grep usb_gadget)"; else ok; fi
+    run 0 node msd stop 1
     # CM4: rpiboot with the msd firmware, the eMMC as RPi-MSD- disk
     mock clear
-    run 0 node 3 msd
-    expect "node3: msd /dev/sda (63.9 GB, 0001, rpiboot), exported on musb-hdrc.2.auto"
-    run 0 node 3
-    expect "node3 on       on    1    msd /dev/sda (rpiboot), exported"
-    if mock log | tr '\n' ' ' | grep -q "gpiochip0:193=1 gpioset gpiochip0:194=1 gpioset gpiochip0:192=0 gpioset gpiochip0:195=0 .*node3-rpiboot=1 .*rpiboot -d /opt/rpiboot/share/rpiboot/msd .*lun.0/file /dev/sda"; then ok; else
+    run 0 node msd start 3
+    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    run 0 -v node 3
+    expect "node3 on       on    1   device 0    rpiboot"
+    if mock log | tr '\n' ' ' | grep -q "gpiochip0:193=1 gpioset gpiochip0:194=1 gpioset gpiochip0:192=0 gpioset gpiochip0:195=0 .*node3-rpiboot=1 .*rpiboot -d /opt/rpiboot/share/rpiboot/msd"; then ok; else
       current="msd cm4"; fail "$(mock log | tr '\n' ' ')"; fi
     if mock log | grep -q rkdeveloptool; then current="msd cm4 rkdeveloptool"; fail "rkdeveloptool called"; else ok; fi
-    run 0 node 3 msd stop
-    expect "node3: msd stopped (gadget lun released, power off)"
+    run 0 node msd stop 3
+    expect "node3: msd stopped (power off)"
     # CM4: rpiboot with usbboot mass-storage-gadget64 (0a5c:0104, the
     # disk named in the vendor field)
     mkdir -p "$tmp/mass-storage-gadget64"
-    BMCLI_RPIBOOT_DIR="$tmp/mass-storage-gadget64" run 0 node 3 msd
-    expect "node3: msd /dev/sda (63.9 GB, mmcblk0, rpiboot), exported on musb-hdrc.2.auto"
-    run 0 node 3
-    expect "node3 on       on    1    msd /dev/sda (rpiboot), exported"
-    run 0 node 3 msd stop
+    BMCLI_RPIBOOT_DIR="$tmp/mass-storage-gadget64" run 0 node msd start 3
+    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    run 0 -v node 3
+    expect "node3 on       on    1   device 0    rpiboot"
+    run 0 node msd stop 3
     # CM4: the mass-storage-gadget64 bootfiles.bin is preferred if present,
     # linked into the run dir; BMCLI_CM4_MSG64="" uses the legacy firmware
     : > "$tmp/msg64.bin"
     mock clear
-    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -v node 3 msd
-    expect "node3: msd /dev/sda (63.9 GB, mmcblk0, rpiboot), exported"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -v node msd start 3
+    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
     expect "mass-storage-gadget64 loaded"
     if mock log | grep -q "rpiboot -d $tmp/run/rpiboot-msg64"; then ok; else current="msd msg64 dir"; fail "$(mock log | grep rpiboot)"; fi
     current="msd msg64 link"
     if [ "$(readlink "$tmp/run/rpiboot-msg64/bootfiles.bin")" = "$tmp/msg64.bin" ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64")"; fi
-    run 0 node 3 msd stop
+    run 0 node msd stop 3
     # again: the link is replaced, also a dangling one
     ln -sfn "$tmp/gone.bin" "$tmp/run/rpiboot-msg64/bootfiles.bin"
-    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node 3 msd
-    expect "node3: msd /dev/sda (63.9 GB, mmcblk0, rpiboot), exported"
-    run 0 node 3 msd stop
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 3
+    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    run 0 node msd stop 3
     mock clear
-    BMCLI_CM4_MSG64="" BMCLI_RUN_DIR="$tmp/run" run 0 -v node 3 msd
-    expect "node3: msd /dev/sda (63.9 GB, 0001, rpiboot), exported"
+    BMCLI_CM4_MSG64="" BMCLI_RUN_DIR="$tmp/run" run 0 -v node msd start 3
+    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
     expect "msd firmware loaded"
-    run 0 node 3 msd stop
+    run 0 node msd stop 3
     # BMCLI_RPIBOOT_DIR wins over the gadget
     mock clear
-    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RPIBOOT_DIR=/opt/rpiboot/share/rpiboot/msd run 0 node 3 msd
-    expect "node3: msd /dev/sda (63.9 GB, 0001, rpiboot), exported"
-    run 0 node 3 msd stop
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RPIBOOT_DIR=/opt/rpiboot/share/rpiboot/msd run 0 node msd start 3
+    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    run 0 node msd stop 3
     # a node without a module that boots from USB: timeout, left on
-    run 2 node 2 msd
+    run 2 node msd start 2
     expect "node2: no USB boot device (RK1, CM4) after 15s"
-    expect "bmcli node 2 msd stop"
-    run 0 node 2 msd stop
+    expect "bmcli node msd stop 2"
+    run 0 node msd stop 2
     # boot files missing
-    BMCLI_RPIBOOT_DIR=/nonexistent run 2 node 3 msd
+    BMCLI_RPIBOOT_DIR=/nonexistent run 2 node msd start 3
     expect "rpiboot: /nonexistent missing"
-    run 0 node 3 msd stop
+    run 0 node msd stop 3
     # dry run: prints the sequence, changes nothing
     mock clear
-    run 0 -n node 1 msd
+    run 0 -n node msd start 1
     expect "would: gpioset -t0 -c gpiochip0 193=0 194=0 192=1 195=1"
     expect "would: gpioset -t0 node1-rpiboot=0"
     expect "node1: msd (dry run)"
     expect_changes 0
   else
-    run 2 node 1 msd
+    run 2 node msd start 1
     expect "msd: not supported on Turing Pi 2 (v2.5) yet"
   fi
-  run 1 node msd
-  expect "msd: give exactly one node"
-  run 1 node 1,2 msd
-  expect "msd: give exactly one node"
-  run 1 node 1 msd foo
-  expect "expected stop, noexport or a node id"
+  #--- msd status: USB routing, the disks of the node in msd
+  if [ "$BMCLI_BOARD" = v2_4 ]; then
+    fresh "$BMCLI_BOARD"
+    run 0 node msd
+    expect "USB: to the USB-A port, no node selected (USB-A port power"
+    expect "node1 off      host   0    -"
+    expect_not "EXPORT"
+    mock sata 3 1
+    : > "$tmp/msg64.bin"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 3
+        run 0 node msd
+    expect "USB: to the BMC, node3 selected (USB-A port power disabled)"
+    expect "node3 on       device 0    rpiboot 0a5c:0104, 2 disks"
+    expect "node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000a1b2c3d4, config ACM+MSD;rev=d03141"
+    expect "node1 off      device 0    -"
+    expect "node3 /dev/sda  mmcblk0    63.9 GB   0a5c:0104  -                    mmcblk0"
+    expect "node3 /dev/sdb  sda        500.1 GB  0a5c:0104  -                    sda"
+    run 0 -v node
+    expect "node3 on       on    1   device 0    rpiboot"
+    run 0 node msd status 3
+    expect "node3 /dev/sdb  sda"
+    expect_not "node1"
+    # other nodes only: no disk table
+    run 0 node msd status 1,2
+    expect "node1 off"
+    expect_not "/dev/sdb"
+    run 0 node msd stop 3
+    run 0 node msd
+    expect "node3 off      device 0    routed, no USB boot device"
+    expect_not "/dev/sda"
+    mock sata 3 0
+    # RK1: one disk, its name from the driver
+    run 0 node msd start 1
+    run 0 node msd status 1
+    expect "node1 on       device 0    rockusb 2207:350b, 1 disk"
+    expect "node1: USB 2207:350b, RockChip / USB-MSC, serial rockchip"
+    expect "node1 /dev/sda  mmcblk0    31.3 GB   2207:350b  -                    Rockusb device"
+    run 0 node msd stop 1
+  else
+    run 0 node msd
+    expect "USB: routing not known on Turing Pi 2 (v2.5)"
+    expect "node1 off"
+  fi
+  #--- msd NODE: start; inventory
+  if [ "$BMCLI_BOARD" = v2_4 ]; then
+    fresh "$BMCLI_BOARD"
+    run 0 node msd 1
+    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+    run 0 node msd stop 1
+    # inventory: refused while on, booted into msd and off again
+    run 0 node power on 1
+    run 2 node inventory 1
+    expect "node1 is on: inventory boots it into msd, switch it off first"
+    run 0 node power off 1
+    mock clear
+    run 0 -v node inventory 1
+    expect "node1: RK1 RK3588, disks mmcblk0:31.3GB"
+    expect "I: node1: eMMC SAMSUNG 29820 MB"
+    if mock log | tr '\n' ' ' | grep -q "rockusb/unbind 2-1:1.0 .*rkdeveloptool rci .*rkdeveloptool rfi .*rockusb/bind 2-1:1.0"; then ok; else
+      current="inventory: rkdeveloptool with the driver unbound"; fail "$(mock log | tr '\n' ' ')"; fi
+    run 0 -v node 1
+    expect "node1 off      off   0  "
+    expect_not "msd"
+    expect_file "$BMCLI_STATE_CACHE" "node1_type=RK1"
+    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
+    # CM4 with the storage gadget: from its USB strings; one in msd stays
+    mock sata 3 1
+    : > "$tmp/msg64.bin"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node msd 3
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory 3
+    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, disks mmcblk0:63.9GB,sda:500.1GB"
+    run 0 -v node 3
+    expect "node3 on       on    1   device 0    rpiboot"
+    run 2 node inventory 1
+    expect "node3 is in msd, one node at a time"
+    run 0 node msd stop 3
+    mock sata 3 0
+    run 0 -v node inventory
+    expect "node1 RK1    RK3588  -      -                 mmcblk0:31.3GB"
+    expect "node3 CM4    BCM2711 8GB    10000000a1b2c3d4  mmcblk0:63.9GB,sda:500.1GB"
+    expect "node2 -      -       -      -                 -"
+    run 0 -v node inventory
+    expect "I: node1: eMMC SAMSUNG 29820 MB"
+    expect "I: node3: Raspberry Pi Compute Module 4 Rev 1.1"
+    run 0 node inventory show 3
+    expect "node3 CM4"
+    expect_not "node1"
+    # the legacy msd firmware: type only
+    BMCLI_CM4_MSG64="" run 0 node inventory 3
+    expect "node3: CM4, disks mmcblk0:63.9GB"
+    expect "W: node3: legacy msd firmware"
+    expect_file "$BMCLI_STATE_CACHE" "node3_type=CM4"
+    if grep -q node3_serial "$BMCLI_STATE_CACHE"; then current="inventory: old keys replaced"; fail "node3_serial kept"; else ok; fi
+    # board save keeps the inventory, restore ignores it
+    run 0 board save
+    expect_file "$BMCLI_STATE" "node1_type=RK1"
+    expect_file "$BMCLI_STATE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
+    run 0 board restore
+    expect "node1: off (unchanged)"
+    # RK1 with its storage gadget: from its USB strings, as the CM4
+    : > "$tmp/RK1.mass-storage-gadget64.bin"
+    mock sata 1 1
+    mock clear
+    BMCLI_RK1_GADGET="$tmp/RK1.mass-storage-gadget64.bin" run 0 -v node inventory 1
+    expect "node1: RK1 RK3588, RAM 16GB, serial 8f3c2a1b5d6e7f80, disks mmcblk0:31.3GB,nvme0n1:2000.4GB"
+    expect "I: node1: Turing Machines RK1, RK3588"
+    if mock log | grep -q "rkdeveloptool db $tmp/RK1.mass-storage-gadget64.bin"; then ok; else
+      current="inventory: RK1 gadget loaded"; fail "$(mock log | grep rkdeveloptool)"; fi
+    if mock log | grep -q "rkdeveloptool rci\|rockusb/unbind"; then current="inventory: RK1 gadget, no rci"; fail "rci"; else ok; fi
+    expect_file "$BMCLI_STATE_CACHE" "node1_serial=8f3c2a1b5d6e7f80"
+    expect_file "$BMCLI_STATE_CACHE" "node1_ram=16GB"
+    if grep -q node1_flash "$BMCLI_STATE_CACHE"; then current="inventory: RK1 old keys replaced"; fail "node1_flash kept"; else ok; fi
+    run 0 -v node 1
+    expect "node1 off      off   0  "
+    # msd with the RK1 gadget: all disks
+    mock clear
+    BMCLI_RK1_GADGET="$tmp/RK1.mass-storage-gadget64.bin" run 0 -v node msd 1
+    expect "RK1 storage gadget loaded"
+    expect "node1: msd /dev/sda mmcblk0 31.3 GB, /dev/sdb nvme0n1"
+    expect "(rockusb)"
+    run 0 node msd
+    expect "node1 on       device 0    rockusb 1d6b:0104, 2 disks"
+    expect "node1: USB 1d6b:0104, Turing Machines / RK1 storage gadget, serial 8f3c2a1b5d6e7f80, config ACM+MSD;soc=rk3588;mem=16063212"
+    expect "node1 /dev/sdb  nvme0n1"
+    expect "1d6b:0104  -                    nvme0n1"
+    run 0 node msd stop 1
+    mock sata 1 0
+    # BMCLI_RK1_GADGET="": the usbplug loader
+    mock clear
+    BMCLI_RK1_GADGET="" run 0 -v node msd 1
+    expect "usbplug loaded"
+    expect "(rockusb)"
+    run 0 node msd stop 1
+    run 1 node inventory 1 foo
+    expect "unexpected 'foo', expected nodes"
+    run 1 -n node inventory 1
+    expect "inventory: no dry run"
+  else
+    run 2 node inventory 1
+    expect "inventory: not supported on Turing Pi 2 (v2.5) yet"
+    run 0 node inventory
+    expect "node1 -"
+  fi
+  run 1 node msd start
+  expect "msd start: give exactly one node"
+  run 1 node msd start 1,2
+  expect "msd start: give exactly one node"
+  run 1 node msd start foo 1
+  expect "unexpected 'foo', expected nodes"
+
+  #--- node status: USB and msd view; -v adds rail, en (v2.5: latch)
+  fresh "$BMCLI_BOARD"
+  for c in "node" "node status" "node power status" "node msd status" "node msd" "board"; do
+    run 0 $c
+    expect "NODE  POWER    USB    BOOT MSD"
+    expect_not "RAIL"
+    run 0 -v $c
+    if [ "$BMCLI_BOARD" = v2_5 ]; then
+      expect "NODE  POWER    RAIL  EN  LATCH USB    BOOT MSD"
+      expect "node1 off      off   0   off   -      -    -"
+    else
+      expect "NODE  POWER    RAIL  EN  USB    BOOT MSD"
+      expect "node1 off      off   0   host   0    -"
+    fi
+  done
 
   #--- state not writable (read-only overlay): the switch counts, a warning
   fresh "$BMCLI_BOARD"
   : > "$tmp/ro"
-  BMCLI_STATE="$tmp/ro/state" run 0 node 1 power on
+  BMCLI_STATE="$tmp/ro/state" run 0 node power on 1
   expect "node1: off -> on (rail on, en=1)"
   expect "W: state not saved:"
-  BMCLI_STATE="$tmp/ro/state" run 0 node 1 power reset delay 0
+  BMCLI_STATE="$tmp/ro/state" run 0 node power reset delay 0 1
   expect "node1: on -> on"
   expect "W: state not saved:"
   # an explicit save still fails
@@ -521,9 +757,115 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 0 board sync
   expect "node2 is partial"
   mock clear
-  run 0 node 2 power on
+  run 0 node power on 2
   expect "node2: partial -> on (en=1)"
+
+  #--- grammar: node CLASS ACTION [DATA|NODES]
+  fresh "$BMCLI_BOARD"
+  run 1 node 2 power on
+  expect "the nodes go last now: 'node power on 2'"
+  run 1 node 1,3 msd stop
+  expect "the nodes go last now: 'node msd stop 1,3'"
+  run 1 node power on
+  expect "power on: give the nodes"
+  run 1 node power reset delay 1
+  expect "power reset: give the nodes"
+  mock clear
+  run 0 node power reset 2 delay 0
+  expect "node2: off (unchanged)"
+  run 0 node power status 2
+  expect "node2 off"
+  expect_not "node1"
+  run 0 node msd status 1-2
+  expect "node2 off"
+  expect_not "node3"
+  run 1 node frob
+  expect "unknown class 'frob'"
+  run 1 node msd stop 1 shutdown
+  expect "unexpected 'shutdown', expected nodes"
+
+  #--- multicall: Node is "bmcli node"
+  run_as Node 0 power on 3
+  expect "node3: off -> on"
+  run_as Node 0 3
+  expect "node3 on"
+  expect_not "node1"
+  run_as Node 0
+  expect "node4 off"
+  run_as Node 1 board
+  expect "unknown class 'board'"
+  run_as Node 1 3 power off
+  expect "the nodes go last now: 'Node power off 3'"
+  run_as Node 0 help
+  expect "Usage: Node "
+  expect "  Node power on|off NODES"
+  expect_not "board save"
+  mock clear
+  run_as Node 0 -n p of 3
+  expect "node3: on -> off"
+  expect_changes 0
+  run_as Node 0 power off 3
 done
+
+#--- usage and completion (no board access)
+run 0 help
+expect "Usage: bmcli "
+expect "  node power on|off NODES"
+expect "  board restore [stagger MS]"
+run 0
+expect "Usage: bmcli "
+# complete <expected candidates, space separated> <prog> <words...>
+complete() {
+  want="$1"; prog="$2"; shift 2
+  current="complete: $prog $*"
+  case "$prog" in
+    bmcli) got="$("$LUA" "$bmcli" __complete "$@" 2>&1 | tr '\n' ' ')" ;;
+    *) got="$("$LUA" "$tmp/$prog" __complete "$@" 2>&1 | tr '\n' ' ')" ;;
+  esac
+  if [ "$got" = "$want" ]; then ok; else fail "got '$got', expected '$want'"; fi
+}
+complete "board help node " bmcli
+complete "help inventory msd power status 1 2 3 4 all " bmcli node
+complete "help inventory msd power status 1 2 3 4 all " bmcli -v node
+complete "off on reset shutdown status " bmcli node power
+complete "off on reset shutdown status " bmcli n p
+complete "delay 1 2 3 4 all " bmcli node power reset
+complete "" bmcli node power reset delay
+complete "1 2 3 4 all " bmcli node power reset delay 1
+complete "timeout 1 2 3 4 all " bmcli node power shutdown 2
+complete "1 2 3 4 all " bmcli node power on 2
+complete "1 2 3 4 all " bmcli node 2
+complete "1 2 3 4 all " bmcli node msd start
+complete "1 2 3 4 all " bmcli node msd 3
+complete "show 1 2 3 4 all " bmcli node inventory
+complete "1 2 3 4 all " bmcli node msd stop
+complete "flush restore save status sync " bmcli board
+complete "stagger " bmcli board restore
+complete "" bmcli help
+complete "" bmcli frob
+complete "help inventory msd power status 1 2 3 4 all " Node
+complete "off on reset shutdown status " Node power
+complete "start status stop 1 2 3 4 all " Node msd
+# the completion script itself, in bash if there is one
+if command -v bash > /dev/null; then
+  mkdir -p "$tmp/path"
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$LUA" "$bmcli" > "$tmp/path/bmcli"
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$LUA" "$tmp/Node" > "$tmp/path/Node"
+  chmod +x "$tmp/path/bmcli" "$tmp/path/Node"
+  current="bash completion"
+  PATH="$tmp/path:$PATH" bash -c '
+    . "$1"
+    t() { COMP_WORDS=("$@"); COMP_CWORD=$((${#COMP_WORDS[@]} - 1)); COMPREPLY=(); _bmcli; echo "$*|${COMPREPLY[*]}"; }
+    t bmcli n; t bmcli node power o; t Node msd st; t Node power reset ""; t bmcli --v
+    complete -p bmcli Node' sh "$tests_dir/../etc/bash_completion.d/turingpi2-bmcli.bash" > "$tmp/out" 2>&1
+  expect "bmcli n|node"
+  expect "bmcli node power o|off on"
+  expect "Node msd st|start status stop"
+  expect "Node power reset |delay 1 2 3 4 all"
+  expect "bmcli --v|--verbose"
+  expect "complete -F _bmcli bmcli"
+  expect "complete -F _bmcli Node"
+fi
 
 #--- mdev hook (etc/mdev.d/node-storage): links the storage of a node in
 # msd as /dev/nodeN/mmcblk0*, matched by the USB ids of its device
@@ -546,8 +888,16 @@ done
 # bmcli stub: the node in msd and its disk, none with MSD_DEV empty
 cat > "$md/bmcli" << EOS
 #!/bin/sh
-[ -n "\$MSD_DEV" ] && echo "node1 on       on    1    msd \$MSD_DEV (rockusb), exported"
-echo "node2 off      off   0  "
+echo "USB: to the BMC, node1 selected (USB-A port power disabled)"
+echo "NODE  POWER    USB    BOOT MSD"
+if [ -n "\$MSD_DEV" ]; then
+  echo "node1 on       device 0    rockusb 2207:350b, 1 disk"
+else
+  echo "node1 on       device 0    routed, no USB boot device"
+fi
+echo "node2 off      device 0    -"
+[ -n "\$MSD_DEV" ] && echo "" && echo "node1: USB 2207:350b, RockChip / USB-MSC, serial rockchip" && \
+  echo "node1 \$MSD_DEV  mmcblk0    31.3 GB   2207:350b  -                    Rockusb device"
 EOS
 chmod +x "$md/bmcli"
 hook() {
@@ -821,6 +1171,33 @@ current="conf.d/bmc: start_post"
 PATH="$kx/bin:$PATH" sh -c '. "$1"; BMC_NODE_TTYS="/dev/null /nonexistent"; start_post' sh "$conf/bmc" > "$tmp/out" 2>&1
 expect_call "stty -F /dev/null 115200 raw -echo"
 if grep -q nonexistent "$kx/calls"; then fail "stty on a missing tty"; else ok; fi
+
+#--- init.d/bmc stop(): flush (sync mode) or save (restore mode), stubbed
+# bmc_stop <conf assignments>: prints the bmcli call and the eend status
+mkdir -p "$tmp/stub"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/stub/rc-service"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/stub/rc-update"
+printf '#!/bin/sh\necho "bmcli $*" >&2\n' > "$tmp/stub/bmcli"
+chmod +x "$tmp/stub/rc-service" "$tmp/stub/rc-update" "$tmp/stub/bmcli"
+bmc_stop() {
+  current="init.d/bmc stop: $*"
+  PATH="$tmp/stub:$PATH" sh -c '
+    ebegin() { :; }; eend() { echo "eend $1"; }; ewarn() { :; }; eerror() { :; }
+    BMCLI="$0"
+    eval "$1"
+    . "$2" > /dev/null
+    stop' "$tmp/stub/bmcli" "$*" "$tests_dir/../etc/init.d/bmc" > "$tmp/out" 2>&1
+}
+bmc_stop ""
+expect "bmcli board flush"
+expect "eend 0"
+bmc_stop "BMC_FLUSH_ON_STOP=no"
+expect_not "bmcli"
+bmc_stop "BMC_MODE=restore"
+expect "bmcli board save"
+expect_not "board flush"
+bmc_stop "BMC_MODE=restore BMC_SAVE_ON_STOP=no"
+expect "bmcli board flush"
 
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ]

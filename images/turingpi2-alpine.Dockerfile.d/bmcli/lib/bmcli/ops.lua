@@ -74,9 +74,10 @@ function ops:status()
     nodes[n] = self:node_status(n, latch)
   end
   local led = trim(self:led_read("power"))
-  local msd = self:msd_status()
+  local msd, routing = self:msd_status()
+  if msd then routing = msd.routing end
   if msd and nodes[msd.node] then nodes[msd.node].msd = msd end
-  return { board = self.p.name, nodes = nodes, latch = latch, power_led = led }
+  return { board = self.p.name, nodes = nodes, latch = latch, power_led = led, msd = msd, usb = routing }
 end
 
 -- first existing LED path of a kind
@@ -323,6 +324,16 @@ function ops:usb_id(dir)
   return nil
 end
 
+-- the string descriptors of a USB device: manufacturer, product, serial,
+-- configuration (the current configuration's string), nil if empty
+function ops:usb_strings(dir)
+  local t = {}
+  for _, a in ipairs({ "manufacturer", "product", "serial", "configuration" }) do
+    t[a] = nonempty(trim(self.hal.read(dir .. "/" .. a)))
+  end
+  return t
+end
+
 -- "vendor:product" of the USB device a block device hangs off
 function ops:block_usb_id(name)
   local d = self.hal.realpath(self.p.block .. "/" .. name)
@@ -347,25 +358,61 @@ function ops:usbboot_device()
   return nil
 end
 
--- block device of a USB boot driver, by the USB ids it hangs off:
--- { name, dev, size (bytes), model, id }
-function ops:usbboot_disk(drv)
+-- the block devices of a USB boot driver, by the USB ids they hang off,
+-- sorted by name: { name, dev, size (bytes), model, id, node_name }
+-- node_name: what the node calls it (the gadget's inquiry name, sanitised
+-- as the mdev hook does, else the driver's node_name)
+function ops:usbboot_disks(drv)
   local base = self.p.block
+  local list = {}
   for _, b in ipairs(self.hal.listdir(base)) do
     local id = self:block_usb_id(b)
     if id and has(drv.disk, id) then
       local sectors = tonumber(trim(self.hal.read(base .. "/" .. b .. "/size")) or "")
       local vendor = self.hal.read(base .. "/" .. b .. "/device/vendor") or ""
       local model = self.hal.read(base .. "/" .. b .. "/device/model") or ""
+      local node_name = drv.node_name
       if has(drv.named, id) then
         -- the gadget's name: vendor (8 bytes) + product, padding removed
         model = vendor:gsub("\n$", "") .. model:gsub("\n$", "")
+        node_name = nonempty((trim(model) or ""):gsub("[^%w_.-]", "_"))
       end
-      return { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512, id = id,
-        model = nonempty(trim(model)) or nonempty(trim(vendor)) }
+      list[#list + 1] = { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512, id = id,
+        model = nonempty(trim(model)) or nonempty(trim(vendor)), node_name = node_name }
     end
   end
-  return nil
+  table.sort(list, function(x, y) return x.name < y.name end)
+  return list
+end
+
+-- the first of them
+function ops:usbboot_disk(drv)
+  return self:usbboot_disks(drv)[1]
+end
+
+local function names(list)
+  local t = {}
+  for i, d in ipairs(list) do t[i] = d.name end
+  return table.concat(t, " ")
+end
+
+-- waits for the disks of drv: the first one, then until the list is
+-- unchanged for disk_settle_ms (one LUN per block device of the CM4 gadget)
+function ops:wait_disks(drv)
+  local u = self.p.usb
+  local last = self:wait_for(u.disk_timeout_ms, u.poll_ms, function()
+    local l = self:usbboot_disks(drv)
+    return #l > 0 and l or nil
+  end)
+  if not last then return nil end
+  local t0 = self.hal.now_ms()
+  local since = t0
+  while self.hal.now_ms() - since < (u.disk_settle_ms or 0) and self.hal.now_ms() - t0 < u.disk_timeout_ms do
+    self.hal.sleep_ms(u.poll_ms)
+    local now = self:usbboot_disks(drv)
+    if names(now) ~= names(last) then last, since = now, self.hal.now_ms() end
+  end
+  return last
 end
 
 -- loads what makes the module a USB storage device; returns a description
@@ -389,9 +436,20 @@ function ops:rpiboot_dir(drv)
   return drv.loader, "msd firmware loaded"
 end
 
+-- rockusb: BMCLI_RK_LOADER, else the RK1 storage gadget if it is there,
+-- else the SPL loader (usbplug)
+function ops:rockusb_loader(drv)
+  local l = os.getenv(drv.env)
+  if l then return l, "usbplug loaded" end
+  local bin = os.getenv(drv.gadget_env or "") or drv.gadget_bin
+  if bin and bin ~= "" and self.hal.exists(bin) then return bin, "RK1 storage gadget loaded" end
+  return drv.loader, "usbplug loaded"
+end
+
 function ops:usbboot_load(drv)
   local loader, loaded = os.getenv(drv.env) or drv.loader, nil
   if drv.name == "rpiboot" then loader, loaded = self:rpiboot_dir(drv) end
+  if drv.name == "rockusb" then loader, loaded = self:rockusb_loader(drv) end
   if not self.hal.exists(loader) then
     error({ errmsg = drv.name .. ": " .. loader .. " missing", exitcode = 2 })
   end
@@ -402,7 +460,7 @@ function ops:usbboot_load(drv)
       if drc ~= 0 then
         error({ errmsg = drv.tool .. " db: " .. dout:gsub("%s+$", ""), exitcode = 2 })
       end
-      return "usbplug loaded"
+      return loaded
     end
     return nil
   elseif drv.name == "rpiboot" then
@@ -414,100 +472,60 @@ function ops:usbboot_load(drv)
   end
 end
 
--- is the mass storage function linked into the gadget config?
-function ops:gadget_exported()
-  local g = self.p.gadget
-  if not self.hal.exists(g.dir .. "/UDC") then return false end
-  return has(self.hal.listdir(g.dir .. "/" .. g.config), g.func:match("[^/]+$"))
-end
-
--- detach the gadget from its UDC, run fn(), attach it again
-function ops:gadget_rebind(fn)
-  local g = self.p.gadget
-  local udc = trim(self.hal.read(g.dir .. "/UDC")) or ""
-  if udc == "" then udc = self.hal.listdir(g.udcs)[1] or "" end
-  local ok, err = self.hal.write(g.dir .. "/UDC", "\n")
-  if not ok then return nil, err end
-  local r, ferr = fn()
-  if udc ~= "" then
-    local aok, aerr = self.hal.write(g.dir .. "/UDC", udc)
-    if not aok and r then return nil, aerr end
+-- USB routing of the nodes, read from the lines (v2.4: one node at a time
+-- through the mux, to the BMC or the USB-A port):
+-- { to = "bmc"|"usb-a", node = n|nil (mux selection), port_power,
+--   nodes = { [n] = { device = 0|1|nil, boot = 0|1|nil } } } | nil, err
+function ops:usb_routing()
+  local u = self.p.usb
+  if not u then
+    return nil, { errmsg = "USB routing: not supported on " .. self.p.model .. " yet", exitcode = 2 }
   end
-  if not r then return nil, ferr end
-  return udc
-end
-
--- dev as LUN 0 of the BMC gadget; returns { gadget, udc }
-function ops:gadget_export(dev)
-  local g = self.p.gadget
-  if not self.hal.exists(g.dir .. "/UDC") then
-    return nil, { errmsg = "no USB gadget at " .. g.dir .. " (service otg)", exitcode = 2 }
-  end
-  local func = g.dir .. "/" .. g.func
-  local link = g.dir .. "/" .. g.config .. "/" .. g.func:match("[^/]+$")
-  local udc, err = self:gadget_rebind(function()
-    local ok, e = self.hal.mkdir_p(func)
-    if not ok then return nil, e end
-    ok, e = self.hal.write(func .. "/lun.0/file", dev)
-    if not ok then return nil, e end
-    if not self:gadget_exported() then
-      ok, e = self.hal.symlink(func, link)
-      if not ok then return nil, e end
+  local r = { nodes = {} }
+  if u.route.chip == u.mux.chip then
+    local lines = { u.route.line }
+    for _, l in ipairs(u.mux.lines) do lines[#lines + 1] = l end
+    local v, err = self.hal.gpio_get_lines(u.route.chip, lines)
+    if not v then return nil, err end
+    r.to = v[u.route.line] == u.route.bmc and "bmc" or "usb-a"
+    for n, want in ipairs(u.mux.nodes) do
+      local match = true
+      for i, l in ipairs(u.mux.lines) do
+        if v[l] ~= want[i] then match = false break end
+      end
+      if match then r.node = n break end
     end
-    return true
-  end)
-  if not udc then return nil, err end
-  return { gadget = g.dir, udc = udc }
-end
-
-function ops:gadget_unexport()
-  if not self:gadget_exported() then return false end
-  local g = self.p.gadget
-  local link = g.dir .. "/" .. g.config .. "/" .. g.func:match("[^/]+$")
-  local udc, err = self:gadget_rebind(function()
-    local ok, e = self.hal.remove(link)
-    if not ok then return nil, e end
-    self.hal.write(g.dir .. "/" .. g.func .. "/lun.0/file", "\n")
-    return true
-  end)
-  if not udc then return nil, err end
-  return true
+  end
+  r.port_power = trim(self.hal.read(u.port_power))
+  for n = 1, self.p.nodes do
+    r.nodes[n] = {
+      device = self.hal.gpio_get(u.device_line:format(n)),
+      boot = self.hal.gpio_get(u.boot_line:format(n)),
+    }
+  end
+  return r
 end
 
 -- which node is in msd, read from the hardware: its USB routed to the
 -- BMC, selected in the mux, a USB boot device present; returns
--- { node, driver, disk = { dev, ... } | nil, exported } or nil
+-- { node, driver, drv, id, usb (strings), disks = { ... }, disk = disks[1],
+--   routing } or nil, routing
 function ops:msd_status()
-  local u = self.p.usb
-  if not u or u.route.chip ~= u.mux.chip then return nil end
-  local lines = { u.route.line }
-  for _, l in ipairs(u.mux.lines) do lines[#lines + 1] = l end
-  local v = self.hal.gpio_get_lines(u.route.chip, lines)
-  if not v or v[u.route.line] ~= u.route.bmc then return nil end
-  local node
-  for n, want in ipairs(u.mux.nodes) do
-    local match = true
-    for i, l in ipairs(u.mux.lines) do
-      if v[l] ~= want[i] then match = false break end
-    end
-    if match then node = n break end
-  end
-  if not node then return nil end
+  local routing = self:usb_routing()
+  if not routing or routing.to ~= "bmc" or not routing.node then return nil, routing end
   local dev, drv = self:usbboot_device()
-  if not dev then return nil end
-  local m = { node = node, driver = drv.name, disk = self:usbboot_disk(drv), exported = false }
-  if m.disk and self:gadget_exported() then
-    local g = self.p.gadget
-    m.exported = trim(self.hal.read(g.dir .. "/" .. g.func .. "/lun.0/file")) == m.disk.dev
-  end
+  if not dev then return nil, routing end
+  local disks = self:usbboot_disks(drv)
+  local m = { node = routing.node, driver = drv.name, drv = drv, id = self:usb_id(dev), usb = self:usb_strings(dev),
+    disks = disks, disk = disks[1], routing = routing }
   return m
 end
 
--- node n into USB boot towards the BMC, its storage as a block device,
--- exported as mass storage of the BMC gadget unless opts.export == false.
--- RK1 (maskrom, usbplug, rockusb) and CM4 (rpiboot msd), v2.4 only (USB mux).
-function ops:msd(n, opts)
-  opts = opts or {}
+-- node n into USB boot towards the BMC, its storage as block devices on
+-- the BMC (/dev/sdX, linked as /dev/nodeN/<name> by the mdev hook).
+-- RK1 (maskrom: RK1 storage gadget or usbplug, rockusb) and CM4 (rpiboot:
+-- storage gadget or msd firmware), v2.4 only (USB mux).
+function ops:msd(n)
   local u = self.p.usb
   if not u then
     return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2 }
@@ -515,13 +533,25 @@ function ops:msd(n, opts)
   local dry = self.hal.name:find("dryrun")
   local t0 = self.hal.now_ms()
   local r = { node = n, actions = {} }
+  -- one node at a time (the mux); the same node again: only what is missing
+  local cur = self:msd_status()
+  if cur and cur.node ~= n then
+    return nil, { errmsg = string.format("node%d is in msd, one node at a time: bmcli node msd stop %d",
+      cur.node, cur.node), exitcode = 2 }
+  end
+  if cur then
+    r.already, r.driver = true, cur.driver
+    r.disks = #cur.disks > 0 and cur.disks or (self:wait_disks(cur.drv) or {})
+    r.disk = r.disks[1]
+    r.actions[#r.actions + 1] = "already in msd"
+  end
   local function step(desc, ok, err)
     if not ok then error(err) end
     if desc then r.actions[#r.actions + 1] = desc end
   end
 
   local ok, perr = pcall(function()
-    if self:gadget_exported() then step("gadget lun released", self:gadget_unexport()) end
+    if r.already then return end
     local off, oerr = self:power_set(n, "off")
     step(off and off.changed and "power off" or nil, off, oerr)
     step(nil, self.hal.gpio_set_lines(u.route.chip, { { u.route.line, u.route.bmc } }))
@@ -550,45 +580,33 @@ function ops:msd(n, opts)
     end)
     if not usbdev then
       error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4) after %ds, "
-        .. "the node is left on in USB boot: bmcli node %d msd stop", n, u.enum_timeout_ms // 1000, n), exitcode = 2 })
+        .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2 })
     end
     r.driver = drv.name
     local loaded = self:usbboot_load(drv)
     if loaded then r.actions[#r.actions + 1] = loaded end
-    local disk = self:wait_for(u.disk_timeout_ms, u.poll_ms, function() return self:usbboot_disk(drv) end)
-    if not disk then
+    local disks = self:wait_disks(drv)
+    if not disks then
       error({ errmsg = string.format("node%d: no block device on %s after %ds (%s)",
         n, table.concat(drv.disk, ", "), u.disk_timeout_ms // 1000, drv.name), exitcode = 2 })
     end
-    r.disk = disk
+    r.disks, r.disk = disks, disks[1]
   end)
   if not ok then
     return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
   end
 
-  if r.disk and opts.export ~= false then
-    local ex, eerr = self:gadget_export(r.disk.dev)
-    if ex then
-      r.export = ex
-      r.actions[#r.actions + 1] = "gadget lun " .. r.disk.dev
-    else
-      r.export_err = eerr.errmsg
-    end
-  end
   r.ms = self.hal.now_ms() - t0
   return r
 end
 
--- back from msd: gadget LUN released, node off, USB boot pin released
+-- back from msd: node off, USB boot pin released
 function ops:msd_stop(n)
   local u = self.p.usb
   if not u then
     return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2 }
   end
   local r = { node = n, actions = {} }
-  local ex, err = self:gadget_unexport()
-  if ex == nil then return nil, err end
-  if ex then r.actions[#r.actions + 1] = "gadget lun released" end
   local off, oerr = self:power_set(n, "off")
   if not off then return nil, oerr end
   if off.changed then r.actions[#r.actions + 1] = "power off" end
@@ -616,25 +634,29 @@ end
 -- nodes == { n, ... }: merge only these nodes into the saved state (autosave
 -- after a change), so a single command after a cold boot does not overwrite
 -- the desired state of the other nodes before "board restore" ran
-function ops:save(nodes)
+-- written to the cache, flushed to the persistent file if due (opts.force:
+-- always); see state.lua
+function ops:save(nodes, opts)
   local t, skipped = self:current_state()
   if nodes then
-    local merged = {}
-    local text = self.hal.read(state.path())
-    if text then
-      local old = state.parse(text)
-      if old then merged = old end
-    end
+    local merged = state.load_saved(self.hal) or {}
     merged.board = t.board
     for _, n in ipairs(nodes) do
       local k = string.format("node%d_power", n)
       merged[k] = t[k] or merged[k]
     end
     t = merged
+  else
+    -- a snapshot of the power state; other keys (inventory) are kept
+    local old = state.load_saved(self.hal)
+    for k, v in pairs(old or {}) do
+      if k ~= "board" and not k:find("^node%d+_power$") then t[k] = v end
+    end
   end
-  local path, changed = state.save(self.hal, t)
-  if not path then return nil, changed end
-  return { path = path, changed = changed, skipped = skipped, state = t }
+  local r, err = state.save(self.hal, t, nil, opts)
+  if not r then return nil, err end
+  r.skipped, r.state = skipped, t
+  return r
 end
 
 -- applies the saved state (or the image default); no state file: no change
@@ -667,6 +689,186 @@ function ops:restore(opts)
     end
   end
   return r
+end
+
+--- node inventory: what is in a slot, read while it is in msd ---
+
+-- Raspberry Pi revision code (new style): type, RAM
+local RPI_TYPES = { [0x11] = "Pi 4B", [0x13] = "Pi 400", [0x14] = "CM4", [0x15] = "CM4S", [0x17] = "Pi 5",
+  [0x18] = "CM5", [0x19] = "Pi 500", [0x1a] = "CM5 Lite" }
+local RPI_CHIPS = { [0] = "BCM2835", "BCM2836", "BCM2837", "BCM2711", "BCM2712" }
+local RPI_RAM = { [0] = "256MB", "512MB", "1GB", "2GB", "4GB", "8GB", "16GB" }
+function ops.rpi_revision(rev)
+  local r = tonumber(rev or "", 16)
+  if not r or (r >> 23) & 1 == 0 then return nil end
+  local ty = (r >> 4) & 0xff
+  return { type = RPI_TYPES[ty] or string.format("type 0x%02x", ty), ram = RPI_RAM[(r >> 20) & 7],
+    chip = RPI_CHIPS[(r >> 12) & 0xf], revision = "1." .. (r & 0xf) }
+end
+
+-- "a=b;c=d" -> { a = "b", c = "d" }
+local function kv(str)
+  local t = {}
+  for part in (str or ""):gmatch("[^;]+") do
+    local k, v = part:match("^%s*([%w_]+)=(.*)$")
+    if k then t[k] = v end
+  end
+  return t
+end
+
+-- RK1: chip and flash by rkdeveloptool, the kernel driver unbound meanwhile
+-- (it holds the interface), bound again after; returns info, err
+function ops:rockusb_info(drv, usbdev)
+  local base = usbdev:match("[^/]+$")
+  local intfs = {}
+  for _, e in ipairs(self.hal.listdir(drv.driver_dir)) do
+    if e:sub(1, #base + 1) == base .. ":" then intfs[#intfs + 1] = e end
+  end
+  for _, i in ipairs(intfs) do
+    local ok, err = self.hal.write(drv.driver_dir .. "/unbind", i)
+    if not ok then return nil, err end
+  end
+  local info = {}
+  local rc, out = self.hal.exec({ drv.tool, "rci" })
+  local chip = rc == 0 and out:match("Chip Info:%s*(%x%x %x%x %x%x %x%x)")
+  local known = chip and drv.chips and drv.chips[chip:upper()]
+  if known then
+    info.chip, info.type = known.chip, known.type
+  elseif chip then
+    info.chip = chip
+  end
+  rc, out = self.hal.exec({ drv.tool, "rfi" })
+  if rc == 0 then
+    local maker, mb = out:match("Manufacturer:%s*([^,\n]+)"), out:match("Flash Size:%s*(%d+)%s*MB")
+    if mb then info.flash = string.format("eMMC %s %d MB", maker or "?", tonumber(mb)) end
+  end
+  for _, i in ipairs(intfs) do self.hal.write(drv.driver_dir .. "/bind", i) end
+  if #intfs == 0 then info.warning = "no " .. drv.name .. " interface to unbind" end
+  return info
+end
+
+-- RAM size from MemTotal (kB): the power of two in GB above it (the
+-- kernel keeps some), below 1 GB in MB
+function ops.ram_of_kb(kb)
+  kb = tonumber(kb or "")
+  if not kb or kb <= 0 then return nil end
+  local mb = kb / 1024
+  if mb < 1024 then return string.format("%dMB", math.floor(mb)) end
+  local gb = 1
+  while gb * 1024 < mb do gb = gb * 2 end
+  return string.format("%dGB", gb)
+end
+
+local INV_KEYS = { "type", "model", "ram", "serial", "chip", "flash", "revision", "disks", "inventory" }
+ops.INV_KEYS = INV_KEYS
+
+-- collects what is in slot n: boots it into msd unless it is there already
+-- (refuses a node that is on), reads the module's data, switches it off
+-- again; stored as nodeN_<key> in the state (cache)
+-- returns inv = { node, type, model, ram, serial, chip, flash, revision,
+-- disks = "name:size,...", inventory = UTC time, driver, usb }, saved | nil, err
+function ops:inventory(n)
+  local u = self.p.usb
+  if not u then
+    return nil, { errmsg = "inventory: not supported on " .. self.p.model .. " yet (needs msd)", exitcode = 2 }
+  end
+  local cur = self:msd_status()
+  if cur and cur.node ~= n then
+    return nil, { errmsg = string.format("node%d is in msd, one node at a time: bmcli node msd stop %d",
+      cur.node, cur.node), exitcode = 2 }
+  end
+  local was_msd = cur ~= nil
+  if not was_msd then
+    local st = self:node_status(n)
+    if st.power ~= "off" then
+      return nil, { errmsg = string.format("node%d is %s: inventory boots it into msd, switch it off first "
+        .. "(bmcli node power off %d)", n, st.power, n), exitcode = 2 }
+    end
+    local r, e = self:msd(n)
+    if not r then
+      self:msd_stop(n)
+      return nil, e
+    end
+  end
+  local m = self:msd_status()
+  if not m then
+    if not was_msd then self:msd_stop(n) end
+    return nil, { errmsg = string.format("node%d: not in msd after the USB boot", n), exitcode = 2 }
+  end
+  local inv = { node = n, driver = m.driver, id = m.id, usb = m.usb }
+  local drv = m.drv
+  if drv.name == "rockusb" and has(drv.named, m.id) then
+    -- the RK1 storage gadget: SoC, memory, model in its configuration
+    -- string, the RK1 serial as its USB serial
+    local cfg = kv(m.usb.configuration)
+    inv.type = drv.type
+    if cfg.soc and cfg.soc ~= "" then
+      inv.chip = cfg.soc:upper()
+      local known = drv.chips and drv.chips[cfg.soc:upper()]
+      if known then inv.type = known.type end
+    end
+    inv.ram = ops.ram_of_kb(cfg.mem)
+    inv.model = cfg.model
+    inv.serial = m.usb.serial
+  elseif drv.name == "rockusb" then
+    local dev = self:usbboot_device()
+    local info, ierr = self:rockusb_info(drv, dev)
+    if info then
+      for k, v in pairs(info) do inv[k] = v end
+    else
+      inv.warning = ierr and ierr.errmsg
+    end
+    m.disks = self:wait_disks(drv) or {}
+  else
+    inv.type = drv.type
+    if has(drv.named, m.id) then
+      -- the CM4 storage gadget: revision code, model, memory in its
+      -- configuration string, the CM4 serial as its USB serial
+      local cfg = kv(m.usb.configuration)
+      local rev = ops.rpi_revision(cfg.rev)
+      if rev then inv.type, inv.ram, inv.chip, inv.revision = rev.type, rev.ram, rev.chip, rev.revision end
+      inv.model = cfg.model
+      inv.ram = inv.ram or ops.ram_of_kb(cfg.mem)
+      inv.serial = m.usb.serial
+    else
+      inv.warning = "legacy msd firmware: no type, RAM and serial (put the storage gadget into /mmc/CM4)"
+    end
+  end
+  local d = {}
+  for _, x in ipairs(m.disks) do
+    d[#d + 1] = string.format("%s:%s", x.node_name or x.name, x.size and string.format("%.1fGB", x.size / 1e9) or "?")
+  end
+  inv.disks = table.concat(d, ",")
+  inv.inventory = os.date("!%Y-%m-%dT%H:%M:%SZ")
+  if not was_msd then
+    local ok, se = self:msd_stop(n)
+    if not ok then return nil, se end
+  end
+  -- into the saved state: the node's old inventory keys replaced
+  local t = state.load_saved(self.hal) or {}
+  t.board = self.p.name
+  for _, k in ipairs(INV_KEYS) do
+    local key = string.format("node%d_%s", n, k)
+    t[key] = inv[k] ~= "" and inv[k] or nil
+  end
+  local saved, serr = state.save(self.hal, t)
+  return inv, saved or { flush_err = serr }
+end
+
+-- the stored inventory: { [n] = { type = ..., ... } } (only nodes with one)
+function ops:inventory_list()
+  local t = state.load_saved(self.hal) or {}
+  local list = {}
+  for n = 1, self.p.nodes do
+    for _, k in ipairs(INV_KEYS) do
+      local v = t[string.format("node%d_%s", n, k)]
+      if v then
+        list[n] = list[n] or {}
+        list[n][k] = v
+      end
+    end
+  end
+  return list
 end
 
 return ops

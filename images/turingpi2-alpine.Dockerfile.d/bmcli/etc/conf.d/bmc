@@ -9,10 +9,17 @@
 #BMC_RESTORE_OPTS="stagger 1000"
 # restore mode: save the actual state on stop ("bmcli board save")
 #BMC_SAVE_ON_STOP=yes
+# otherwise, on stop: copy the cached state to the persistent file
+# ("bmcli board flush"), if it differs
+#BMC_FLUSH_ON_STOP=yes
 
-# where the state is kept, default /var/lib/bmcli/state, the read-only
-# default shipped with the image is /etc/bmcli/state
+# where the state is kept: changes go to the cache (tmpfs), copied to the
+# persistent file when it is missing or the two are BMCLI_STATE_FLUSH_S
+# seconds apart, and on stop; the read-only default shipped with the image
+# is /etc/bmcli/state
+#export BMCLI_STATE_CACHE=/run/cache/bmcli/state
 #export BMCLI_STATE=/var/lib/bmcli/state
+#export BMCLI_STATE_FLUSH_S=1800
 
 #BMCLI=/usr/bin/bmcli
 

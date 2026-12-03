@@ -29,7 +29,10 @@ local common = {
   -- node msd, as bmcd does for "tpi advanced msd": the module boots from
   -- USB; by USB vendor:product, boot = the module waiting for its loader,
   -- disk = the USB device its storage hangs off once loaded:
-  --  RK1: maskrom 2207:350b, the SPL loader (usbplug) makes it a Rockusb
+  --  RK1: maskrom 2207:350b; rkdeveloptool db the RK1 storage gadget if it
+  --       is there (make output/turingpi2-alpine.RK1.mass-storage-
+  --       gadget64.bin): Linux exports each RK1 block device (1d6b:0104),
+  --       as the CM4 one; else the SPL loader (usbplug) makes it a Rockusb
   --       device (2207:350b again), the rockusb kernel module a block device
   --  CM4: 0a5c:2711, rpiboot boots usbboot's mass-storage-gadget64 if its
   --       bootfiles.bin (make output/turingpi2-alpine.CM4.mass-storage-
@@ -38,12 +41,31 @@ local common = {
   --       firmware, as rustpiboot), the VideoCore shows the eMMC as USB
   --       storage (0a5c:0001)
   usbboot = {
-    { name = "rockusb", boot = { "2207:350b" }, disk = { "2207:350b" }, tool = "rkdeveloptool",
-      loader = "/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin", env = "BMCLI_RK_LOADER" },
+    -- node_name: what the node calls the disk (the gadget names its own)
+    { name = "rockusb", boot = { "2207:350b" }, disk = { "2207:350b", "1d6b:0104" }, tool = "rkdeveloptool",
+      -- the RK1 storage gadget: a disk per RK1 block device, its name in
+      -- the inquiry string; type, SoC, memory in its configuration string
+      named = { "1d6b:0104" },
+      node_name = "mmcblk0",
+      type = "RK1",
+      loader = "/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin", env = "BMCLI_RK_LOADER",
+      -- preferred if present, BMCLI_RK1_GADGET="" uses the usbplug loader
+      gadget_bin = "/mmc/RK1/turingpi2-alpine.RK1.mass-storage-gadget64.bin",
+      gadget_env = "BMCLI_RK1_GADGET",
+      -- inventory with the usbplug loader: rkdeveloptool rci/rfi, only while
+      -- the kernel driver is unbound from the interface (else "creating comm
+      -- object failed"); no RAM, no serial
+      driver_dir = "/sys/bus/usb/drivers/rockusb",
+      -- by rkdeveloptool rci, by the gadget's soc=
+      chips = { ["38 38 35 33"] = { chip = "RK3588", type = "RK1" }, RK3588 = { chip = "RK3588", type = "RK1" } } },
     { name = "rpiboot", boot = { "0a5c:2711" }, disk = { "0a5c:0001", "0a5c:0104" }, tool = "rpiboot",
       -- usbboot mass-storage-gadget64: a disk per CM4 block device, its name
       -- in the inquiry string (vendor + product)
       named = { "0a5c:0104" },
+      node_name = "mmcblk0",
+      -- inventory: the gadget's configuration string carries the board
+      -- revision code (type, RAM), its serial string the CM4 serial
+      type = "CM4",
       loader = "/opt/rpiboot/share/rpiboot/msd", env = "BMCLI_RPIBOOT_DIR", timeout_s = 60,
       -- preferred if present; rpiboot -d <run_dir>/rpiboot-msg64, its
       -- bootfiles.bin a link to it; BMCLI_CM4_MSG64="" uses the legacy one
@@ -53,14 +75,6 @@ local common = {
   run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   usb_devices = "/sys/bus/usb/devices",
   block = "/sys/block",
-  -- the BMC's own USB gadget (init.d/otg): the block device goes out as
-  -- mass storage to a host on the BMC USB OTG port
-  gadget = {
-    dir = "/sys/kernel/config/usb_gadget/g1",
-    config = "configs/c.1",
-    func = "functions/mass_storage.0",
-    udcs = "/sys/class/udc",
-  },
   leds = {
     power = { "/sys/class/leds/fp::power/brightness", "/sys/class/leds/fp:sys/brightness" },
     status = { "/sys/class/leds/fp::status/brightness", "/sys/class/leds/fp:reset/brightness" },
@@ -95,6 +109,9 @@ board.profiles = {
       -- held after power on, then waiting for the USB device, the disk
       settle_ms = 2000, boot_hold_ms = 1000, enum_timeout_ms = 15000, disk_timeout_ms = 30000,
       poll_ms = 250,
+      -- after the first disk: wait until the disk list is unchanged that long
+      -- (the CM4 gadget brings one LUN per block device)
+      disk_settle_ms = 1500,
     },
   },
   -- enable lines and rails go through a gpio-latch, its shadow word is kept

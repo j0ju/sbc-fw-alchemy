@@ -21,6 +21,11 @@ fi
 
 # code: /usr/bin/bmcli finds its modules in /usr/bin/../lib/bmcli
 install -D -m 0755 "$BMCLI_SRC/bin/bmcli" /target/usr/bin/bmcli
+# multicall: Node is "bmcli node"
+ln -sfn bmcli /target/usr/bin/Node
+# bash completion of both, read by bash-completion at shell start
+install -D -m 0644 "$BMCLI_SRC/etc/bash_completion.d/turingpi2-bmcli.bash" \
+  /target/etc/bash_completion.d/turingpi2-bmcli.bash
 mkdir -p /target/usr/lib/bmcli/hal
 for f in "$BMCLI_SRC"/lib/bmcli/*.lua; do
   install -m 0644 "$f" /target/usr/lib/bmcli/
@@ -41,7 +46,7 @@ mkdir -p /target/var/lib/bmcli /target/etc/bmcli
 # so after SBC+kexec/230_kexec_add_files.sh, which installs the generic ones
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/kexec-load" /target/etc/conf.d/kexec-load
 
-# mdev hook: the storage of a node in msd (bmcli node N msd) as
+# mdev hook: the storage of a node in msd (bmcli node msd start N) as
 # /dev/nodeN/mmcblk0*; its rule goes before the $MODALIAS rule of
 # /etc/mdev.conf (mdev-conf), the first match wins
 install -D -m 0755 "$BMCLI_SRC/etc/mdev.d/node-storage" /target/etc/mdev.d/node-storage
@@ -63,6 +68,11 @@ fi
 if [ "${KEXEC_ENABLE:-yes}" = yes ] && [ -x /target/etc/init.d/kexec-load ]; then
   chroot /target rc-update add kexec-load default
 fi
+
+# init files added: their rc<service> links in /usr/local/sbin (recipe
+# alpine/SBC+openrc-init+overlay, if the image uses it)
+! [ -x /target/usr/local/sbin/update-rc ] || \
+  chroot /target /usr/local/sbin/update-rc 1> /dev/null
 
 ! chroot /target which etckeeper 2> /dev/null 1>&2 || \
   chroot /target etckeeper commit -m "${0##*/} finish"

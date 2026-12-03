@@ -9,6 +9,8 @@
 #            Changes no node power.
 #   restore  on start: "bmcli board restore" (saved state, else the image
 #            default), then sync; on stop: "bmcli board save"
+# On stop, in both modes: "bmcli board flush" (BMC_FLUSH_ON_STOP=yes), the
+# state cached in /run/cache/bmcli to /var/lib/bmcli, if it differs.
 #   (idea: api, a daemon serving the bmcli operations)
 # Not a daemon in these modes: bmcli keeps no line requested.
 
@@ -18,6 +20,7 @@ description="Turing Pi 2 board management (bmcli)"
 : "${BMC_MODE:=sync}"
 : "${BMC_RESTORE_OPTS:=}"
 : "${BMC_SAVE_ON_STOP:=yes}"
+: "${BMC_FLUSH_ON_STOP:=yes}"
 
 depend() {
   need sysfs dev localmount
@@ -72,9 +75,15 @@ start() {
 }
 
 stop() {
-  [ "$BMC_MODE" = restore ] && [ "$BMC_SAVE_ON_STOP" = yes ] || return 0
   bmcd_active && return 0
-  ebegin "Saving the node power state"
-  $BMCLI board save > /dev/null
-  eend $?
+  if [ "$BMC_MODE" = restore ] && [ "$BMC_SAVE_ON_STOP" = yes ]; then
+    ebegin "Saving the node power state"
+    $BMCLI board save > /dev/null
+    eend $?
+  elif [ "$BMC_FLUSH_ON_STOP" = yes ]; then
+    ebegin "Saving the cached node power state"
+    $BMCLI board flush > /dev/null
+    eend $?
+  fi
+  return 0
 }

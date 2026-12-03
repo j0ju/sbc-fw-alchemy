@@ -6,12 +6,22 @@
 -- Modules are searched in BMCLI_LIB, then <dir of this script>/../lib
 -- (repo layout bin/ + lib/, installed layout /usr/bin + /usr/lib/bmcli).
 
-local dir = (arg and arg[0] or ""):match("^(.*)/[^/]*$") or "."
-local lib = os.getenv("BMCLI_LIB") or (dir .. "/../lib")
+local function dirname(p) return (p or ""):match("^(.*)/[^/]*$") or "." end
+local function exists(p) local f = io.open(p) if f then f:close() end return f ~= nil end
+local lib = os.getenv("BMCLI_LIB") or (dirname(arg and arg[0]) .. "/../lib")
+if not os.getenv("BMCLI_LIB") and not exists(lib .. "/bmcli/cli.lua") and arg and arg[0] then
+  -- called by a symlink elsewhere (eg. Node): look next to the real file
+  local f = io.popen("readlink -f '" .. arg[0]:gsub("'", "'\\''") .. "' 2> /dev/null")
+  local real = f and f:read("*l")
+  if f then f:close() end
+  if real and real ~= "" then lib = dirname(real) .. "/../lib" end
+end
 package.path = lib .. "/?.lua;" .. package.path
 
 local cli = require("bmcli.cli")
-local ok, rs, err = pcall(cli.main, arg)
+-- multicall: the name it is called by (eg. Node, a symlink) selects a subtree
+local prog = (arg and arg[0] or "bmcli"):match("([^/]*)$")
+local ok, rs, err = pcall(cli.main, arg, prog)
 if not ok then
   io.stderr:write("E: internal error: ", tostring(rs), "\n")
   os.exit(3)

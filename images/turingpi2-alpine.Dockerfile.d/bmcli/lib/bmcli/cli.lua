@@ -7,6 +7,7 @@
 local CLI = require("bmcli.CLI")
 local board = require("bmcli.board")
 local ops_mod = require("bmcli.ops")
+local state = require("bmcli.state")
 
 local M = {}
 
@@ -15,49 +16,93 @@ local function info(ctx, fmt, ...)
   if ctx.verbose then io.stderr:write("I: ", string.format(fmt, ...), "\n") end
 end
 
-local USAGE = [[
-Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARGS]
-
-  Names can be abbreviated if unique, eg. 'n 2 p of' for 'node 2 power off'.
-  IDs: 1..4, all, lists and ranges like 1,3 or 2-4 (default: all).
-
-  node [ID] [status]          show node power state (rail, enable line, latch)
-  node [ID] power             same
-  node [ID] power on|off      switch nodes, idempotent, saves the state
-  node [ID] power reset [delay S]
+-- "@@@@" stands for the node command: "bmcli node" or, called as Node, "Node"
+local USAGE_NODE = [[
+  @@@@ [status] [NODES]       the nodes: power, USB routing (to the BMC or the
+                              USB-A port, the node selected), per node USB
+                              mode and boot pin, the node in msd with its USB
+                              device (id, strings) and disks (device, the name
+                              the node gives it, size, /dev/nodeN link);
+                              -v: rail and enable line (v2.5: latch) too
+  @@@@ power [status] [NODES]
+                              same
+  @@@@ power on|off NODES     switch nodes, idempotent, saves the state
+  @@@@ power reset [delay S] NODES
                               hard reset by power cycling: rail off, wait S
                               seconds (default 2), on again; a node that is
                               off stays off
-  node [ID] power shutdown [timeout S]
+  @@@@ power shutdown [timeout S] NODES
                               clean power off of an RK1: press its power
                               button (en), wait until its switch port link
                               drops (at most S seconds, default 60), then off
-  node ID msd [noexport]      the node's storage as a block device on the BMC
-                              (RK1, CM4; v2.4): USB to the BMC, boot from USB,
-                              RK1: usbplug + rockusb, CM4: rpiboot mass-storage-
-                              gadget64 if /mmc/CM4/turingpi2-alpine.CM4.mass-
-                              storage-gadget64.bin exists, else msd; then exported as
-                              mass storage on the BMC USB OTG port (gadget)
-  node ID msd stop            gadget released, node off, USB boot released
-  node set ID power on|off    same, iproute2 style
+  @@@@ msd                    same as msd status
+  @@@@ msd NODE               same as msd start
+  @@@@ msd status [NODES]     same as status
+  @@@@ msd start NODE         the node's storage as block devices on the BMC
+                              (RK1, CM4; v2.4): USB to the BMC, boot from USB
+                              the storage gadget if it exists (RK1: /mmc/RK1/
+                              turingpi2-alpine.RK1.mass-storage-gadget64.bin,
+                              CM4: /mmc/CM4/turingpi2-alpine.CM4.mass-storage-
+                              gadget64.bin), else RK1: usbplug + rockusb, CM4:
+                              the legacy msd firmware; waits for all its disks
+                              (eMMC, NVMe, SATA), each linked as
+                              /dev/nodeN/<name>. Fails if another node is in
+                              msd
+  @@@@ msd stop NODE          node off, USB boot released
+  @@@@ inventory [show] [NODES]
+                              the stored inventory: type, chip, RAM, serial,
+                              disks of the modules (state, /run/cache/bmcli)
+  @@@@ inventory NODES        collect it: boots each node that is off into
+                              msd, reads the module (its storage gadget's
+                              USB strings; RK1 without the gadget:
+                              rkdeveloptool, no RAM, serial), switches it off
+                              again; a node in msd stays there, one on is
+                              refused
+
+  NODES: 1..4, all, lists and ranges like 1,3 or 2-4, several words allowed.
+  DATA and NODES go in any order after the action. Names can be abbreviated
+  if unique, eg. '@@@@ p of 2' for '@@@@ power off 2'.
+  EN column: 1* or 0* = the line reads so, but is not driven (input)]]
+
+local USAGE_BOARD = [[
   board [status]              show board and node state
   board save                  save current state to $BMCLI_STATE
                               (default /var/lib/bmcli/state)
+  board flush                 copy the cached state ($BMCLI_STATE_CACHE,
+                              default /run/cache/bmcli/state) to $BMCLI_STATE
+                              if it differs; changes go to the cache and are
+                              copied when the two files are 1800 s
+                              ($BMCLI_STATE_FLUSH_S) or more apart
   board restore [stagger MS]  apply saved state, falls back to /etc/bmcli/state,
                               no state file: nothing is touched
                               (stagger: wait before each further node switched on,
                               default 1000)
   board sync                  drive the en lines to match the rails, set the
                               front panel LEDs from the actual node state
+  help                        this text]]
 
-  EN column: 1* or 0* = the line reads so, but is not driven (input)
-  help                        this text
-
+local USAGE_ENV = [[
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
-             BMCLI_STATE, BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock,
+             BMCLI_STATE, BMCLI_STATE_CACHE, BMCLI_STATE_FLUSH_S,
+             BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock,
              BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files),
-             BMCLI_CM4_MSG64 (mass-storage-gadget64 file, "" = legacy msd),
+             BMCLI_CM4_MSG64 (CM4 storage gadget file, "" = legacy msd),
              BMCLI_RUN_DIR (default /run/bmcli)]]
+
+local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing]"
+
+-- multicall: called by this name, bmcli works on that subtree only
+M.MULTICALL = { Node = "node" }
+
+local function usage(prog)
+  local sub = M.MULTICALL[prog]
+  if sub == "node" then
+    return string.format("Usage: %s %s CLASS ACTION [DATA|NODES]\n\n%s\n\n%s",
+      prog, OPTIONS, (USAGE_NODE:gsub("@@@@", prog)), USAGE_ENV)
+  end
+  return string.format("Usage: bmcli %s OBJECT [CLASS] [ACTION] [DATA|NODES]\n\n%s\n\n%s\n\n%s",
+    OPTIONS, (USAGE_NODE:gsub("@@@@", "node")), USAGE_BOARD, USAGE_ENV)
+end
 
 local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
 
@@ -95,27 +140,9 @@ end
 
 local function fmt(v) if v == nil then return "-" end return tostring(v) end
 
-local function print_status(ctx, list)
-  local st = ctx.ops:status()
-  local latch = st.latch ~= nil
-  out("%-5s %-8s %-5s %-3s%s", "NODE", "POWER", "RAIL", "EN", latch and " LATCH" or "")
-  for _, n in ipairs(list) do
-    local s = st.nodes[n]
-    local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
-    local note = s.mismatch and ("  ! " .. s.mismatch) or ""
-    if s.msd then
-      note = note .. string.format("  msd %s (%s)%s", s.msd.disk and s.msd.disk.dev or "no disk yet",
-        s.msd.driver, s.msd.exported and ", exported" or "")
-    end
-    out("%-5s %-8s %-5s %-3s%s%s", "node" .. n, s.power, fmt(s.rail), en,
-      latch and (" " .. fmt(s.latch)) or "", note)
-    if s.en_err and ctx.verbose then io.stderr:write("W: node", n, ": ", s.en_err, "\n") end
-  end
-  if ctx.verbose then
-    info(ctx, "board %s, hal %s, power LED %s", st.board, ctx.ops.hal.name, fmt(st.power_led and st.power_led:gsub("%s+$", "")))
-    if st.latch then info(ctx, "latch shadow %s valid %s", st.latch.shadow, st.latch.valid) end
-  end
-  return st
+local function human(bytes)
+  if not bytes then return "?" end
+  return string.format("%.1f GB", bytes / 1e9)
 end
 
 local function print_power(ctx, r)
@@ -140,8 +167,15 @@ local function after_change(ctx, nodes)
     local r, se = ctx.ops:save(nodes)
     if not r then
       io.stderr:write("W: state not saved: ", se and se.errmsg or "?", "\n")
-    elseif r.changed then
-      info(ctx, "state saved to %s", r.path)
+    else
+      if r.changed then info(ctx, "state saved to %s", r.cache) end
+      if r.flush_err then
+        io.stderr:write("W: state not saved: ", r.flush_err.errmsg or "?", "\n")
+      elseif r.flushed then
+        info(ctx, "state flushed to %s", r.path)
+      elseif r.why and r.why ~= "unchanged" then
+        info(ctx, "state not flushed to %s: %s", r.path, r.why)
+      end
     end
   end
   return true
@@ -149,62 +183,74 @@ end
 
 --- command table ---
 
-local node = { PRIORITY = { "power", "status", "set", "msd" } }
-node.SELECT = function(tok, ctx) return parse_ids(tok, ctx, ctx.ops.p.nodes) end
-
-function node.status(argv, i, ctx)
-  while argv[i] do
-    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
-    if e then return nil, e end
-    if not ok then return err("unexpected '" .. argv[i] .. "'") end
-    i = i + 1
-  end
-  print_status(ctx, nodes_of(ctx))
-  return true
-end
-node.DEFAULT = node.status
-
-function node.power(argv, i, ctx)
-  local want
-  local opts = {}
+-- NODES and DATA after an action: node ids, and the words of "spec":
+-- spec.values (a word followed by seconds, stored as <word>_ms), spec.flags
+-- returns opts | nil, err
+local function parse_args(argv, i, ctx, spec)
+  spec = spec or {}
+  local words, opts = {}, {}
+  for _, w in ipairs(spec.values or {}) do words[#words + 1] = w end
+  for _, w in ipairs(spec.flags or {}) do words[#words + 1] = w end
   while argv[i] do
     local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
     if e then return nil, e end
     if not ok then
-      local w, me = CLI.match({ "on", "off", "reset", "shutdown", "timeout", "delay" }, argv[i])
+      local w, me = CLI.match(words, argv[i])
       if me then return nil, me end
-      if not w then return err("unexpected '" .. argv[i] .. "', expected on, off, reset, shutdown or a node id") end
-      if w == "timeout" or w == "delay" then
-        local s = tonumber(argv[i + 1] or "")
-        if not s or s < 0 then return err(w .. ": expected seconds") end
-        opts[w .. "_ms"] = math.floor(s * 1000)
+      if not w then
+        -- a word of the same table: another action, or DATA of another one
+        local t, act = spec.table, spec.action
+        if t then
+          local other = CLI.match(CLI.keys(t), argv[i], t.PRIORITY)
+          if other and other ~= act and type(t[other]) == "function" then
+            return err("both " .. act .. " and " .. other .. " given")
+          end
+          for a2, ws2 in pairs(t.ARGS or {}) do
+            local d = CLI.match(ws2, argv[i])
+            if d and a2 ~= act then return err(d .. " only goes with " .. a2) end
+          end
+        end
+        local expected = #words > 0 and (table.concat(words, ", ") .. " or nodes") or "nodes"
+        return err("unexpected '" .. argv[i] .. "', expected " .. expected)
+      end
+      local is_value = false
+      for _, v in ipairs(spec.values or {}) do is_value = is_value or v == w end
+      if is_value then
+        local sec = tonumber(argv[i + 1] or "")
+        if not sec or sec < 0 then return err(w .. ": expected seconds") end
+        opts[w .. "_ms"] = math.floor(sec * 1000)
         i = i + 1
       else
-        if want and want ~= w then return err("both " .. want .. " and " .. w .. " given") end
-        want = w
+        opts[w] = true
       end
     end
     i = i + 1
   end
-  if opts.timeout_ms and want ~= "shutdown" then return err("timeout only goes with shutdown") end
-  if opts.delay_ms and want ~= "reset" then return err("delay only goes with reset") end
-  if not want then
-    print_status(ctx, nodes_of(ctx))
-    return true
+  return opts
+end
+
+-- the nodes an action switches: given explicitly, "all" included
+local function nodes_given(ctx, what)
+  if not ctx.nodes or #ctx.nodes == 0 then
+    return nil, { errmsg = what .. ": give the nodes, eg. 2, 1,3, 2-4 or all", exitcode = 1 }
   end
-  local changed = false
-  local first_err
-  local touched = {}
-  for _, n in ipairs(nodes_of(ctx)) do
-    local r, e
-    if want == "shutdown" then
-      r, e = ctx.ops:shutdown(n, opts)
-      if r and r.forced then io.stderr:write("W: node", n, ": did not go off in time, power cut\n") end
-    elseif want == "reset" then
-      r, e = ctx.ops:reset(n, { off_ms = opts.delay_ms })
-    else
-      r, e = ctx.ops:power_set(n, want)
-    end
+  return nodes_of(ctx)
+end
+
+local print_status -- below, with the msd view
+
+local function show_status(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx)
+  if not opts then return nil, e end
+  print_status(ctx, nodes_of(ctx))
+  return true
+end
+
+-- switches "list" by fn(n) -> r, e; prints, syncs, saves
+local function switch(ctx, list, what, fn)
+  local changed, first_err, touched = false, nil, {}
+  for _, n in ipairs(list) do
+    local r, e = fn(n)
     if r then
       print_power(ctx, r)
       changed = changed or r.changed
@@ -219,57 +265,158 @@ function node.power(argv, i, ctx)
     local ok, e = after_change(ctx, touched)
     if not ok then return nil, e end
   end
-  if first_err then return nil, { errmsg = "not all nodes reached '" .. want .. "'", exitcode = first_err.exitcode } end
+  if first_err then return nil, { errmsg = "not all nodes reached '" .. what .. "'", exitcode = first_err.exitcode } end
   return true
 end
 
-local function human(bytes)
-  if not bytes then return "?" end
-  return string.format("%.1f GB", bytes / 1e9)
+local power = {
+  -- only status: an ambiguous abbreviation must never pick a switch
+  PRIORITY = { "status" },
+  -- completion: DATA words per action, the ones taking a value, NODES
+  ARGS = { reset = { "delay" }, shutdown = { "timeout" } },
+  VALUES = { delay = true, timeout = true },
+  NODES = true,
+}
+power.status = show_status
+power.DEFAULT = show_status
+
+local function power_onoff(want)
+  return function(argv, i, ctx)
+    local opts, e = parse_args(argv, i, ctx, { table = power, action = want })
+    if not opts then return nil, e end
+    local list, le = nodes_given(ctx, "power " .. want)
+    if not list then return nil, le end
+    return switch(ctx, list, want, function(n) return ctx.ops:power_set(n, want) end)
+  end
+end
+power.on = power_onoff("on")
+power.off = power_onoff("off")
+
+function power.reset(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { values = { "delay" }, table = power, action = "reset" })
+  if not opts then return nil, e end
+  local list, le = nodes_given(ctx, "power reset")
+  if not list then return nil, le end
+  return switch(ctx, list, "reset", function(n) return ctx.ops:reset(n, { off_ms = opts.delay_ms }) end)
 end
 
-function node.msd(argv, i, ctx)
-  local stop, export = false, true
-  while argv[i] do
-    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
-    if e then return nil, e end
-    if not ok then
-      local w, me = CLI.match({ "stop", "noexport" }, argv[i])
-      if me then return nil, me end
-      if not w then return err("unexpected '" .. argv[i] .. "', expected stop, noexport or a node id") end
-      if w == "stop" then stop = true else export = false end
-    end
-    i = i + 1
-  end
+function power.shutdown(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { values = { "timeout" }, table = power, action = "shutdown" })
+  if not opts then return nil, e end
+  local list, le = nodes_given(ctx, "power shutdown")
+  if not list then return nil, le end
+  return switch(ctx, list, "shutdown", function(n)
+    local r, se = ctx.ops:shutdown(n, opts)
+    if r and r.forced then io.stderr:write("W: node", n, ": did not go off in time, power cut\n") end
+    return r, se
+  end)
+end
+
+
+-- exactly one node for msd
+local function one_node(ctx, what)
   local list = nodes_of(ctx)
-  if not ctx.nodes or #list ~= 1 then return err("msd: give exactly one node") end
-  local n = list[1]
-  local r, e
-  if stop then
-    r, e = ctx.ops:msd_stop(n)
-    if not r then return nil, e end
-    out("node%d: msd stopped%s", n, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
+  if not ctx.nodes or #list ~= 1 then return nil, { errmsg = what .. ": give exactly one node", exitcode = 1 } end
+  return list[1]
+end
+
+-- the status of the nodes: the USB routing, per node power, USB mode and
+-- boot pin, the USB boot device of the node in msd, then its USB device and
+-- disks (storage gadgets: one per block device); verbose: rail, enable
+-- line (and latch) too
+function print_status(ctx, list)
+  local st = ctx.ops:status()
+  local r = st.usb
+  local v = ctx.verbose
+  local latch = st.latch ~= nil
+  if not r then
+    out("USB: routing not known on %s", ctx.ops.p.model)
+    r = { nodes = {} }
   else
-    r, e = ctx.ops:msd(n, { export = export })
-    if not r then
-      if not ctx.dry then ctx.ops:sync() end
-      return nil, e
-    end
-    if ctx.dry then
-      out("node%d: msd (dry run)", n)
-    else
-      local line = string.format("node%d: msd %s (%s, %s, %s)", n, r.disk.dev, human(r.disk.size),
-        r.disk.model or "?", r.driver)
-      if r.export then
-        line = line .. string.format(", exported on %s", r.export.udc)
-      elseif export then
-        io.stderr:write("W: not exported: ", r.export_err or "?", "\n")
-      end
-      if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
-      out("%s", line)
-    end
-    info(ctx, "%s", table.concat(r.actions, ", "))
+    local where = r.to == "bmc" and "the BMC" or "the USB-A port"
+    out("USB: to %s, %s (USB-A port power %s)", where,
+      r.node and ("node" .. r.node .. " selected") or "no node selected", fmt(r.port_power))
   end
+  local function usbmode(x) if x == 1 then return "device" elseif x == 0 then return "host" end return "-" end
+  local function row(n, power, rail, en, lt, usb, boot, msd)
+    local mid = v and string.format("%-5s %-3s %s", rail, en, latch and string.format("%-5s ", lt) or "") or ""
+    return string.format("%-5s %-8s %s%-6s %-4s %s", n, power, mid, usb, boot, msd)
+  end
+  local m = st.msd
+  out("%s", (row("NODE", "POWER", "RAIL", "EN", "LATCH", "USB", "BOOT", "MSD"):gsub("%s+$", "")))
+  for _, n in ipairs(list) do
+    local s = st.nodes[n]
+    local u = r.nodes[n] or {}
+    local note = "-"
+    if m and m.node == n then
+      note = string.format("%s %s, %d disk%s", m.driver, fmt(m.id), #m.disks, #m.disks == 1 and "" or "s")
+    elseif r.node == n and r.to == "bmc" then
+      note = "routed, no USB boot device"
+    end
+    if s.mismatch then note = note .. "  ! " .. s.mismatch end
+    local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
+    out("%s", row("node" .. n, s.power, fmt(s.rail), en, fmt(s.latch), usbmode(u.device), fmt(u.boot), note))
+    if s.en_err and v then io.stderr:write("W: node", n, ": ", s.en_err, "\n") end
+  end
+  if v then
+    info(ctx, "board %s, hal %s, power LED %s", st.board, ctx.ops.hal.name, fmt(st.power_led and st.power_led:gsub("%s+$", "")))
+    if st.latch then info(ctx, "latch shadow %s valid %s", st.latch.shadow, st.latch.valid) end
+  end
+  local show = false
+  for _, n in ipairs(list) do show = show or (m and m.node == n) end
+  if not show then return st end
+  out("")
+  local us = m.usb or {}
+  out("node%d: USB %s, %s / %s%s%s", m.node, fmt(m.id), us.manufacturer or "?", us.product or "?",
+    us.serial and (", serial " .. us.serial) or "", us.configuration and (", config " .. us.configuration) or "")
+  if #m.disks == 0 then
+    out("node%d: no disk yet", m.node)
+    return st
+  end
+  out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "NODE", "DEV", "NAME", "SIZE", "USB ID", "LINK", "MODEL")
+  for _, d in ipairs(m.disks) do
+    local link = d.node_name and string.format("/dev/node%d/%s", m.node, d.node_name)
+    if link and not ctx.ops.hal.exists(link) then link = nil end
+    out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
+      human(d.size), d.id, fmt(link), fmt(d.model))
+  end
+  return st
+end
+
+local msd = {
+  PRIORITY = { "status" },
+  ARGS = {},
+  VALUES = {},
+  NODES = true,
+  -- completion: node ids right after "msd" (msd NODE starts it)
+  DEFAULT_NODES = true,
+}
+msd.status = show_status
+
+local function disk_list(disks)
+  local t = {}
+  for _, d in ipairs(disks or {}) do
+    t[#t + 1] = string.format("%s %s %s", d.dev, d.node_name or "?", human(d.size))
+  end
+  return table.concat(t, ", ")
+end
+
+local function msd_start(argv, i, ctx)
+  local n, ne = one_node(ctx, "msd start")
+  if not n then return nil, ne end
+  local r, me = ctx.ops:msd(n)
+  if not r then
+    if not ctx.dry then ctx.ops:sync() end
+    return nil, me
+  end
+  if ctx.dry then
+    out("node%d: msd (dry run)", n)
+  else
+    local line = string.format("node%d: msd %s%s (%s)", n, r.already and "already, " or "", disk_list(r.disks), r.driver)
+    if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+    out("%s", line)
+  end
+  info(ctx, "%s", table.concat(r.actions, ", "))
   if not ctx.dry then
     local s, se = ctx.ops:sync()
     if not s then return nil, se end
@@ -277,7 +424,139 @@ function node.msd(argv, i, ctx)
   return true
 end
 
-node.set = node -- "node set 2 power on" == "node 2 power on"
+function msd.start(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { table = msd, action = "start" })
+  if not opts then return nil, e end
+  return msd_start(argv, i, ctx)
+end
+
+-- "msd": status; "msd NODE": start
+function msd.DEFAULT(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { table = msd, action = "start" })
+  if not opts then return nil, e end
+  if ctx.nodes and #ctx.nodes > 0 then return msd_start(argv, i, ctx) end
+  print_status(ctx, nodes_of(ctx))
+  return true
+end
+
+function msd.stop(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { table = msd, action = "stop" })
+  if not opts then return nil, e end
+  local n, ne = one_node(ctx, "msd stop")
+  if not n then return nil, ne end
+  local r, se = ctx.ops:msd_stop(n)
+  if not r then return nil, se end
+  out("node%d: msd stopped%s", n, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
+  if not ctx.dry then
+    local s, ye = ctx.ops:sync()
+    if not s then return nil, ye end
+  end
+  return true
+end
+
+local inventory = {
+  PRIORITY = { "show" },
+  ARGS = {},
+  VALUES = {},
+  NODES = true,
+  DEFAULT_NODES = true,
+}
+
+local function print_inventory(ctx, list)
+  local inv = ctx.ops:inventory_list()
+  out("%-5s %-6s %-7s %-6s %-17s %-28s %s", "NODE", "TYPE", "CHIP", "RAM", "SERIAL", "DISKS", "COLLECTED")
+  local details = {}
+  for _, n in ipairs(list) do
+    local x = inv[n] or {}
+    out("%-5s %-6s %-7s %-6s %-17s %-28s %s", "node" .. n, fmt(x.type), fmt(x.chip), fmt(x.ram), fmt(x.serial),
+      fmt(x.disks), fmt(x.inventory))
+    -- details on their own lines, after the table (stderr is unbuffered)
+    if x.model or x.flash then
+      local d = {}
+      if x.model then d[#d + 1] = x.model end
+      if x.flash then d[#d + 1] = x.flash end
+      details[#details + 1] = string.format("node%d: %s", n, table.concat(d, ", "))
+    end
+  end
+  if ctx.verbose then
+    io.stdout:flush()
+    for _, d in ipairs(details) do info(ctx, "%s", d) end
+  end
+  return true
+end
+
+function inventory.show(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx)
+  if not opts then return nil, e end
+  return print_inventory(ctx, nodes_of(ctx))
+end
+
+-- "inventory": the stored one; "inventory NODES": collect, node by node
+function inventory.DEFAULT(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx)
+  if not opts then return nil, e end
+  if not ctx.nodes or #ctx.nodes == 0 then return print_inventory(ctx, nodes_of(ctx)) end
+  if ctx.dry then return err("inventory: no dry run, it boots the nodes") end
+  local first_err
+  for _, n in ipairs(nodes_of(ctx)) do
+    local inv, saved = ctx.ops:inventory(n)
+    if inv then
+      out("node%d: %s%s%s%s, disks %s", n, inv.type or "unknown",
+        inv.chip and (" " .. inv.chip) or "", inv.ram and (", RAM " .. inv.ram) or "",
+        inv.serial and (", serial " .. inv.serial) or "", inv.disks ~= "" and inv.disks or "-")
+      if inv.model or inv.flash then info(ctx, "node%d: %s", n, inv.model or inv.flash) end
+      if inv.warning then io.stderr:write("W: node", n, ": ", inv.warning, "\n") end
+      if saved and saved.flush_err then
+        io.stderr:write("W: state not saved: ", saved.flush_err.errmsg or "?", "\n")
+      end
+    else
+      io.stderr:write("E: ", saved.errmsg, "\n")
+      first_err = first_err or saved
+    end
+  end
+  if not ctx.dry then ctx.ops:sync() end
+  if first_err then return nil, { errmsg = "inventory incomplete", exitcode = first_err.exitcode } end
+  return true
+end
+
+local node = {
+  PRIORITY = { "status", "power", "msd", "inventory" },
+  NODES = true,
+  DEFAULT_NODES = true,
+  power = power,
+  msd = msd,
+  inventory = inventory,
+}
+node.status = show_status
+
+-- "node", "node 2", "node 1-3": status; "node 2 power on" is the old form
+function node.DEFAULT(argv, i, ctx)
+  local j = i
+  while argv[j] do
+    local ok, e = parse_ids(argv[j], ctx, ctx.ops.p.nodes)
+    if e then return nil, e end
+    if not ok then
+      local class = CLI.match(CLI.keys(node), argv[j], node.PRIORITY)
+      if class and j > i then
+        local rest = {}
+        for k = j, #argv do rest[#rest + 1] = argv[k] end
+        local ids = {}
+        for k = i, j - 1 do ids[#ids + 1] = argv[k] end
+        return err(string.format("the nodes go last now: '%s %s %s'",
+          ctx.prog_node or "node", table.concat(rest, " "), table.concat(ids, " ")))
+      end
+      return err(string.format("unknown class '%s', expected status, power, msd, inventory or nodes", argv[j]))
+    end
+    j = j + 1
+  end
+  print_status(ctx, nodes_of(ctx))
+  return true
+end
+
+function node.help(_, _, ctx)
+  out("%s", usage(ctx.prog_node == "node" and "bmcli" or ctx.prog_node))
+  return true
+end
 
 local boardcmd = {}
 
@@ -291,10 +570,20 @@ boardcmd.DEFAULT = boardcmd.status
 
 function boardcmd.save(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local r, e = ctx.ops:save()
+  local r, e = ctx.ops:save(nil, { force = true })
   if not r then return nil, e end
   for _, s in ipairs(r.skipped) do io.stderr:write("W: not saved, undefined state: ", s, "\n") end
-  out("saved to %s%s", r.path, r.changed and "" or " (unchanged)")
+  if r.flush_err then return nil, r.flush_err end
+  out("saved to %s%s", r.path, r.flushed and "" or " (unchanged)")
+  return true
+end
+
+-- the cached state to the persistent file, if it differs (bmc service stop)
+function boardcmd.flush(argv, i, ctx)
+  if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
+  local fl, why = state.flush(ctx.ops.hal, { force = true })
+  if fl == nil then return nil, why end
+  out("%s%s", state.path(), fl and ": flushed" or (" (" .. why .. ")"))
   return true
 end
 
@@ -339,23 +628,100 @@ function boardcmd.sync(argv, i, ctx)
   return true
 end
 
-local function help() out("%s", USAGE) return true end
+boardcmd.ARGS = { restore = { "stagger" } }
+boardcmd.VALUES = { stagger = true }
+
+local function help(_, _, ctx)
+  out("%s", usage(ctx and ctx.prog or "bmcli"))
+  return true
+end
 
 M.commands = {
   PRIORITY = { "node", "board" },
   node = node,
   board = boardcmd,
   help = help,
-  DEFAULT = function(argv, i)
+  DEFAULT = function(argv, i, ctx)
     if argv[i] then return err("unknown object '" .. argv[i] .. "', try 'help'") end
-    return help()
+    return help(nil, nil, ctx)
   end,
 }
 
+--- completion ---
+
+-- node ids offered (both board profiles have 4 nodes; no hardware access here)
+local COMPLETE_IDS = { "1", "2", "3", "4", "all" }
+
+-- candidates for the word after "words" (the words typed so far, options
+-- dropped), walking the command tables like CLI.action does
+function M.complete(words)
+  local ws = {}
+  for _, w in ipairs(words) do
+    if not w:find("^%-") then ws[#ws + 1] = w end
+  end
+  local t, i = M.commands, 1
+  local action
+  while ws[i] do
+    local k = CLI.match(CLI.keys(t), ws[i], t.PRIORITY)
+    if not k then break end
+    local obj = t[k]
+    i = i + 1
+    if type(obj) == "table" then
+      t = obj
+    else
+      action = k
+      break
+    end
+  end
+  if action == "help" then return {} end
+  local c = {}
+  if not action then
+    -- at a table: its objects and actions, at "node" also node ids
+    -- (node [NODES] is the status); after a node id only more ids
+    local only_ids = false
+    for j = i, #ws do
+      if ws[j]:find("^%d[%d,%-]*$") or ws[j] == "all" then only_ids = true
+      else return {} end
+    end
+    if not only_ids then
+      for _, k in ipairs(CLI.keys(t)) do c[#c + 1] = k end
+    elseif t.ARGS and t.ARGS.DEFAULT then
+      for _, w in ipairs(t.ARGS.DEFAULT) do c[#c + 1] = w end
+    end
+    if t.NODES and (t.DEFAULT_NODES or only_ids) then
+      for _, id in ipairs(COMPLETE_IDS) do c[#c + 1] = id end
+    end
+    return c
+  end
+  -- after an action: its DATA words not given yet, and node ids
+  local args = (t.ARGS and t.ARGS[action]) or {}
+  local values = t.VALUES or {}
+  local last = ws[#ws]
+  if #ws >= i and last then
+    local w = CLI.match(args, last)
+    if w and values[w] then return {} end -- a value follows
+  end
+  local given = {}
+  for j = i, #ws do
+    local w = CLI.match(args, ws[j])
+    if w then given[w] = true end
+  end
+  for _, w in ipairs(args) do
+    if not given[w] then c[#c + 1] = w end
+  end
+  if t.NODES then
+    for _, id in ipairs(COMPLETE_IDS) do c[#c + 1] = id end
+  end
+  return c
+end
+
 --- entry ---
 
-function M.main(argv)
-  local ctx = {}
+-- argv: the arguments; prog: the name bmcli was called by (multicall)
+function M.main(argv, prog)
+  prog = prog or "bmcli"
+  local sub = M.MULTICALL[prog]
+  local ctx = { prog = sub and prog or "bmcli", prog_node = sub == "node" and prog or "node" }
   local rest = {}
   for _, a in ipairs(argv) do
     if #rest == 0 and (a == "-n" or a == "--dry-run") then ctx.dry = true
@@ -365,7 +731,23 @@ function M.main(argv)
     elseif #rest == 0 and a:find("^%-") then return nil, { errmsg = "unknown option '" .. a .. "'", exitcode = 1 }
     else rest[#rest + 1] = a end
   end
-  if rest[1] == "help" or #rest == 0 then return help() end
+
+  -- shell completion: bmcli __complete WORDS... prints the candidates for
+  -- the next word, one per line; no hardware access
+  if rest[1] == "__complete" then
+    local words = {}
+    if sub then words[1] = sub end
+    for k = 2, #rest do words[#words + 1] = rest[k] end
+    for _, c in ipairs(M.complete(words)) do out("%s", c) end
+    return true
+  end
+
+  if rest[1] == "help" then return help(nil, nil, ctx) end
+  if sub then
+    table.insert(rest, 1, sub)
+  elseif #rest == 0 then
+    return help(nil, nil, ctx)
+  end
 
   local hal = require("bmcli.hal." .. (os.getenv("BMCLI_HAL") or "linux"))
   local profile, perr = board.detect(hal)

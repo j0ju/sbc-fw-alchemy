@@ -106,7 +106,7 @@ timing() {
   while [ $i -lt "$rounds" ]; do
     for op in off off on on; do
       t0=$(ms)
-      line="$($BMCLI -t node "$node" power "$op" 2>&1)"
+      line="$($BMCLI -t node power "$op" "$node" 2>&1)"
       t1=$(ms)
       printf "%-12s %5d  (%s)\n" "$op" $((t1 - t0)) "$line"
     done
@@ -128,7 +128,7 @@ before() {
   for kv in $*; do
     n="${kv%%=*}"; st="${kv#*=}"
     case "$n:$st" in [1-4]:on|[1-4]:off) ;; *) die "bad item '$kv', want N=on|off" ;; esac
-    $BMCLI node "$n" power "$st" || die "switching node$n $st failed"
+    $BMCLI node power "$st" "$n" || die "switching node$n $st failed"
   done
   $BMCLI board save || die "saving the state failed, is $POC_DIR read-only? (remount rw or set POC_DIR, BMCLI_STATE)"
   echo "$*" > "$POC_DIR/pattern" || die "cannot write $POC_DIR"

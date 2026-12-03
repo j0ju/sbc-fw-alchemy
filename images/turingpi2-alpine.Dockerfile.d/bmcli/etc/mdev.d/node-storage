@@ -2,7 +2,7 @@
 # (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
 #
 # mdev hook (etc/mdev.conf: sd[a-z][0-9]*) for the storage of a node in msd
-# (bmcli node N msd): links it as the node sees it itself,
+# (bmcli node msd start N): links it as the node sees it itself,
 #   /dev/sda  -> /dev/nodeN/mmcblk0
 #   /dev/sda1 -> /dev/nodeN/mmcblk0p1
 #   /dev/sdb  -> /dev/nodeN/nvme0n1   (mass-storage-gadget64, several disks)
@@ -11,7 +11,8 @@
 # off (NODE_STORAGE_IDS), the node is the one bmcli reports in msd (USB
 # routed to the BMC, selected in the mux, its USB boot device present; one
 # node at a time).
-# RK1 (rockusb) and CM4 (rpiboot msd firmware, mass-storage-gadget64).
+# RK1 (rockusb, RK1 storage gadget) and CM4 (rpiboot msd firmware,
+# mass-storage-gadget64).
 # Env from mdev: ACTION (add, remove), MDEV (sda, sda1, ...)
 
 # mdev runs hooks with a minimal environment
@@ -29,7 +30,9 @@ umask 022
 #  0a5c:0001  CM4 after rpiboot with the msd firmware, eMMC
 #  0a5c:0104  CM4 after rpiboot with usbboot mass-storage-gadget64, each
 #             disk of the CM4 (mmcblk0, nvme0n1, sda, ...)
-: "${NODE_STORAGE_IDS:=2207:350b:mmcblk0 0a5c:0001:mmcblk0 0a5c:0104:*}"
+#  1d6b:0104  RK1 after rkdeveloptool db of the RK1 storage gadget, each
+#             disk of the RK1
+: "${NODE_STORAGE_IDS:=2207:350b:mmcblk0 0a5c:0001:mmcblk0 0a5c:0104:* 1d6b:0104:*}"
 
 # the name in the SCSI inquiry string: vendor (8 bytes, a longer name goes
 # on in the product) + product, without the padding; only [A-Za-z0-9_.-]
@@ -72,7 +75,8 @@ case "$ACTION" in
     # starts, so the USB boot device may be gone for a moment: retry
     node=
     for i in 1 2 3 4 5; do
-      node="$($BMCLI node 2> /dev/null | awk '/  msd / { print $1; exit }')"
+      # only the node in msd gets a "nodeN: USB <id>, ..." line
+      node="$($BMCLI node 2> /dev/null | awk '/^node[0-9]+: USB / { sub(":", "", $1); print $1; exit }')"
       [ -z "$node" ] || break
       [ -e "$SYSFS/block/$disk" ] || break
       [ "$i" = 5 ] || sleep "${NODE_STORAGE_RETRY_S:-1}"

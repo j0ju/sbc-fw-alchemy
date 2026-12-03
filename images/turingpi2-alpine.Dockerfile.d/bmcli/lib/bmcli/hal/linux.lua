@@ -157,6 +157,13 @@ function hal.remove(path)
   return true
 end
 
+-- modification time in seconds since the epoch, nil if there is no file
+function hal.mtime(path)
+  local rc, out = run("stat -c %Y " .. shquote(path) .. " 2> /dev/null")
+  if rc ~= 0 then return nil end
+  return tonumber(out:match("^%s*(%d+)"))
+end
+
 function hal.sleep_ms(ms)
   if ms and ms > 0 then
     os.execute(string.format("sleep %.3f", ms / 1000))

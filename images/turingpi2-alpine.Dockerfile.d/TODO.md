@@ -18,6 +18,11 @@
   * start with no ressource and add them dynamically via chronyc ?
 * add basic firewall
 
+* idea, slimmer image (12/2026): can dbus go?
+  * dbus (~230 KiB, a running daemon) is only needed by avahi-daemon (mDNS,
+    `<host>.local`); without mDNS both can go
+  * chrony stays (decided 12/2026)
+
 * (/) moved home dir of root to /run, for less writes on MMC/SD
   * (/) copy on boot from /root/.[!.]* to /run
 
