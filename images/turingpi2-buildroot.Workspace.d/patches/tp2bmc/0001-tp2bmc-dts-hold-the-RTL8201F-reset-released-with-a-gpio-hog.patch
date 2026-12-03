@@ -1,0 +1,48 @@
+From: sbc-img-alchemy <noreply@localhost>
+Subject: [PATCH] tp2bmc: dts: hold the RTL8201F reset released with a gpio-hog
+
+Linux asserts the PHY reset-gpios (PE10) on shutdown. After a kexec the
+next kernel resets the EMAC, which gets its RMII clock from this PHY,
+before the MDIO bus releases the reset: "EMAC reset timeout", no eth0, the
+DSA switch never registers. After a SoC reset the pin is not driven and the
+PHY is out of reset, which is why a normal boot works.
+
+Drop reset-gpios from the PHY, so Linux never asserts it, and hog PE10
+high (released) in the pin controller, so it is released before the EMAC
+probes, also after a kexec from a kernel that left it asserted.
+
+U-Boot is not affected: it has neither CONFIG_GPIO_HOG nor DM_ETH_PHY.
+---
+--- a/tp2bmc/board/tp2bmc/sun8i-t113s-turing-pi2.dtsi
++++ b/tp2bmc/board/tp2bmc/sun8i-t113s-turing-pi2.dtsi
+@@ -455,14 +455,29 @@
+ };
+ 
+ &mdio {
++	/* no reset-gpios: Linux would assert the PHY reset (PE10) on shutdown,
++	 * and a kexec'd kernel then resets the EMAC, which is clocked by this
++	 * RMII PHY, before the MDIO bus releases it: "EMAC reset timeout", no
++	 * network. PE10 is held released by the hog below instead.
++	 */
+ 	rtl8201f: ethernet-phy@0 {
+ 		compatible = "ethernet-phy-ieee802.3-c22";
+ 		reg = <0>;
+-		reset-gpios = <&pio 4 10 GPIO_ACTIVE_LOW>; /* PE10 */
+ 	};
+ };
+ 
+ &pio {
++	/* RTL8201F reset, active low: driven high (released) from the probe of
++	 * the pin controller on, before the EMAC probes, also after a kexec
++	 * from a kernel that left it asserted
++	 */
++	rtl8201f-reset-hog {
++		gpio-hog;
++		gpios = <4 10 GPIO_ACTIVE_HIGH>; /* PE10 */
++		output-high;
++		line-name = "rtl8201f-reset";
++	};
++
+ 	/omit-if-no-ref/
+ 	i2c0_pg_pins: i2c0-pg-pins {
+ 		pins = "PG12", "PG13";
