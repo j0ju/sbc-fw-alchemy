@@ -16,29 +16,49 @@ Status: proof of concept, node power and board state only.
 
 ## Usage
 
-Syntax follows `ip` from iproute2: `bmcli OBJECT [ID] [VERB] [ARGS]`.
-Names can be abbreviated if unique (`bmcli n 2 p of`). IDs are `1`..`4`,
-`all`, lists and ranges (`1,3`, `2-4`). Without an ID a command applies to all nodes.
+Syntax: `bmcli OBJECT [CLASS] [ACTION] [DATA|NODES]`, for nodes
+`bmcli node CLASS ACTION [DATA|NODES]`. NODES are `1`..`4`, `all`, lists and
+ranges (`1,3`, `2-4`), several words allowed; DATA (eg. `delay 5`) and NODES
+go in any order after the action. Actions that switch need the nodes given,
+status shows all nodes without. Names can be abbreviated if unique
+(`bmcli n p of 2`); an ambiguous one is refused, except that it picks
+`status`, never a switch (`bmcli n p o 2` is an error).
 
 ```
-bmcli node                      # status of all nodes
-bmcli node 2 power on           # idempotent: "unchanged" if already on
-bmcli node set 1,3 power off    # iproute2 style, same thing
-bmcli node power off 4
-bmcli node 1 power reset        # hard reset: power cycle, see below
-bmcli node 1 power reset delay 5
-bmcli node 1 power shutdown     # clean power off of an RK1, see below
-bmcli node 1 msd                # RK1 eMMC as /dev/sdX on the BMC, see below
-bmcli node 1 msd stop
-bmcli node 1 power shutdown timeout 90
+bmcli node                      # status of all nodes: power, USB, msd
+bmcli node 1-2                  # status of nodes 1 and 2
+bmcli -v node                   # with rail and enable line (v2.5: latch)
+bmcli node power on 2           # idempotent: "unchanged" if already on
+bmcli node power off 1,3 4
+bmcli node power reset 1        # hard reset: power cycle, see below
+bmcli node power reset delay 5 1
+bmcli node power shutdown 1     # clean power off of an RK1, see below
+bmcli node power shutdown timeout 90 1
+bmcli node msd                  # = node status
+bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 1)
+bmcli node msd stop 1
+bmcli node inventory 1 3        # what is in the slots: boots them into msd
+bmcli node inventory            # the stored inventory
 bmcli board                     # board and node status
 bmcli board save                # snapshot -> /var/lib/bmcli/state
+bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
 bmcli board restore             # apply saved state, see below
 bmcli board sync                # front panel power LED from actual state
-bmcli -n node all power off     # dry run, prints what it would do
-bmcli -t node 2 power on        # with timing
-bmcli -v board                  # with latch shadow, LED and line errors
+bmcli -n node power off all     # dry run, prints what it would do
+bmcli -t node power on 2        # with timing
+bmcli -v board                  # with rail, en, latch shadow, LED, line errors
 ```
+
+The old order `node ID ACTION` is refused with the new form as a hint
+(`E: the nodes go last now: 'node power on 2'`).
+
+`Node` (a symlink to bmcli in `/usr/bin`) is `bmcli node`, only that subtree:
+`Node power on 2`, `Node 1-2`, `Node msd stop 1`, `Node help`.
+
+Bash completion for both: `/etc/bash_completion.d/turingpi2-bmcli.bash`. The
+candidates come from bmcli itself (`bmcli __complete WORDS...`, one per
+line, no hardware access), so completion follows the command tables and
+understands abbreviations typed before.
 
 Exit codes: 0 ok, 1 usage error, 2 hardware or state file error. After a
 node was switched, a state that cannot be saved (eg. read-only overlay) is
@@ -47,14 +67,31 @@ only a warning (`W: state not saved: ...`), the exit code is the switch's;
 
 ## Status columns
 
+`bmcli node [status]`, `node power status`, `node msd [status]` and `board`
+show the same: the USB routing, a table of the nodes and, if the node in msd
+is among them, its USB device and disks (see `msd` below). `-v` adds the
+columns `RAIL`, `EN` (v2.5: `LATCH`) after `POWER`:
+
+```
+# bmcli -v node
+USB: to the USB-A port, no node selected (USB-A port power disabled)
+NODE  POWER    RAIL  EN  USB    BOOT MSD
+node1 off      off   0   host   0    -
+node2 off      off   0   host   0    -
+node3 on       on    1   host   0    -
+node4 off      off   0   host   0    -
+```
+
 | column | source |
 |---|---|
+| `POWER` | `on` = rail on and en 1, `off` = rail off, `partial` = rail on but en 0 |
+| `USB`, `BOOT`, `MSD` | see `msd` below |
 | `RAIL`  | regulator `/sys/bus/platform/devices/nodeN-power/state` |
 | `EN`    | line `nodeN-en`, read with `gpioget --as-is` (does not change it to input); `1*`/`0*`: the line reads so, but is not driven (input) |
 | `LATCH` | v2.5 only: latch shadow word `/sys/bus/platform/devices/gpio-latch/shadow`, decoded like bmcd |
-| `POWER` | `on` = rail on and en 1, `off` = rail off, `partial` = rail on but en 0 |
 
-A `! latch says …` note means the latch and the rail/line disagree.
+A `! latch says …` note at the end of a row means the latch and the
+rail/line disagree.
 
 ## Power sequencing
 
@@ -62,7 +99,8 @@ The order is taken from bmcd. To switch on: rail `enabled`, wait 100 ms, then
 `nodeN-en=1`. To switch off: rail `disabled`, wait 100 ms, then `nodeN-en=0`. A
 step is skipped when it is already in place, so repeated calls change nothing.
 After a change the power LED is synced and the changed nodes are merged into
-the saved state (`BMCLI_AUTOSAVE=0` turns that off). Only the touched nodes
+the saved state, the cache in `/run/cache/bmcli` (see State;
+`BMCLI_AUTOSAVE=0` turns that off). Only the touched nodes
 are merged, so a command run after a cold boot does not overwrite the desired
 state of the other nodes before `board restore` ran.
 
@@ -94,15 +132,36 @@ use `power shutdown` first if it still reacts.
 
 ### Node storage on the BMC: `msd`
 
-Like `tpi advanced msd` (bmcd). For an RK1 or a CM4 on a v2.4 board:
+Like `tpi advanced msd` (bmcd). `bmcli node msd 3` (= `msd start 3`) puts
+node 3 into msd, `bmcli node msd` (= `msd status`) shows it. One node at a
+time (the USB mux): `msd` fails while another node is in msd; the same node
+again only adds what is missing. For an RK1 or a CM4 on a v2.4 board:
 
 1. node off, its USB routed to the BMC (USB mux, `USB_SWITCH`, USB-A port
    power off), USB device mode and the boot pin (`nodeN-rpiboot`) set,
 2. 2 s off, power on, boot pin released after 1 s: the module boots from USB,
    by the vendor of its USB boot device:
-   * RK1 (`2207`, maskrom): `rkdeveloptool db` loads the RK3588 SPL loader
+   * RK1 (`2207:350b`, maskrom), preferred: if
+     `/mmc/RK1/turingpi2-alpine.RK1.mass-storage-gadget64.bin` exists
+     (`BMCLI_RK1_GADGET`), `rkdeveloptool db` loads the RK1 storage gadget
+     (see `docs/TuringPi2-Alpine/RK1-Storage-Gadget-PoC.md`, Part 3): mainline
+     U-Boot and a minimal, module-less Linux with a busybox initramfs, in
+     RAM only. Its `/init` is the CM4 gadget's (`rk1-mass-storage-gadget64.build.sh.d/init`): each
+     block device of the RK1 (eMMC `mmcblk0`, NVMe `nvme0n1`, SATA on node 3
+     `sda`) read-write as USB storage (`1d6b:0104`, the device name in the
+     SCSI inquiry string), USB serial = the RK1's serial, the configuration
+     string `ACM+MSD;soc=rk3588;mem=<kB>;model=<DT model>`, a shell on an ACM
+     serial port and on the RK1 console. Build it with
+     `make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`
+     (`rk1-mass-storage-gadget64.build.sh` in `images/turingpi2-alpine.Dockerfile.d`:
+     Armbian's kernel sources if an Armbian RK1 build left them in `input/`,
+     else a pinned kernel.org release, cross compiled), about 11 MB, copy it
+     to `/mmc/RK1/`; `db` 2.5 s, power on to disks about 16 s, `msd 1`
+     about 20 s in all (v2.4, RK1 without NVMe; 37 MB/s read).
+   * RK1 otherwise: `rkdeveloptool db` loads the RK3588 SPL loader
      (usbplug, the one bmcd uses, `/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin`),
-     the `rockusb` kernel module makes its eMMC a block device (vendor `Rockchip`),
+     the `rockusb` kernel module makes its eMMC a block device (vendor
+     `Rockchip`, `2207:350b`); `BMCLI_RK_LOADER` overrides both,
    * CM4 (`0a5c:2711`), preferred: if
      `/mmc/CM4/turingpi2-alpine.CM4.mass-storage-gadget64.bin` exists
      (`BMCLI_CM4_MSG64`), rpiboot boots a slim storage gadget made from
@@ -127,24 +186,29 @@ Like `tpi advanced msd` (bmcd). For an RK1 or a CM4 on a v2.4 board:
      legacy msd firmware (`bootcode4.bin`, `start4.elf`, the ones bmcd
      embeds), the VideoCore shows the eMMC as USB storage (`0a5c:0001`).
      `BMCLI_RPIBOOT_DIR` overrides both,
-3. waits for that block device,
-4. that block device becomes LUN 0 of the BMC gadget (`mass_storage.0` in
-   `/sys/kernel/config/usb_gadget/g1`, service `otg`): a host on the BMC USB
-   OTG port sees the eMMC. `noexport` skips this.
+3. waits for its disks: the first one, then until the list is unchanged for
+   1.5 s (the gadgets bring eMMC, SATA, NVMe as separate LUNs); each is
+   linked as `/dev/nodeN/<name>` (mdev hook, below),
+The disks are block devices on the BMC only. Exporting them on the BMC's
+own USB gadget (OTG port) to a PC, as `tpi advanced msd` does, is not in
+bmcli: the code was not tested on hardware and was removed (12/2026, see
+"Ideas" in `CLAUDE.md` next to this file).
 
 ```
-# bmcli -t node 1 msd
-node1: msd /dev/sda (31.3 GB, Rockusb device), exported on musb-hdrc.2.auto 6580ms
-# bmcli node 1 msd stop
-node1: msd stopped (gadget lun released, power off)
+# bmcli -t node msd 1
+node1: msd /dev/sda mmcblk0 31.3 GB (rockusb) 20250ms
+# bmcli node msd stop 1
+node1: msd stopped (power off)
+# bmcli node msd 3
+node3: msd /dev/sda mmcblk0 63.9 GB, /dev/sdb sda 500.1 GB (rpiboot)
 ```
 
 The storage of the node in msd is also linked as the node names it itself,
 by the mdev hook `/etc/mdev.d/node-storage` (rule `sd[a-z][0-9]*` in
 `/etc/mdev.conf`, both from `350_bmcli_add_files.sh`), matched by the USB
 ids of the device the disk hangs off (`2207:350b` RK1, `0a5c:0001` CM4,
-`0a5c:0104` CM4 gadget: named by its inquiry string, `p` before the
-partition number only after a digit):
+`0a5c:0104` CM4 gadget and `1d6b:0104` RK1 gadget: named by their inquiry
+string, `p` before the partition number only after a digit):
 
 ```
 /dev/node1/mmcblk0   -> ../sda
@@ -152,12 +216,72 @@ partition number only after a digit):
 /dev/node3/sda1      -> ../sdb1    (CM4 gadget, SATA disk of node 3)
 ```
 
-`msd stop` releases the LUN, switches the node off and releases the boot pin;
+`msd` (`msd status`, the same as `node status`) shows the USB routing, the USB device of the node in msd
+with its strings (manufacturer, product, serial, configuration) and every
+disk:
+
+```
+# bmcli node msd
+USB: to the BMC, node3 selected (USB-A port power disabled)
+NODE  POWER    USB    BOOT MSD
+node1 off      device 0    -
+node2 off      device 0    -
+node3 on       device 0    rpiboot 0a5c:0104, 2 disks
+node4 off      device 0    -
+
+node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000…, config ACM+MSD;rev=d03141;mem=…;model=…
+NODE  DEV       NAME       SIZE      USB ID     LINK                 MODEL
+node3 /dev/sda  mmcblk0    63.9 GB   0a5c:0104  /dev/node3/mmcblk0   mmcblk0
+node3 /dev/sdb  sda        500.1 GB  0a5c:0104  /dev/node3/sda       sda
+```
+
+* `USB:` the USB switch (`USB_SWITCH`: to the BMC or the USB-A port), the
+  node selected in the mux (`USB_SEL`/`USB_OE` lines), the USB-A port power.
+* per node: `USB` the `nodeN-usbotg-dev` line (`device` = the node's USB is a
+  device, `host`), `BOOT` the `nodeN-rpiboot` line (USB boot pin), `MSD` the
+  USB boot device of the node in msd (driver, USB id), its disks;
+  `routed, no USB boot device` after `msd stop`
+  or before the module enumerated.
+* disks: `NAME` is what the node calls it (the gadget's inquiry name, else
+  `mmcblk0`), `LINK` the mdev link if it exists. `msd status NODES`: only
+  those rows; the disks only if the
+  node in msd is among them.
+
+`msd stop` switches the node off and releases the boot pin;
 `power on` then boots it from its eMMC again. Not yet: v2.5 (USB hub, other
-lines); with several disks (CM4 gadget) only the first one is reported and
-exported by bmcli, all of them are linked. A
+lines). A
 module that does not show up as a USB boot device within 15 s is left on in
 USB boot mode: `msd stop`.
+
+### What is in a slot: `inventory`
+
+`bmcli node inventory 1 3` boots each node into msd (only a node that is off;
+one in msd is used as it is and stays there), reads the module and switches
+it off again. The result goes into the state (cache `/run/cache/bmcli/state`,
+see State) as `nodeN_<key>`, `bmcli node inventory [show] [NODES]` shows it:
+
+```
+# bmcli node inventory
+NODE  TYPE   CHIP    RAM    SERIAL            DISKS                        COLLECTED
+node1 RK1    RK3588  32GB   ef596deff4327bc0  mmcblk0:31.3GB               2026-12-03T15:20:36Z
+node3 CM4    BCM2711 8GB    10000000a1b2c3d4  mmcblk0:63.9GB,sda:500.1GB   2026-12-03T14:33:56Z
+```
+
+| key | CM4 (storage gadget) | RK1 (storage gadget) | RK1 (usbplug) |
+|---|---|---|---|
+| `type`, `chip` | revision code from the gadget's USB configuration string | `soc=` of the configuration string (`rk3588` = RK1) | `rkdeveloptool rci` (`38 38 35 33` = RK3588 = RK1) |
+| `ram` | revision code | `mem=` (MemTotal), rounded up to a power of two | not available over USB |
+| `serial` | the gadget's USB serial (device tree `serial-number`) | same (set by U-Boot from the OTP) | not available (USB serial is `rockchip`) |
+| `model`, `revision` | `/proc/cpuinfo` of the gadget | `model=` (device tree), - | - |
+| `flash` | - | - | `rkdeveloptool rfi` (eg. `eMMC SAMSUNG 29820 MB`) |
+| `disks` | `<name>:<size>` of every disk | same | same |
+| `inventory` | UTC time of collection | same | same |
+
+With the usbplug loader `rkdeveloptool` only works while the `rockusb`
+kernel driver is unbound from the interface; inventory unbinds it, queries,
+binds it again.
+With the legacy CM4 msd firmware (no storage gadget file) only the type and
+disks are known. `board save` keeps these keys, `board restore` ignores them.
 
 ### Clean shutdown: `power shutdown`
 
@@ -207,7 +331,7 @@ their top.
 
 ## State
 
-`/var/lib/bmcli/state`, a shell-sourceable `key=value` file:
+A shell-sourceable `key=value` file:
 
 ```
 # bmcli state
@@ -216,11 +340,31 @@ node1_power=on
 node2_power=off
 ```
 
-`board restore` reads `/var/lib/bmcli/state`. If that file does not exist it
-reads the image default `/etc/bmcli/state`. If neither exists, it changes
-nothing. Nodes missing from the file are left alone. Nodes switched on wait
-`stagger` ms (default 1000) after the previous one, to spread the inrush.
-`board save` writes nothing when the content did not change, to save flash writes.
+It is kept in three places, read in this order:
+
+| file | env | |
+|---|---|---|
+| `/run/cache/bmcli/state` | `BMCLI_STATE_CACHE` | cache (tmpfs): every change goes here, no flash wear |
+| `/var/lib/bmcli/state` | `BMCLI_STATE` | persistent, on the SD card |
+| `/etc/bmcli/state` | `BMCLI_STATE_DEFAULT` | read-only image default |
+
+The cache is copied to the persistent file ("flushed") when the two differ and
+* after a change, if the persistent file is missing or the mtimes of the
+  two are `BMCLI_STATE_FLUSH_S` (default 1800) seconds or more apart, either
+  way, so a clock set late at boot (NTP) does not hold flushes back; so at
+  most one flash write per 30 minutes of switching;
+* always on `board save`, `board flush` and when the bmc service stops (also
+  on reboot or poweroff, see Service).
+
+A change within the 30 minutes stays in the cache until then (`-v` says
+`state not flushed ...: not due`). After a reboot the cache is gone, the
+persistent file is read again. A file edited by hand in `/var/lib/bmcli`
+is used only once there is no cache (`rm /run/cache/bmcli/state`).
+
+`board restore` reads the first of them that exists. If none exists, it
+changes nothing. Nodes missing from the file are left alone. Nodes switched on
+wait `stagger` ms (default 1000) after the previous one, to spread the inrush.
+Nothing is written when the content did not change, to save flash writes.
 
 ## Service
 
@@ -228,13 +372,16 @@ nothing. Nodes missing from the file are left alone. Nodes switched on wait
 
 | `BMC_MODE` | start | stop |
 |---|---|---|
-| `sync` (default) | detect the board, log the node state, `board sync`: en lines driven to match the rails, LEDs set; no power change | - |
-| `restore` | `board restore $BMC_RESTORE_OPTS`, then `board sync` | `board save` (`BMC_SAVE_ON_STOP=yes`) |
+| `sync` (default) | detect the board, log the node state, `board sync`: en lines driven to match the rails, LEDs set; no power change | `board flush` (`BMC_FLUSH_ON_STOP=yes`) |
+| `restore` | `board restore $BMC_RESTORE_OPTS`, then `board sync` | `board save` (`BMC_SAVE_ON_STOP=yes`), else `board flush` as in `sync` |
 
 A sync is needed after every boot: after a kexec the en lines are undriven
 inputs and the power LED is off. It does nothing while bmcd is running or
 enabled, both would fight over the lines. The image enables it unless
-`BMC_ENABLE=no`. Other modes (eg. an API daemon) may follow.
+`BMC_ENABLE=no`; `rcbmc` (from `update-rc`) calls it too. Stop runs on reboot
+and poweroff too (default runlevel left before `mount-ro`), so the cached state
+reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
+`RO=yes`) the flush fails with a warning. Other modes (eg. an API daemon) may follow.
 
 For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,
 `/dev/ttyS1..4`) to `115200 raw -echo` in `start_post()`: in tty defaults a

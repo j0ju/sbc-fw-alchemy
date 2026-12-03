@@ -1,7 +1,31 @@
-# RK1 storage gadget PoC – expose RK1 block devices as USB storage to the TuringPi2 BMC
+# RK1 storage gadget – expose RK1 block devices as USB storage to the TuringPi2 BMC
 
-Status: proof of concept, verified 2026-11-30 on a TuringPi2 **v2.4** board with
-Turing RK1 (RK3588) modules and an Alpine based BMC image (kernel 6.12, `bmcd`/`tpi`).
+Status: **in use** since 12/2026 as the RK1 storage gadget of bmcli
+(`bmcli node msd`, `bmcli node inventory`), see Part 3 and
+`docs/TuringPi2-Alpine/bmcli/README.md`. Built by
+`images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh`
+(`make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`), copied to
+`/mmc/RK1/` on the BMC. Started as a proof of concept, verified 2026-11-30 on
+a TuringPi2 **v2.4** board with Turing RK1 (RK3588) modules and an Alpine
+based BMC image (kernel 6.12, then still with `bmcd`/`tpi`).
+
+> **Implemented** in `images/turingpi2-alpine.Dockerfile.d/`, one build
+> script per module, each with its files in a `.d` directory, both with the
+> same gadget interface (one LUN per disk named by the inquiry string, ACM
+> console, USB strings with serial, RAM, model):
+>
+> | module | build script | files | make target |
+> |---|---|---|---|
+> | RK1 | `rk1-mass-storage-gadget64.build.sh` | `rk1-mass-storage-gadget64.build.sh.d/` (`init`, `inittab`, `profile`, `autologin`, `kernel.config`, `rkboot_pack.py`, `u-boot.patches/`) | `output/turingpi2-alpine.RK1.mass-storage-gadget64.bin` |
+> | CM4 | `cm4-mass-storage-gadget64.build.sh` | `cm4-mass-storage-gadget64.build.sh.d/` (`init`, `inittab`, `profile`, `autologin`) | `output/turingpi2-alpine.CM4.mass-storage-gadget64.bin` |
+>
+> Everything below about building refers to the RK1 script (Part 3); the
+> make rules are in `images/turingpi2-alpine.Dockerfile.d/Makefile.ext`.
+
+The PoC's build scripts (`images/turingpi2-buildroot.Workspace.d/linux-ums/`,
+`uboot-ums/`, make targets `turingpi2-rk1-uboot-ums-*`,
+`turingpi2-rk1-linux-ums*`, `bmc-ums-run.sh`) were replaced by that one
+script (commit 555d2eb); the last commit with them is 2303059.
 
 ## Motivation
 
@@ -30,14 +54,19 @@ Two workloads were evaluated:
 
 This document covers:
 
-1. the measurements that led to the decision,
-2. the **U-Boot ums** loader that is built from this repository
-   (`output/turingpi2-rk1-uboot-ums-eMMC`, `output/turingpi2-rk1-uboot-ums-NVMe`),
-3. how to reproduce the Linux gadget measurement on a running node,
-4. the **Linux ramboot** loader: minimal Armbian current kernel + initramfs,
-   booted via Maskrom, exporting all disks read-only (`output/turingpi2-rk1-linux-ums`).
+1. the measurements of the PoC that led to the decision (Results),
+2. what a v2.4 board needs,
+3. Part 1: the U-Boot ums loader of the PoC (removed, summary only),
+4. Part 2: how to reproduce the Linux gadget on a running node,
+5. Part 3: the **RK1 storage gadget** as it is used by bmcli now: a minimal
+   Linux + initramfs, booted via Maskrom, exporting all disks
+   (`output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`).
 
 ## Results
+
+Measured in the PoC (2026-11-30, Armbian "current" kernel sources, LUNs
+read-only, BMC with `bmcd`/`tpi`). The gadget of Part 3 runs the same
+design; its own numbers are at the end of Part 3.
 
 All numbers are measured on the BMC with `dd ... iflag=direct` against the
 exported disk, the node is connected via `tpi usb device|flash -n 1 --bmc`.
@@ -97,13 +126,13 @@ see "Boot time analysis" below):
 |---|---|---|
 | RK3588 **big cores (A76) run at 24 MHz** until cpufreq starts (~14 s into boot); boot work landing on CPU4–7 is ~40× slower | kernel → gadget 10.9 s vs 4.3 s | `maxcpus=4` (only the A55 cores, ~1 GHz) – no effect on throughput |
 | Synchronous serial console at 115200 baud: every kernel message is printed, the whole log is printed twice when switching from `earlycon` to the real console | ~2.5 s | `quiet` |
-| `jent_mod_init`: jitterentropy RNG self-calibration, pulled in via ECDH/ECC/GENIV and NVMe in-band auth (DH) → `RNG_DEFAULT` → `DRBG` | 2.8 s | disabled in `linux-ums/kernel.config` |
+| `jent_mod_init`: jitterentropy RNG self-calibration, pulled in via ECDH/ECC/GENIV and NVMe in-band auth (DH) → `RNG_DEFAULT` → `DRBG` | 2.8 s | disabled in `linux-ums/kernel.config` (now `rk1-mass-storage-gadget64.build.sh.d/kernel.config`) |
 | `/init` waited for a stable device list for 3 s | 2 s | 1 s |
 | U-Boot `bootdelay=1` | 1 s | `bootdelay=0` for the Linux variant |
 | `db` done → SPL banner (boot ROM handling the 472 payload, scales with its size) | ~3.7 s for 9.3 MB | minimal kernel (below) |
 | Kernel built from Armbian's config (modules dropped): 15.3 MB `Image` | payload 9.3 MB | `allnoconfig` + fragment: 7.3 MB `Image`, 3.6 MB FIT, payload 5.7 MB: −3 s |
 | PCIe link training of both controllers, sequential | ~1.3 s | `driver_async_probe=rockchip-dw-pcie` tested: no gain |
-| zstd decompression in U-Boot ~10× too slow (`-mstrict-align`, see below) | 1.6–2.0 s for 15 MB | patch `uboot-ums/patches/0001-*`: < 0.2 s |
+| zstd decompression in U-Boot ~10× too slow (`-mstrict-align`, see below) | 1.6–2.0 s for 15 MB | patch `uboot-ums/patches/0001-*` (now `rk1-mass-storage-gadget64.build.sh.d/u-boot.patches/`): < 0.2 s |
 
 Remaining `db` → disk (~9.9 s, minimal kernel): boot ROM → SPL ~2.5 s,
 SPL → U-Boot ~1.6 s (TF-A + U-Boot init), U-Boot FIT checks + zstd ~0.5 s,
@@ -188,7 +217,7 @@ decompression time from the timestamped serial log:
 | minimal 7.3 MB `Image`, LZMA -9e | 3.20 MB | 0.72 s | 13.49 s (2 runs) |
 
 * zstd in U-Boot is only fast with the patch
-  `images/turingpi2-buildroot.Workspace.d/uboot-ums/patches/0001-lib-zstd-build-with-O2.patch`:
+  `images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/u-boot.patches/0001-lib-zstd-build-with-O2.patch`:
   U-Boot builds arm64 with `-mstrict-align` (early code runs with MMU off), which
   turns zstd's 8/16 byte (unaligned) loads and copies into byte loops and calls
   of the generic C `memcpy`. The patch drops `-mstrict-align` (via
@@ -199,7 +228,7 @@ decompression time from the timestamped serial log:
 * LZMA compresses 11% better (−0.41 MB → `db` −0.1 s), but decompresses ~0.7 s
   slower: **zstd wins by ~0.33 s**. U-Boot has GZIP, LZMA and ZSTD enabled
   (LZ4 and `unlz4` disabled), so the kernel compression can be switched without
-  rebuilding U-Boot: `make TURINGPI2_RK1_LINUX_UMS_COMP=lzma output/turingpi2-rk1-linux-ums`.
+  rebuilding U-Boot (PoC; now: `make TURINGPI2_RK1_MSG64_COMP=lzma output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`).
 
 Findings:
 
@@ -216,128 +245,42 @@ Findings:
 
 ## What is needed on a TuringPi2 v2.4
 
-* **BMC side**: nothing beyond `tpi usb device -n N --bmc` (or `tpi usb flash -n N --bmc`
-  for Maskrom). On v2.4 the node is enumerated by the BMC's **EHCI host
-  (`4200000.usb`)**, not by the T113 MUSB OTG port. The MUSB role
-  (`/sys/bus/platform/devices/musb-hdrc.2.auto/mode`) and the `bmc-otg` ACM gadget
-  can stay as they are. BMC kernel needs `USB_STORAGE`, `BLK_DEV_SD`, EHCI
-  (already in `images/turingpi2-buildroot.Workspace.d/linux_defconfig`).
+* **BMC side**: the node's USB routed to the BMC, USB device mode and the
+  Maskrom/boot pin set: `bmcli node msd N` does that (as `tpi usb flash -n N
+  --bmc` did in the PoC). On v2.4 the node is enumerated by the BMC's **EHCI
+  host (`4200000.usb`)**, not by the T113 MUSB OTG port; the MUSB role and the
+  BMC's own `g1` ACM gadget stay as they are. BMC kernel needs `USB_STORAGE`,
+  `BLK_DEV_SD`, EHCI (in `images/turingpi2-buildroot.Workspace.d/linux_defconfig`),
+  plus `rkdeveloptool` in the image.
 * **Node side**: RK1 USB0 (`usb@fc000000`, dwc3) must be in **device/peripheral**
   role.
+  * the RK1 storage gadget: its DTB sets `dr_mode = "peripheral"` (Part 3),
   * Armbian **vendor** kernel 6.1: DT has `dr_mode = "host"` → needs the
-    overlay `rk3588-dwc3-peripheral` (see below).
-  * Armbian **current** (mainline 6.18): DT has `dr_mode = "otg"`, dwc3 already
-    reports `device` mode in `/sys/kernel/debug/usb/fc000000.usb/mode`.
+    overlay `rk3588-dwc3-peripheral` (Part 2),
+  * Armbian **current** / mainline: DT has `dr_mode = "otg"`, dwc3 already
+    reports `device` mode in `/sys/kernel/debug/usb/fc000000.usb/mode`,
   * U-Boot (mainline v2026.10): works out of the box with
     `turing-rk1-rk3588_defconfig`.
-* `tpi` on this BMC image talks to `bmcd` on port 8443: `export TPI_PORT=8443`.
 
-## Part 1: U-Boot ums loader (Maskrom, RAM only)
+## Part 1: U-Boot ums loader (PoC, removed)
 
-### Build – where: build host, repository root
+Mainline U-Boot v2026.10 (`turing-rk1-rk3588_defconfig` plus
+`CONFIG_ROCKCHIP_MASKROM_IMAGE=y`, `CONFIG_CMD_USB_MASS_STORAGE=y`, a
+`bootcmd` of `ums 0 mmc 0` resp. `pci enum; nvme scan; ums 0 nvme 0`), rkbin's
+DDR init and TF-A, packed with `rkboot_pack.py` into a loader for
+`rkdeveloptool db`. One device per boot, read-write only (protect on the BMC
+with `blockdev --setro`), eMMC at 17 MB/s (U-Boot's `ums` is not pipelined,
+HS200 with SDMA), NVMe at 37 MB/s, ~7.5 s power-on to disk (see Results).
 
-```sh
-make output/turingpi2-rk1-uboot-ums-eMMC   # bootcmd: ums 0 mmc 0
-make output/turingpi2-rk1-uboot-ums-NVMe   # bootcmd: pci enum; nvme scan; ums 0 nvme 0
-make turingpi2-rk1-uboot-ums               # both
-```
-
-The targets are defined in `images/turingpi2-buildroot.Workspace.d/Makefile.ext`.
-They run `images/turingpi2-buildroot.Workspace.d/uboot-ums/build.sh` inside the
-`img-mangler` container with the `sbc-turingpi2-buildroot` volume at `/workspace`
-(same as `bin/IRun images/turingpi2-buildroot.Workspace.d`). The build:
-
-* installs U-Boot build deps into the (volatile) container
-  (`bison flex swig python3-pyelftools python3-libfdt libgnutls28-dev ...`),
-* clones U-Boot `v2026.10` and a sparse rkbin (`bin/rk35`) into
-  `/workspace/uboot-ums/` (cached in the volume),
-* builds `turing-rk1-rk3588_defconfig` plus a fragment:
-  ```
-  CONFIG_ROCKCHIP_MASKROM_IMAGE=y      # -> u-boot-rockchip-usb471.bin / usb472.bin
-  CONFIG_CMD_USB_MASS_STORAGE=y
-  CONFIG_USE_BOOTCOMMAND=y
-  CONFIG_BOOTCOMMAND="... ums 0 <dev>"
-  CONFIG_BOOTDELAY=1
-  ```
-  with `ROCKCHIP_TPL=rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin` and
-  `BL31=rk3588_bl31_v1.56.elf` from rkbin,
-* packs `usb471.bin` (DDR init) and `usb472.bin` (SPL + FIT with TF-A and U-Boot,
-  SPL loads the FIT from RAM) into an RKBOOT loader for `rkdeveloptool db` with
-  `uboot-ums/rkboot_pack.py`.
-
-Overrides via environment of `build.sh`: `UBOOT_TAG`, `UBOOT_REPO`, `RKBIN_REPO`,
-`RKBIN_DDR`, `RKBIN_BL31`.
-
-Output directory `output/turingpi2-rk1-uboot-ums-<variant>/`:
-
-| File | Purpose |
-|---|---|
-| `rk3588-uboot-ums-<variant>-loader.bin` | loader for `rkdeveloptool db` |
-| `usb471.bin`, `usb472.bin` | raw Maskrom stages (e.g. for `xrock maskrom`) |
-| `bmc-ums-run.sh` | helper to run on the BMC |
-| `u-boot.config`, `ums.config`, `VERSION`, `SHA256SUMS` | provenance |
-
-Why an own packer: the `rkdeveloptool pack` on the BMC is not usable for RK3588:
-it always RC4-encrypts the payload (the RK3588 boot ROM expects plain data, rkbin
-uses `RC4_OFF=true`), does not know the `[FLAG]` section, and has an off-by-one
-when parsing `LOADER1=`/`LOADER2=`. `rkdeveloptool unpack` can therefore not be
-used to verify loaders either. `rkdeveloptool db` itself checks tag and CRC.
-
-### Copy to the BMC – where: build host
-
-```sh
-ssh root@<bmc> mkdir -p /tmp/uboot-ums
-scp output/turingpi2-rk1-uboot-ums-NVMe/rk3588-uboot-ums-NVMe-loader.bin \
-    output/turingpi2-rk1-uboot-ums-NVMe/bmc-ums-run.sh  root@<bmc>:/tmp/uboot-ums/
-```
-
-`/tmp` on the BMC is tmpfs, the files are gone after a BMC reboot.
-
-### Run – where: node, then BMC
-
-1. **Node**: shut down the installed OS cleanly (`systemctl poweroff`).
-2. **BMC**:
-   ```sh
-   cd /tmp/uboot-ums
-   # boot, wait for the disk, set it read-only, run read benchmark, restore normal boot
-   nohup sh bmc-ums-run.sh 1 rk3588-uboot-ums-NVMe-loader.bin bench restore > run.log 2>&1 < /dev/null &
-   tail -f run.log
-   ```
-   Arguments: `<node> <loader> [bench|nobench] [restore]`. Without `restore` the
-   node stays in U-Boot ums and the disk stays attached to the BMC for manual work.
-
-   Run long jobs detached (`nohup`): during the tests an interactive SSH session
-   to the BMC was dropped in the middle of a `dd` run (the BMC itself kept running).
-
-   Manual equivalent of the helper:
-   ```sh
-   export TPI_PORT=8443
-   tpi power off -n 1
-   tpi usb flash -n 1 --bmc          # Maskrom on next power-on, USB routed to BMC
-   tpi power on -n 1
-   rkdeveloptool ld                  # -> "... Maskrom"
-   rkdeveloptool db rk3588-uboot-ums-NVMe-loader.bin
-   # ~5 s later:
-   blockdev --setro /dev/sda         # U-Boot ums has no read-only mode
-   lsblk /dev/sda
-   ```
-3. **BMC**, to return to normal operation:
-   ```sh
-   tpi power off -n 1
-   tpi usb device -n 1 --bmc         # clears the Maskrom/rpiboot line
-   tpi power on -n 1
-   ```
-
-Serial console of the node (to watch U-Boot) is available on the BMC via
-`tpi uart -n 1` / the node UART device.
-
-### Safety notes
-
-* Nothing is written to the node for booting; U-Boot runs from RAM.
-* U-Boot `ums` exports **read-write**. Set the disk read-only on the BMC
-  (`blockdev --setro /dev/sdX`) unless you intend to write. The BMC image does
-  not auto-mount.
-* Only power off the node via `tpi` after its OS was shut down.
+Not built any more: the Linux gadget exports all disks at once and reads the
+eMMC twice as fast; above ~180 MB (every OS image) it is faster for eMMC
+(Break-even). Its build (`uboot-ums/build.sh eMMC|NVMe`, `bmc-ums-run.sh`)
+is in git history up to commit 2303059. Why an own packer
+(`rkboot_pack.py`, kept for Part 3): `rkdeveloptool pack` on the BMC always
+RC4-encrypts the payload (the RK3588 boot ROM expects plain data, rkbin uses
+`RC4_OFF=true`), does not know the `[FLAG]` section and has an off-by-one
+when parsing `LOADER1=`/`LOADER2=`; `rkdeveloptool db` itself checks tag and
+CRC.
 
 ## Part 2: Linux configfs gadget (reproduce on a running node)
 
@@ -364,10 +307,17 @@ Undo: restore `/boot/armbianEnv.txt.pre-dwc3-peripheral` and reboot.
 
 ### BMC: route the node – where: BMC
 
+In the PoC with `bmcd` (`tpi` talks to it on port 8443):
+
 ```sh
 export TPI_PORT=8443
 tpi usb device -n 1 --bmc
 ```
+
+The current BMC image has no `bmcd`, and bmcli routes the USB only as part of
+`node msd` (which power cycles the node into Maskrom); a running node can be
+routed by hand with the mux lines of `bmcli node msd` (see
+`images/turingpi2-alpine.Dockerfile.d/bmcli/lib/bmcli/board.lua`, `usb`).
 
 ### Node: create the gadget – where: node, as root
 
@@ -411,87 +361,94 @@ echo "" > $G/UDC; rm $G/configs/c.1/mass_storage.0
 rmdir $G/configs/c.1 $G/functions/mass_storage.0 $G/strings/0x409 $G
 ```
 
-## Part 3: Linux ramboot loader (minimal kernel, Maskrom, RAM only)
+## Part 3: RK1 storage gadget (minimal Linux, Maskrom, RAM only)
 
 Boots a minimal Linux from RAM that exports **all** whole disks of the node
 (eMMC, NVMe, SATA if present) as LUNs of one USB mass storage gadget,
-**read-only by default**.
+read-write. Nothing is written to the node for booting. The interface is the
+one of the CM4 storage gadget
+(`images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh`),
+so bmcli treats both alike:
+
+| | RK1 storage gadget |
+|---|---|
+| USB id | `1d6b:0104` (CM4 gadget: `0a5c:0104`) |
+| strings | manufacturer `Turing Machines`, product `RK1 storage gadget`, serial = the RK1's serial number (DT `serial-number`, set by U-Boot from the OTP) |
+| configuration string | `ACM+MSD;soc=rk3588;mem=<MemTotal kB>;model=<DT model>` (bmcli node inventory: type, chip, RAM, model) |
+| LUNs | one `mass_storage.usbN` function per whole disk, SCSI inquiry string = the device name on the node (`mmcblk0`, `nvme0n1`, `sda`) |
+| console | ACM (`ttyGS0`, the BMC's `/dev/ttyACM0`) and the RK1 UART (BMC `/dev/ttyS1` for node 1, 115200): busybox shells with autologin |
 
 ### Build – where: build host, repository root
 
-Prerequisite: Armbian's patched `current` (rockchip64) kernel sources in
-`input/armbian/cache/sources/linux-kernel-worktree/*__rockchip64__arm64`,
-i.e. an Armbian RK1 build was run before (`lib/Armbian.Makefile`, e.g.
-`rk1-armbian` image). Armbian's kernel config is not used.
-
 ```sh
-make output/turingpi2-rk1-linux-ums     # or: make turingpi2-rk1-linux-ums
+make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin
 # kernel compression in the FIT (default zstd):
-make TURINGPI2_RK1_LINUX_UMS_COMP=lzma output/turingpi2-rk1-linux-ums
+make TURINGPI2_RK1_MSG64_COMP=lzma output/turingpi2-alpine.RK1.mass-storage-gadget64.bin
 ```
 
-`build-fit.sh` also takes `KERNEL_ZSTD_ARGS` (default `-19 --zstd=wlog=17`).
+One script, `images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh`,
+its files in `rk1-mass-storage-gadget64.build.sh.d/` (`init`, `inittab`,
+`profile`, `autologin`, `kernel.config`, `rkboot_pack.py`, `u-boot.patches/`).
+It runs in `img-mangler` (Debian, amd64: cross compiles with
+`gcc-aarch64-linux-gnu`) with the `turingpi2-buildroot` volume at
+`/workspace`; sources and builds are cached in `/workspace/rk1-msg64`.
+Environment overrides: `KERNEL_VERSION`/`KERNEL_SHA256`, `KSRC_ARMBIAN`,
+`KERNEL_COMP`, `KERNEL_ZSTD_ARGS` (default `-19 --zstd=wlog=17`),
+`UBOOT_TAG`, `UBOOT_REPO`, `RKBIN_REPO`, `RKBIN_DDR`, `RKBIN_BL31`, `BOOTARGS`.
 
-This builds three directories (rules in `images/turingpi2-buildroot.Workspace.d/Makefile.ext`,
-scripts in `images/turingpi2-buildroot.Workspace.d/linux-ums/`, all run in the
-`img-mangler` container with the `sbc-turingpi2-buildroot` volume):
+**Kernel**: kernel.org 6.18.66 (tarball sha256 checked), or Armbian's patched
+"current" sources if an Armbian RK1 build left them in
+`input/armbian/cache/sources/linux-kernel-worktree/*__rockchip64__arm64` (the
+PoC used those). `make KCONFIG_ALLCONFIG=kernel.config allnoconfig`:
+everything not in the fragment stays off, the build warns about fragment
+lines that did not make it (missing dependencies). The fragment follows the
+drivers that were actually bound on a running gadget kernel: core (SMP, ELF +
+script binfmt, PM/genpd, PSCI), initramfs/devtmpfs/configfs, 8250-dw console,
+RK3588 clocks + SCMI clocks/resets + SRAM, pinctrl/GPIO, power domains,
+I2C/SPI, PMIC (RK806 SPI, RK8602 via fan53555), regulators, PL330 DMA, GICv3
+ITS, SMMUv3 (PCIe), USB2/USBDP (needs `EXTCON`/`TYPEC`)/combo/PCIe3 PHYs, eMMC
+(`sdhci-of-dwcmshc`), PCIe (`pcie-dw-rockchip`) + NVMe, SATA via the PCIe AHCI
+controller (`SATA_AHCI`) + `sd`, dwc3 gadget + configfs mass storage and ACM.
+Explicitly off: modules, networking, USB host, cpufreq/cpuidle, watchdog,
+Rockchip IOMMU (video/NPU), PCIe port services, jitterentropy (2.8 s boot
+cost); `VT`/`INPUT` stay on, only switchable with `CONFIG_EXPERT`. Result:
+`Image` 7.3 MB (2.4 MB zstd).
 
-| Target | Script | Content |
-|---|---|---|
-| `output/turingpi2-rk1-linux-ums-kernel` | `build-kernel.sh`, `build-initramfs.sh` | `Image`, `rk3588-turing-rk1-ums.dtb`, `initramfs.cpio.zst`, `kernel.config` |
-| `output/turingpi2-rk1-uboot-ums-Linux` | `uboot-ums/build.sh Linux` | U-Boot whose bootcmd is `bootm 0x00200000` |
-| `output/turingpi2-rk1-linux-ums` | `build-fit.sh` | **`rk3588-linux-ums-loader.bin`** for `rkdeveloptool db`, `kernel.itb`, `bmc-ums-run.sh` |
+**DTB**: `rk3588-turing-rk1.dtb` of the same build with
+`/usb@fc000000 dr_mode = "peripheral"` (`usb-role-switch` removed). Console as
+given by the DT (`stdout-path = serial9:115200n8`).
 
-**Kernel** (`build-kernel.sh`, fragment `linux-ums/kernel.config`):
-
-* copies the Armbian worktree without build artifacts to `/workspace/linux-ums/src`
-  (the Armbian worktree contains an in-tree build, `O=` builds refuse it),
-* configures with `make KCONFIG_ALLCONFIG=linux-ums/kernel.config allnoconfig`:
-  everything not in the fragment stays off, and builds `Image` +
-  `rockchip/rk3588-turing-rk1.dtb`; the build checks every fragment line and
-  warns about options that did not make it (missing dependencies),
-* the fragment follows the drivers that were actually bound on the running
-  gadget kernel (`/sys/bus/*/drivers/*`, queried via the serial shell):
-  core (SMP, ELF + script binfmt, PM/genpd, PSCI), initramfs/devtmpfs/configfs,
-  8250-dw console, RK3588 clocks + SCMI clocks/resets + SRAM, pinctrl/GPIO,
-  power domains, I2C/SPI, PMIC (RK806 SPI, RK8602 via fan53555), regulators,
-  PL330 DMA, GICv3 ITS, SMMUv3 (PCIe), USB2/USBDP (needs `EXTCON`/`TYPEC`)/combo/PCIe3
-  PHYs, eMMC (`sdhci-of-dwcmshc`), PCIe (`pcie-dw-rockchip`) + NVMe, SATA via the
-  PCIe AHCI controller (`SATA_AHCI`) + `sd`, dwc3 gadget + configfs mass storage;
-  explicitly off: modules, networking, USB host, cpufreq/cpuidle, watchdog,
-  Rockchip IOMMU (video/NPU), PCIe port services, `VSI_IOMMU` (Armbian patch, does
-  not compile with GCC 14), jitterentropy (2.8 s boot cost); `VT`/`INPUT` stay on,
-  they are only switchable with `CONFIG_EXPERT`,
-* result: 6.18.60-rk1-ums, `Image` **7.3 MB** (3.0 MB zstd); built from Armbian's
-  config without modules it was 15.3 MB, Armbian's full kernel is ~47 MB.
-  Throughput is unchanged without cpufreq (37.7/37.9 MB/s eMMC/NVMe).
-
-**DTB** (`build-initramfs.sh`): `rk3588-turing-rk1.dtb` from the same build,
-`fdtput -t s ... /usb@fc000000 dr_mode peripheral` → `rk3588-turing-rk1-ums.dtb`.
-Console stays as given by the DT (`stdout-path = serial9:115200n8`).
-
-**initramfs** (`build-initramfs.sh`, `linux-ums/init`): static busybox
-(Debian `busybox-static`) + `/init`, zstd compressed, ~0.9 MB. `/init`:
+**initramfs** (~0.9 MB zstd): static arm64 busybox (Debian `busybox-static`,
+via multiarch) and `/init`:
 
 * mounts proc/sys/devtmpfs/configfs,
-* waits for the disks (requested ones, or `auto`: list stable for 1 s, max `ums.wait`),
-* creates gadget `rk1ums` with one LUN per disk; the SCSI inquiry string is
-  `RK1 <devname>` so the BMC can tell `sdX` apart (`/sys/block/sdX/device/model`),
-* binds the UDC and keeps a respawning shell on the serial console.
+* waits for the disks (requested ones, or `auto`: list unchanged for
+  `ums.settle` seconds, at most `ums.wait`),
+* creates the gadget (above), one function per disk, plus ACM, binds the UDC,
+* puts the console's tty (`/sys/class/tty/console/active`) into
+  `/etc/inittab` and execs busybox init: gettys with autologin on the console
+  and on `ttyGS0`.
 
-Kernel command line (set in U-Boot `CONFIG_BOOTARGS`), default
-`earlycon quiet maxcpus=4 ums.devices=auto ums.ro=1`. `quiet` and `maxcpus=4`
-are boot time tunings (see Results), `/init` understands:
+Kernel command line (U-Boot `CONFIG_BOOTARGS`, `BOOTARGS`), default
+`earlycon quiet maxcpus=4 ums.devices=auto ums.ro=0 ums.settle=1`; `/init`
+understands:
 
 | Option | Default | Meaning |
 |---|---|---|
 | `ums.devices=auto\|dev[,dev...]` | `auto` | export all whole disks, or e.g. `mmcblk0,nvme0n1` |
-| `ums.ro=1\|0` | `1` | export read-only |
+| `ums.ro=1\|0` | `0` | export read-only (the PoC used `1`) |
 | `ums.wait=<s>` | `15` | max. wait for devices |
+| `ums.settle=<s>` | `2` (`1` in `BOOTARGS`) | `auto`: disk list unchanged that long |
 
-**U-Boot and memory layout** (`uboot-ums/build.sh Linux`, `build-fit.sh`):
-the boot ROM loads `usb472` to DRAM address 0. `usb472` is SPL + U-Boot FIT,
-padded to 2 MiB, followed by the kernel FIT:
+**U-Boot and memory layout**: mainline U-Boot v2026.10,
+`turing-rk1-rk3588_defconfig` plus a fragment (Maskrom image, `bootcmd` =
+`bootm 0x00200000`, `bootdelay=0`, `BOOTARGS`, `ZSTD=y` without
+`ZSTD_LIB_MINIFY`, `LZ4`/`CMD_UNLZ4` off, the addresses below); rkbin's
+`rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin` and `rk3588_bl31_v1.56.elf`.
+The patch `u-boot.patches/0001-lib-zstd-build-with-O2.patch` makes zstd in
+U-Boot fast (see "Kernel compression in the FIT"). The boot ROM loads `usb472`
+to DRAM address 0; `usb472` is SPL + U-Boot FIT, padded to 2 MiB, followed by
+the kernel FIT:
 
 | DRAM address | Content |
 |---|---|
@@ -503,98 +460,91 @@ padded to 2 MiB, followed by the kernel FIT:
 | `0x12000000` / `0x12180000` | DTB / initramfs load addresses |
 
 SPL's ramboot loader `memmove`s only its own U-Boot FIT (size from binman
-symbols) to `0x03000000`, so the appended kernel FIT stays untouched; U-Boot's
-`bootcmd` is `bootm 0x00200000`.
+symbols) to `0x03000000`, so the appended kernel FIT stays untouched.
+`rkboot_pack.py` packs `usb471.bin` (DDR init) and `usb472.bin` into the
+loader (11.4 MB file, 5.7 MB transferred: the unused `FlashData`/`FlashBoot`
+entries double the file).
 
-U-Boot `Linux` variant config on top of the ums fragment: `SPL_LOAD_FIT_ADDRESS`,
-`TEXT_BASE`, `BOOTARGS`, `bootdelay=0`, `ZSTD=y` without `ZSTD_LIB_MINIFY`,
-`LZ4`/`CMD_UNLZ4` off; local U-Boot patches in `uboot-ums/patches/*.patch` are
-applied once by `uboot-ums/build.sh` (idempotent `git apply`).
+### Design decisions (12/2026)
 
-### Run – where: node, then BMC
+* `maxcpus=4`, the A55 cores only, no pinning of PID 1, its children,
+  kernel threads or IRQs to the A76 cores: without cpufreq the A76 cores stay
+  at 24 MHz (neither U-Boot nor TF-A raise the big cluster PLLs), ~40× slower
+  than the A55s (~1 GHz); all 8 cores online took 10.9 s from kernel to
+  gadget, `maxcpus=4` 4.3 s. Pinning from `/init` would come too late: the
+  boot time is initcalls and deferred probes before `/init`, the data path is
+  the `f_mass_storage` kernel thread, the block layer and IRQs. Fast A76s need
+  SCMI cpufreq and the big core regulators (late probes, bigger kernel) for a
+  transfer that USB 2.0 caps at ~37 MB/s, which the A55s reach.
+* No `mitigations=off`: the I/O runs in the kernel, the A55s are not affected
+  by Spectre v2; nothing to gain (same for the CM4 gadget and the BMC).
+* Read-write by default, as the CM4 gadget: the BMC writes images. Protect a
+  disk on the BMC with `blockdev --setro` if needed.
 
-Same procedure as Part 1:
-
-```sh
-# build host
-ssh root@<bmc> mkdir -p /tmp/linux-ums
-scp output/turingpi2-rk1-linux-ums/rk3588-linux-ums-loader.bin \
-    output/turingpi2-rk1-linux-ums/bmc-ums-run.sh  root@<bmc>:/tmp/linux-ums/
-# node: shut down the installed OS
-systemctl poweroff
-# BMC
-cd /tmp/linux-ums
-sh bmc-ums-run.sh 1 rk3588-linux-ums-loader.bin nobench
-for d in /sys/block/sd*; do echo "${d##*/}: $(cat $d/device/model) ro=$(cat $d/ro)"; done
-#   sda: mmcblk0  ro=1
-#   sdb: nvme0n1  ro=1
-```
-
-`bmc-ums-run.sh` waits for and sets `/dev/sda` read-only only; with several
-LUNs also run `blockdev --setro` on the others (they are already exported
-read-only by the gadget with `ums.ro=1`). Return to normal operation as in Part 1
-(`tpi power off`, `tpi usb device -n 1 --bmc`, `tpi power on`).
-
-The node's serial console (`/dev/ttyS1` on the BMC for node 1, 115200 baud)
-shows the boot and offers a busybox shell (`rk1-ums:~#`) for debugging.
-
-### Which `/dev/sdX` is which RK1 device – where: BMC
-
-`/init` sets the SCSI inquiry string of every LUN to vendor `RK1` and model =
-the device name on the node (`mmcblk0` = eMMC, `nvme0n1` = NVMe, `sda`… =
-SATA disks on the node), so the mapping can be read on the BMC:
+### Run – where: BMC
 
 ```sh
-lsblk -d -o NAME,VENDOR,MODEL,SIZE,RO,TRAN
-#   NAME    VENDOR   MODEL             SIZE RO TRAN
-#   sda     RK1      mmcblk0          29.1G  1 usb
-#   sdb     RK1      nvme0n1           1.9T  1 usb
+bmcli node msd 1            # node 1 off, Maskrom, rkdeveloptool db, waits for its disks
+bmcli node msd              # = node status: USB routing, the gadget's strings, its disks
+ls -l /dev/node1/           # mmcblk0 -> ../sda, mmcblk0p1 -> ../sda1, ... (mdev hook)
+bmcli node inventory 1      # boots it, reads type, chip, RAM, serial, disks, off again
+bmcli node msd stop 1       # node off, boot pin released
 ```
 
-Without `lsblk` (e.g. in scripts):
+bmcli takes `/mmc/RK1/turingpi2-alpine.RK1.mass-storage-gadget64.bin` if it
+exists (`BMCLI_RK1_GADGET`, empty: the usbplug loader with the `rockusb`
+driver, eMMC only, no RAM/serial). Manual equivalent: node off, USB routed to
+the BMC with the boot pin set, node on, then
+`rkdeveloptool db turingpi2-alpine.RK1.mass-storage-gadget64.bin`.
 
-```sh
-for d in /sys/block/sd*; do echo "/dev/${d##*/} -> $(cat $d/device/model)"; done
+Which `/dev/sdX` is which RK1 device: bmcli's mdev hook links each disk as
+the node names it, `/dev/nodeN/<name>` (from the inquiry string; `p` before
+the partition number after a digit), `bmcli node msd` lists them. Without
+bmcli: `cat /sys/block/sdX/device/vendor /sys/block/sdX/device/model` (the
+name is split over vendor (8 chars) and model). `/dev/disk/by-id/` does not
+exist on the BMC image (no udev); the `sdX` letters can change between boots.
 
-# BMC device of a given RK1 device, e.g. the NVMe
-for d in /sys/block/sd*; do grep -q '^nvme0n1' $d/device/model && echo /dev/${d##*/}; done
-```
+### Measured with bmcli (12/2026, node 1, eMMC only)
 
-Further hints:
+| Phase | Time |
+|---|---|
+| bmcli: node off, routing, 2 s settle, power on, 1 s boot pin | ~2.5 s |
+| power on → Maskrom device visible | ~0.8 s |
+| `rkdeveloptool db` (5.7 MB transferred) | 2.45 s |
+| `db` → disk on the BMC | ~11 s |
+| bmcli: disk settle 1.5 s, mdev links | ~3 s |
+| **`bmcli node msd 1`** | **20.2 s** |
+| `bmcli node inventory 1` (boot, read, off) | 22 s |
+| read, `dd bs=1M iflag=direct` | 37.2 MB/s |
 
-* LUN number = export order of `/init`: last field of the SCSI address,
-  `readlink -f /sys/block/sdX/device` → `…/0:0:0:1` = LUN 1. The order depends
-  on which disks are present, so prefer the model name.
-* Which node: the gadget's USB serial number is the RK1's serial number
-  (`/proc/device-tree/serial-number` on the node):
-  `cat /sys/block/sdX/device/../../../../serial`.
-* `/dev/disk/by-id/` does not exist on the BMC image (no udev).
-* The `sdX` letters can change between boots or with other USB storage
-  attached, scripts should select disks by the model name, not by `sda`/`sdb`.
+Power-on to disk 15.8 s vs. 13.4 s in the PoC: node 1 has no NVMe at the
+moment (its installed Armbian sees none either), the PCIe 3 link training
+times out after ~1 s ("Device not found").
 
 ### Boot time analysis – where: BMC
 
-Mapping node → BMC tty (from `bmcd`): node1 `/dev/ttyS1` … node4 `/dev/ttyS4`
-(on boards where `ttyS3` is not a node UART: `ttyS2, ttyS1, ttyS4, ttyS5`).
-Close interactive users of the tty (e.g. `picocom`) first.
+Mapping node → BMC tty: node1 `/dev/ttyS1` … node4 `/dev/ttyS4` (on boards
+where `ttyS3` is not a node UART: `ttyS2, ttyS1, ttyS4, ttyS5`). Close
+interactive users of the tty (e.g. `picocom`) first.
 
 Timestamped capture, line by line (no pipe buffering in between, otherwise the
 timestamps are those of buffer flushes):
 
 ```sh
-cat > /tmp/linux-ums/capture.sh << "EOF"
+cat > /tmp/capture.sh << "EOF"
 stty -F /dev/ttyS1 115200 raw -echo -echoe -echok
 while IFS= read -r l; do echo "[$(cut -d" " -f1 /proc/uptime)] $l"; done < /dev/ttyS1
 EOF
-sh /tmp/linux-ums/capture.sh > console.log 2>&1 < /dev/null & echo $! > capture.pid
-sh bmc-ums-run.sh 1 rk3588-linux-ums-loader.bin nobench
-kill $(cat capture.pid)
+sh /tmp/capture.sh > /tmp/console.log 2>&1 < /dev/null & echo $! > /tmp/capture.pid
+bmcli -t node msd 1
+kill $(cat /tmp/capture.pid)
 ```
 
-Different kernel command lines without rebuilding: stop U-Boot via the serial
-line (`bootdelay=0` still checks for a key once) by sending spaces to
-`/dev/ttyS1` right after `rkdeveloptool db`, then
-`printf 'setenv bootargs "... initcall_debug"\rboot\r' > /dev/ttyS1`.
+Phases on the BMC side: `dmesg` (`new high-speed USB device` = Maskrom, then
+the gadget; `Attached SCSI disk`). Different kernel command lines without
+rebuilding: stop U-Boot via the serial line (`bootdelay=0` still checks for a
+key once) by sending spaces to `/dev/ttyS1` right after `rkdeveloptool db`,
+then `printf 'setenv bootargs "... initcall_debug"\rboot\r' > /dev/ttyS1`.
 `initcall_debug` messages are `KERN_DEBUG`, read them afterwards from the
 gadget's shell on the serial console:
 `dmesg | grep -o "initcall .* after [0-9]* usecs" | sort -k6 -n -r | head`.
@@ -605,27 +555,24 @@ that also matches your own SSH command line; keep the BMC's `/tmp` (tmpfs) small
 
 ## Next steps / later extensions
 
-* **SATA/AHCI**:
-  * TuringPi2 node 3: the board's two SATA ports are on a **PCIe AHCI controller**
-    (`0001:31:00.0` behind `pcie@fe180000` / `pcie2x1l1`, 2 ports, "SSS" staggered
-    spin-up). The Linux ramboot exports disks there out of the box (generic PCI
-    `ahci` driver, tested above). Node 1 has the same PCIe device, without disk.
-  * U-Boot ums for SATA (later extension): `CONFIG_AHCI_PCI`/`CONFIG_SCSI_AHCI`
-    and `bootcmd` `pci enum; scsi scan; ums 0 scsi 0`. Not implemented yet.
-  * The RK3588's own SATA controllers (`sata0..2`, `ahci-dwc`, sharing combo PHYs
-    with PCIe 2.0 lanes, Armbian overlays `turing-rk1-sata2` /
-    `rockchip-rk3588-sata2`) are not used by the TuringPi2 and stay disabled.
-* U-Boot eMMC speed: try `CONFIG_MMC_SDHCI_ADMA=y`, `CONFIG_MMC_HS400_ES_SUPPORT=y`.
-* Linux ramboot boot time, remaining ideas: less padding before the kernel FIT
-  (usb472 is padded to 2 MiB, SPL + U-Boot FIT use ~1.5 MB); SPL → U-Boot takes
-  ~1.6 s (TF-A/U-Boot init, not analysed); kernel → gadget ~3.8 s (deferred probes,
-  `-517` of the power domain supplies); `CONFIG_EXPERT` to also drop `VT`/`INPUT`.
-* Linux ramboot read-write: tested by switching the LUN at runtime (see
-  "Read-write test"); a read-write loader variant (`ums.ro=0` in
-  `CONFIG_BOOTARGS`, or bootargs selectable without rebuilding U-Boot) is
-  still missing. eMMC write throughput is not measured yet.
+* **SATA/AHCI**: TuringPi2 node 3 has its two SATA ports on a **PCIe AHCI
+  controller** (`0001:31:00.0` behind `pcie@fe180000` / `pcie2x1l1`, 2 ports,
+  "SSS" staggered spin-up); the gadget exports disks there (generic PCI
+  `ahci`, tested in the PoC). Node 1 has the same PCIe device, without disk.
+  The RK3588's own SATA controllers (`sata0..2`, `ahci-dwc`) are not used by
+  the TuringPi2 and stay disabled.
+* Boot time: skip the PCIe 3 link training when no NVMe is wanted (~1 s);
+  less padding before the kernel FIT (usb472 is padded to 2 MiB, SPL + U-Boot
+  FIT use ~1.5 MB); SPL → U-Boot ~1.6 s (TF-A/U-Boot init, not analysed);
+  kernel → gadget ~3.8 s (deferred probes, `-517` of the power domain
+  supplies); `CONFIG_EXPERT` to also drop `VT`/`INPUT`; bmcli's own waits.
+* Write throughput of the eMMC through the gadget is not measured yet (NVMe:
+  34 MB/s in the PoC).
 * `rkboot_pack.py`: drop the unused `FlashData`/`FlashBoot` loader entries, they
   double the loader file size (not the transfer size).
-* Integrate into the BMC image (`turingpi2-alpine*`): ship loaders and
-  `bmc-ums-run.sh`.
-* Verify on TuringPi2 v2.5 (USB hub architecture instead of the v2.4 mux).
+* Export of the disks on the BMC's own USB gadget to a PC (as `tpi advanced
+  msd`): an idea, with a loopback test plan, in
+  `docs/TuringPi2-Alpine/bmcli/CLAUDE.md` ("Ideas"); needs USB host and
+  `usb-storage` in the gadget kernel for that test.
+* Verify on TuringPi2 v2.5 (USB hub architecture instead of the v2.4 mux;
+  bmcli msd is v2.4 only).
