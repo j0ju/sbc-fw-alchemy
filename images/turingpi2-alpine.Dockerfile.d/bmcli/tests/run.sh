@@ -345,18 +345,70 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect "node2: partial -> on (en=1)"
 done
 
-#--- bmc-kexec against a fake sysfs, fdtput/fdtget stubs log their calls
+#--- kexec hooks (etc/conf.d/kexec-load, kexec) against a fake sysfs and
+# fake device trees, sourced like the init scripts do: a DT is a
+# directory (node = dir, property = file with the raw bytes), the fdtget stub
+# answers from it, fdtput, dumpimage and gpioset log their calls
 BMCLI_BOARD=kexec
 kx="$tmp/kexec"
-kexec_sh="$tests_dir/../bin/bmc-kexec"
-mkdir -p "$kx/bin" "$kx/reg" "$kx/dev" "$kx/base/regulator-slot3" "$kx/base/regulator-atx-psu"
-for t in fdtput fdtget gpioset; do
+conf="$tests_dir/../etc/conf.d"
+mkdir -p "$kx/bin" "$kx/reg" "$kx/dev"
+for t in fdtput dumpimage gpioset; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$kx" > "$kx/bin/$t"
   chmod +x "$kx/bin/$t"
 done
-# fdtget answers the list of an earlier bmc-kexec from $kx/prev-boot-on
-printf 'case "$*" in *" bmc-kexec-boot-on") cat "%s/prev-boot-on" 2> /dev/null ;; esac\n' "$kx" >> "$kx/bin/fdtget"
-: > "$kx/fdt"
+cat > "$kx/bin/fdtget" << 'EOS'
+#!/bin/sh
+t= mode=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -t ) t="$2"; shift 2 ;;
+    -l|-p ) mode="$1"; shift ;;
+    * ) break ;;
+  esac
+done
+[ -d "$1" ] || exit 1
+d="$1${2%/}"
+[ -d "$d" ] || exit 1
+case "$mode" in
+  -l ) cat "$d/.order" 2> /dev/null || find "$d" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort ;;
+  -p ) find "$d" -mindepth 1 -maxdepth 1 -type f ! -name '.*' -exec basename {} \; | sort ;;
+  * ) [ -f "$d/$3" ] || exit 1
+      case "$t" in
+        bx ) od -A n -t x1 "$d/$3" | tr -s ' \n' '  ' | sed 's/^ //; s/ $//' ;;
+        * ) tr -d '\0' < "$d/$3"; echo ;;
+      esac ;;
+esac
+EOS
+chmod +x "$kx/bin/fdtget"
+# dtc stub: prints the memreserve lines of $kx/memreserve
+printf '#!/bin/sh\ncat "%s/memreserve" 2> /dev/null\n' "$kx" > "$kx/bin/dtc"
+chmod +x "$kx/bin/dtc"
+# running DT, with what U-Boot adds
+f="$kx/fdt"
+mkdir -p "$f/chosen" "$f/memory" "$f/psci" "$f/cpus/cpu@0" "$f/cpus/cpu@1" \
+  "$f/soc/ethernet@4500000" "$f/soc/i2c@2502800/eeprom@50"
+printf 'config-v2.4.0#locked\0' > "$f/chosen/u-boot,bootconf"
+printf '2024.01\0' > "$f/chosen/u-boot,version"
+printf 'loglevel=8\0' > "$f/chosen/bootargs"
+printf '934\0' > "$f/serial-number"
+printf 'memory\0' > "$f/memory/device_type"
+printf '\100\000\000\000\010\000\000\000' > "$f/memory/reg"
+printf 'smc\0' > "$f/psci/method"
+printf 'psci\0' > "$f/cpus/cpu@0/enable-method"
+printf '\002\000\144\043\247\101' > "$f/soc/ethernet@4500000/local-mac-address"
+: > "$f/soc/i2c@2502800/eeprom@50/read-only"
+printf '/memreserve/\t0x0000000047fb8000 0x0000000000003000;\n' > "$kx/memreserve"
+# FIT: image order kernel6_8, fdt-v2.4.0, kernel-v25, fdt-v2.5.1
+i="$kx/itb"
+mkdir -p "$i/images/kernel6_8" "$i/images/fdt-v2.4.0" "$i/images/kernel-v25" "$i/images/fdt-v2.5.1" \
+  "$i/configurations/config-v2.4.0" "$i/configurations/config-v2.5.1"
+printf 'kernel6_8\nfdt-v2.4.0\nkernel-v25\nfdt-v2.5.1\n' > "$i/images/.order"
+printf 'config-v2.4.0\0' > "$i/configurations/default"
+printf 'kernel6_8\0' > "$i/configurations/config-v2.4.0/kernel"
+printf 'fdt-v2.4.0\0' > "$i/configurations/config-v2.4.0/fdt"
+printf 'kernel-v25\0' > "$i/configurations/config-v2.5.1/kernel"
+printf 'fdt-v2.5.1\0' > "$i/configurations/config-v2.5.1/fdt"
 # mkreg <rdev> <name> <state> <dt node> [consumer link]
 mkreg() {
   mkdir -p "$kx/reg/$1"
@@ -370,36 +422,120 @@ mkreg regulator.4 slot3 enabled regulator-slot3 node3-power-vout
 mkreg regulator.5 slot4 disabled regulator-slot4 node4-power-vout
 ln -s /dev/null "$kx/reg/regulator.1/regulator.4-SUPPLY"
 ln -s /dev/null "$kx/reg/regulator.1/regulator.5-SUPPLY"
-# kx_run <expected exit code> <args...>
+# kx_run <expected exit code> <function> <args...>: source both hooks, call
 kx_run() {
   expected_rc="$1"; shift
-  current="bmc-kexec $*"
+  current="kexec hooks: $*"
   : > "$kx/calls"
-  PATH="$kx/bin:$PATH" BMC_KEXEC_FDT="$kx/fdt" BMC_KEXEC_REGULATORS="$kx/reg" \
-    BMC_KEXEC_DEVICES="$kx/dev" sh "$kexec_sh" "$@" > "$tmp/out" 2>&1
+  PATH="$kx/bin:$PATH" BMC_KEXEC_FDT="$kx/fdt" BMC_KEXEC_ITB="${KX_ITB:-$kx/itb}" \
+    BMC_KEXEC_REGULATORS="$kx/reg" BMC_KEXEC_DEVICES="$kx/dev" BMC_KEXEC_DIR="$kx/run" \
+    sh -c '. "$1"; . "$2"; shift 2; "$@"' sh "$conf/kexec-load" "$conf/kexec" "$@" > "$tmp/out" 2>&1
   rc=$?
   [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out" "$kx/calls"; }
   if [ "$rc" -ne "$expected_rc" ]; then fail "exit code $rc, expected $expected_rc"; else ok; fi
 }
 expect_call() { if grep -qxF -- "$1" "$kx/calls"; then ok; else fail "no call '$1'"; fi; }
+expect_no_call() { if grep -qF -- "$1" "$kx/calls"; then fail "unexpected call '$1'"; else ok; fi; }
 
-kx_run 0 dtb "$kx/out.dtb"
+o="$kx/out.dtb"
+kx_run 0 kx_make_dtb "$o"
+# the FDT of the FIT config U-Boot booted (index 1), not the booted one
+expect "fdt: fdt-v2.4.0 (FIT config config-v2.4.0)"
+expect_call "dumpimage -T flat_dt -p 1 -o $o $kx/itb"
+# U-Boot fixups copied as bytes, booleans without a value
+expect_call "fdtput -t bx $o / serial-number 39 33 34 00"
+expect_call "fdtput -t bx $o /chosen u-boot,bootconf 63 6f 6e 66 69 67 2d 76 32 2e 34 2e 30 23 6c 6f 63 6b 65 64 00"
+expect_call "fdtput -t bx $o /memory reg 40 00 00 00 08 00 00 00"
+expect_call "fdtput -t bx $o /memory device_type 6d 65 6d 6f 72 79 00"
+expect_call "fdtput -c -p $o /psci"
+expect_call "fdtput -t bx $o /psci method 73 6d 63 00"
+expect_call "fdtput -t bx $o /cpus/cpu@0 enable-method 70 73 63 69 00"
+expect_call "fdtput -t bx $o /soc/ethernet@4500000 local-mac-address 02 00 64 23 a7 41"
+expect_call "fdtput $o /soc/i2c@2502800/eeprom@50 read-only"
+# absent in the running DT: not copied; bootargs comes from kexec
+expect_no_call "cpu@1"
+expect_no_call "partition@0"
+expect_no_call "bootargs"
+# memreserve as a reserved-memory node
+expect "memreserve: /reserved-memory/memreserve@47fb8000 (3000 bytes)"
+expect_call "fdtput -c $o /reserved-memory"
+expect_call "fdtput -t u $o /reserved-memory #address-cells 1"
+expect_call "fdtput $o /reserved-memory ranges"
+expect_call "fdtput -t x $o /reserved-memory/memreserve@47fb8000 reg 47fb8000 3000"
+# node rails
 expect "keep on: /regulator-slot3 (slot3)"
 expect "keep on: /regulator-atx-psu (atx-psu)"
 expect_not "slot4"
-expect_call "fdtput $kx/out.dtb /regulator-slot3 regulator-boot-on"
-expect_call "fdtput $kx/out.dtb /regulator-atx-psu regulator-boot-on"
-expect_call "fdtput -t s $kx/out.dtb /chosen bmc-kexec-boot-on /regulator-slot3 /regulator-atx-psu"
-# booted from an earlier bmc-kexec DTB that kept slot3: the mark is taken back
-echo "/regulator-slot3 /regulator-atx-psu" > "$kx/prev-boot-on"
+expect_call "fdtput $o /regulator-slot3 regulator-boot-on"
+expect_call "fdtput $o /regulator-atx-psu regulator-boot-on"
+expect_no_call "bmc-kexec-boot-on"
+# no rail on, no memreserve
 echo disabled > "$kx/reg/regulator.4/state"
-kx_run 0 dtb "$kx/out.dtb"
+mv "$kx/memreserve" "$kx/memreserve.off"
+kx_run 0 kx_make_dtb "$o"
 expect "nothing to keep"
+expect_no_call "regulator-boot-on"
+expect_no_call "reserved-memory"
+mv "$kx/memreserve.off" "$kx/memreserve"
+echo enabled > "$kx/reg/regulator.4/state"
+# a memreserve beyond 4 GiB does not fit one address cell
+cp "$kx/memreserve" "$kx/memreserve.ok"
+printf '/memreserve/\t0x0000000147fb8000 0x0000000000003000;\n' > "$kx/memreserve"
+kx_run 1 kx_make_dtb "$o"
+expect "does not fit #address-cells 1"
+cp "$kx/memreserve.ok" "$kx/memreserve"
+
+# after a kexec of ours: no /memreserve/ in the running DT, but our
+# reserved-memory node, which is carried over
+mv "$kx/memreserve" "$kx/memreserve.off"
+mkdir -p "$f/reserved-memory/memreserve@47fb8000"
+echo "47fb8000 3000" > "$f/reserved-memory/memreserve@47fb8000/reg"
+kx_run 0 kx_make_dtb "$o"
+expect "memreserve: /reserved-memory/memreserve@47fb8000 (3000 bytes)"
+expect_call "fdtput -t x $o /reserved-memory/memreserve@47fb8000 reg 47fb8000 3000"
+rm -r "$f/reserved-memory"
+mv "$kx/memreserve.off" "$kx/memreserve"
+# after a kexec of ours the kernel has no "-SUPPLY" links for rails that
+# were on: the supply is found by the vin-supply phandle in the DT
+rm "$kx/reg/regulator.1/regulator.4-SUPPLY" "$kx/reg/regulator.1/regulator.5-SUPPLY"
+b="$kx/firmware/devicetree/base"
+mkdir -p "$b/regulator-atx-psu" "$b/regulator-slot3" "$b/regulator-slot4"
+printf '\000\000\000\076' > "$b/regulator-atx-psu/phandle"
+printf '\000\000\000\076' > "$b/regulator-slot3/vin-supply"
+printf '\000\000\000\076' > "$b/regulator-slot4/vin-supply"
+printf '\000\000\000\101' > "$b/regulator-slot3/phandle"
+kx_run 0 kx_make_dtb "$o"
+expect "keep on: /regulator-slot3 (slot3)"
+expect "keep on: /regulator-atx-psu (atx-psu)"
+expect_not "slot4"
+# an off supply is not kept
+echo disabled > "$kx/reg/regulator.1/state"
+kx_run 0 kx_make_dtb "$o"
 expect_not "atx-psu"
-expect_call "fdtput -d $kx/out.dtb /regulator-slot3 regulator-boot-on"
-expect_call "fdtput -d $kx/out.dtb /regulator-atx-psu regulator-boot-on"
-expect_call "fdtput -t s $kx/out.dtb /chosen bmc-kexec-boot-on "
-rm "$kx/prev-boot-on"
+echo enabled > "$kx/reg/regulator.1/state"
+# a supply with another phandle is not followed
+printf '\000\000\000\077' > "$b/regulator-slot3/vin-supply"
+kx_run 0 kx_make_dtb "$o"
+expect_not "atx-psu"
+rm -r "$b"
+ln -s /dev/null "$kx/reg/regulator.1/regulator.4-SUPPLY"
+ln -s /dev/null "$kx/reg/regulator.1/regulator.5-SUPPLY"
+
+# kernel and fdt: from the FIT config U-Boot booted, else the default config
+printf 'config-v2.5.1#locked\0' > "$f/chosen/u-boot,bootconf"
+kx_run 0 kx_fit_extract kernel "$kx/zImage"
+expect "kernel: kernel-v25 (FIT config config-v2.5.1)"
+expect_call "dumpimage -T flat_dt -p 2 -o $kx/zImage $kx/itb"
+kx_run 0 kx_make_dtb "$o"
+expect "fdt: fdt-v2.5.1 (FIT config config-v2.5.1)"
+expect_call "dumpimage -T flat_dt -p 3 -o $o $kx/itb"
+rm "$f/chosen/u-boot,bootconf"
+kx_run 0 kx_fit_extract kernel "$kx/zImage"
+expect "kernel: kernel6_8 (FIT config config-v2.4.0)"
+expect_call "dumpimage -T flat_dt -p 0 -o $kx/zImage $kx/itb"
+printf 'config-v2.4.0#locked\0' > "$f/chosen/u-boot,bootconf"
+KX_ITB="$kx/missing" kx_run 1 kx_fit_extract kernel "$kx/zImage"
+expect "cannot read"
 
 # quiesce: unbind in the listed order, skip unbound devices
 for d in ethernet-switch 4500000.ethernet; do
@@ -407,7 +543,7 @@ for d in ethernet-switch 4500000.ethernet; do
   : > "$kx/drv-$d/unbind"
   ln -s "$kx/drv-$d" "$kx/dev/$d/driver"
 done
-kx_run 0 quiesce
+kx_run 0 kexec_prepare
 expect "unbind ethernet-switch (drv-ethernet-switch)"
 expect "unbind 4500000.ethernet (drv-4500000.ethernet)"
 expect "set -c gpiochip0 138=1"
@@ -419,33 +555,31 @@ if grep -n 'unbind 4500000.ethernet' "$tmp/out" | cut -d: -f1 | {
 if [ "$(cat "$kx/drv-ethernet-switch/unbind")" = ethernet-switch ]; then ok; else
   current="quiesce writes unbind"; fail "ethernet-switch not unbound"; fi
 rm "$kx/dev/ethernet-switch/driver"
-kx_run 0 quiesce
+kx_run 0 kexec_prepare
 expect "unbind ethernet-switch: not bound, skipped"
-BMC_KEXEC_UNBIND= BMC_KEXEC_LINES= kx_run 0 quiesce
+BMC_KEXEC_UNBIND= BMC_KEXEC_LINES= kx_run 0 kexec_prepare
 expect_not "unbind"
 expect_not "gpiochip0"
 
-#--- kexec conf.d hooks (etc/conf.d/kexec-load, kexec) with a bmc-kexec stub
-conf="$tests_dir/../etc/conf.d"
+#--- kexec hooks as the init scripts call them
 for f in "$conf"/kexec-load "$conf"/kexec "$conf"/bmc \
   "$tests_dir"/../etc/init.d/bmc; do
   current="syntax $f"
   if sh -n "$f" > "$tmp/out" 2>&1; then ok; else fail "syntax"; fi
 done
-printf '#!/bin/sh\necho "bmc-kexec $*" >> "%s/calls"\n[ "$1" = quiesce ] || : > "$2"\n' "$kx" > "$kx/bin/bmc-kexec"
-chmod +x "$kx/bin/bmc-kexec"
-: > "$kx/calls"
-current="conf.d/kexec-load: kexec_load_prepare"
-# the real hook writes to /run, run it with its dir mapped into the test tree
-sed "s|/run/kexec-load|$kx/run|" "$conf/kexec-load" > "$kx/conf-kexec-load"
-PATH="$kx/bin:$PATH" sh -c '. "$1" && kexec_load_prepare && echo "$BOOTPART/$KERNEL|$INITRD|$DTB|$BMC_KEXEC_ITB"' sh "$kx/conf-kexec-load" > "$tmp/out" 2>&1
-expect "$kx/run/zImage||$kx/run/dtb|/rom/mnt/boot/turing-pi2.itb"
-expect_call "bmc-kexec kernel $kx/run/zImage"
-expect_call "bmc-kexec dtb $kx/run/dtb"
-current="conf.d/kexec: kexec_prepare"
-: > "$kx/calls"
-PATH="$kx/bin:$PATH" sh -c '. "$1" && kexec_prepare' sh "$conf/kexec" > "$tmp/out" 2>&1
-expect_call "bmc-kexec quiesce"
+# only kx_ helpers and the hooks: the files are sourced into openrc-run
+current="kexec hooks: function names"
+if grep -hoE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$conf/kexec-load" "$conf/kexec" |
+     grep -vE '^(kx_[a-z_]+|kexec_load_prepare|kexec_prepare)\(\)$' > "$tmp/out"; then
+  fail "unprefixed functions: $(cat "$tmp/out")"; else ok; fi
+kx_run 0 eval 'kexec_load_prepare && echo "$BOOTPART/$KERNEL|$INITRD|$DTB"'
+expect "$kx/run/zImage||$kx/run/dtb"
+expect_call "dumpimage -T flat_dt -p 0 -o $kx/run/zImage $kx/itb"
+expect_call "dumpimage -T flat_dt -p 1 -o $kx/run/dtb $kx/itb"
+# a failing hook returns 1, it does not end the init script that sourced it
+KX_ITB="$kx/missing" kx_run 0 eval 'kexec_load_prepare; echo "rc=$? still here, BOOTPART=${BOOTPART:-unset}"'
+expect "cannot read $kx/missing"
+expect "rc=1 still here, BOOTPART=unset"
 
 #--- conf.d/bmc start_post(): node consoles set with stty (stubbed)
 printf '#!/bin/sh\necho "stty $*" >> "%s/calls"\n' "$kx" > "$kx/bin/stty"

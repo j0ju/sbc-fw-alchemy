@@ -2,24 +2,25 @@
 # (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
 #
 # installs bmcli into /target, packages come from 150_bmcli_install_pkgs.sh
-#  * code is taken from BMCLI_SRC, default: $SRC/bmcli, which in "meta: onestep"
-#    images is images/<image>.Dockerfile.d/bmcli/ (copied with the seed dir)
+#  * code is taken from BMCLI_SRC, default: this snippet's .d dir, a symlink
+#    to bmcli/ next to it (singlestep mode copies only snippets and their .d)
 #  * the bmc service (default runlevel) is enabled unless BMC_ENABLE=no; it
 #    does nothing while bmcd is running or enabled, both must not run
+#  * kexec-load (default runlevel, from recipes/alpine/SBC+kexec) is enabled
+#    unless KEXEC_ENABLE=no: reboots keep the node power
 set -eu
 umask 022
 PS4='> ${0##*/}: '
 #set -x
 
-BMCLI_SRC="${BMCLI_SRC:-${SRC:-/nonexistent}/bmcli}"
+BMCLI_SRC="${BMCLI_SRC:-$0.d}"
 if [ ! -f "$BMCLI_SRC/bin/bmcli" ]; then
-  echo "E: ${0##*/}: no bmcli sources in '$BMCLI_SRC' (set BMCLI_SRC, image needs 'meta: onestep')" >&2
+  echo "E: ${0##*/}: no bmcli sources in '$BMCLI_SRC' (set BMCLI_SRC or provide ${0##*/}.d in the image)" >&2
   exit 1
 fi
 
 # code: /usr/bin/bmcli finds its modules in /usr/bin/../lib/bmcli
 install -D -m 0755 "$BMCLI_SRC/bin/bmcli" /target/usr/bin/bmcli
-install -D -m 0755 "$BMCLI_SRC/bin/bmc-kexec" /target/usr/bin/bmc-kexec
 mkdir -p /target/usr/lib/bmcli/hal
 for f in "$BMCLI_SRC"/lib/bmcli/*.lua; do
   install -m 0644 "$f" /target/usr/lib/bmcli/
@@ -43,6 +44,9 @@ install -D -m 0644 "$BMCLI_SRC/etc/conf.d/kexec" /target/etc/conf.d/kexec
 
 if [ "${BMC_ENABLE:-yes}" = yes ]; then
   chroot /target rc-update add bmc default
+fi
+if [ "${KEXEC_ENABLE:-yes}" = yes ] && [ -x /target/etc/init.d/kexec-load ]; then
+  chroot /target rc-update add kexec-load default
 fi
 
 ! chroot /target which etckeeper 2> /dev/null 1>&2 || \

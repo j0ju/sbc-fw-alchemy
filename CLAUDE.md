@@ -19,6 +19,6 @@ they can override them (bmcli's conf.d hooks after `SBC+kexec/230_*`).
 
 ## Topic notes
 
-- Turing Pi 2 BMC, bmcli and bmc-kexec: `docs/TuringPi2-Alpine/bmcli/CLAUDE.md`
+- Turing Pi 2 BMC, bmcli and the kexec reboot: `docs/TuringPi2-Alpine/bmcli/CLAUDE.md`
   (hardware findings, workarounds, open ideas). Read it before working on
   `images/turingpi2-alpine.Dockerfile.d/bmcli/` or the Turing Pi 2 kernel.

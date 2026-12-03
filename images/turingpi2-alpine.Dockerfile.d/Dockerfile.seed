@@ -23,4 +23,5 @@ RECIPE alpine/ifupdown-ng
 RECIPE alpine/ifupdown-ng.update-executors
 RECIPE alpine/sshd
 RECIPE alpine/chronyd
+RECIPE alpine/SBC+kexec
 RECIPE alpine/cleanup.unlink-overloaded-busybox-applets

@@ -1,20 +1,221 @@
 # /etc/conf.d/kexec-load, Turing Pi 2 BMC, see /etc/init.d/kexec-load
+# LICENSE: GPL v2, see LICENSE
+# (C) 2026 Joerg Jungermann
 #
-# The BMC boots a FIT image, so the kernel is extracted from it, and the
-# next kernel gets the running device tree with regulator-boot-on on every
-# node power rail that is on, so the nodes keep their power over the reboot.
-# Both done by bmc-kexec, see docs/TuringPi2-Alpine/bmcli/.
+# A kexec reboot that keeps the node power. A normal reboot resets the SoC,
+# so on v2.4 the node power rails go off. kexec skips the reset, but the next
+# kernel would still switch every regulator-fixed rail off when it probes it,
+# unless its node has "regulator-boot-on". So kexec_load_prepare() gives the
+# next kernel:
+#  * the kernel and the device tree of the FIT of the rootfs booted next
+#    (OS update switches CURRENT), of the configuration U-Boot booted
+#  * in that device tree what U-Boot adds when it boots, copied from the
+#    running one (BMC_KEXEC_FIXUPS, memreserve)
+#  * regulator-boot-on on every node power rail that is on, and on the
+#    enabled supplies of those rails (atx-psu)
+# Needs dtc (dtc, fdtget, fdtput) and u-boot-tools (dumpimage).
+# See docs/TuringPi2-Alpine/bmcli/.
+#
+# Sourced by the init script: helpers are prefixed kx_ (openrc-run has
+# functions like need), the work runs in a subshell, so an error ends that,
+# not the init script.
 
-# the FIT of the rootfs booted next (OS update switches CURRENT)
-export BMC_KEXEC_ITB=/rom/mnt/boot/turing-pi2.itb
+# the FIT of the rootfs booted next
+: "${BMC_KEXEC_ITB:=/rom/mnt/boot/turing-pi2.itb}"
+# the device tree the running kernel booted with
+: "${BMC_KEXEC_FDT:=/sys/firmware/fdt}"
+: "${BMC_KEXEC_REGULATORS:=/sys/class/regulator}"
+# where kernel and device tree are written
+: "${BMC_KEXEC_DIR:=/run/kexec-load}"
+# what U-Boot adds to the DT when it boots ("NODE PROP", "NODE *" for all of
+# a node), copied from the running DT (Turing Pi 2 v2.4, U-Boot 2024.01);
+# /chosen/bootargs comes from kexec --command-line, memreserve see below
+: "${BMC_KEXEC_FIXUPS=/ serial-number
+/chosen u-boot,bootconf
+/chosen u-boot,version
+/memory *
+/psci *
+/cpus/cpu@0 enable-method
+/cpus/cpu@1 enable-method
+/soc/ethernet@4500000 local-mac-address
+/soc/i2c@2502800/eeprom@50 read-only
+/soc/spi@4025000/flash@0/partitions/partition@0 read-only}"
 
 kexec_load_prepare() {
-  local dir=/run/kexec-load
-  rm -rf "$dir" && mkdir -p "$dir" || return 1
-  bmc-kexec kernel "$dir/zImage" || return 1
-  bmc-kexec dtb "$dir/dtb" || return 1
-  BOOTPART="$dir"
+  ( kx_need fdtget fdtput dtc dumpimage
+    rm -rf "$BMC_KEXEC_DIR" && mkdir -p "$BMC_KEXEC_DIR" || kx_die "cannot create $BMC_KEXEC_DIR"
+    kx_fit_extract kernel "$BMC_KEXEC_DIR/zImage" || exit 1
+    kx_make_dtb "$BMC_KEXEC_DIR/dtb" || exit 1
+  ) || return 1
+  BOOTPART="$BMC_KEXEC_DIR"
   KERNEL=zImage
   INITRD=
-  DTB="$dir/dtb"
+  DTB="$BMC_KEXEC_DIR/dtb"
+}
+
+kx_die()  { echo "E: $*" >&2; exit 1; }
+kx_info() { echo "I: $*"; }
+
+kx_need() {
+  for c in "$@"; do
+    command -v "$c" > /dev/null || kx_die "$c missing (apk add dtc u-boot-tools)"
+  done
+}
+
+# FIT configuration U-Boot booted (it picks it by board revision, eg.
+# "config-v2.4.0#locked"), else the default one
+kx_fit_conf() {
+  c="$(fdtget -t s "$BMC_KEXEC_FDT" /chosen u-boot,bootconf 2> /dev/null)" ||
+    c="$(fdtget "$BMC_KEXEC_ITB" /configurations default)" ||
+    kx_die "no FIT configuration in $BMC_KEXEC_ITB"
+  echo "${c%%#*}"
+}
+
+# kx_fit_extract KIND OUT: write the image KIND (kernel, fdt) of that FIT
+# configuration to OUT
+kx_fit_extract() {
+  kind="$1" out="$2" itb="$BMC_KEXEC_ITB"
+  [ -r "$itb" ] || kx_die "cannot read $itb"
+  conf="$(kx_fit_conf)" || exit 1
+  name="$(fdtget "$itb" "/configurations/$conf" "$kind")" || kx_die "no $kind in FIT config '$conf'"
+  name="${name%% *}"
+  i=0
+  for img in $(fdtget -l "$itb" /images); do
+    if [ "$img" = "$name" ]; then
+      dumpimage -T flat_dt -p $i -o "$out" "$itb" > /dev/null || kx_die "dumpimage failed"
+      kx_info "$kind: $name (FIT config $conf)"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  kx_die "$kind image '$name' not found in $itb"
+}
+
+# kx_copy_prop OUT NODE PROP: copy a property of the running DT, as bytes;
+# absent there (eg. read-only without #locked): nothing to do
+kx_copy_prop() {
+  fdtget "$BMC_KEXEC_FDT" "$2" "$3" > /dev/null 2>&1 || return 0
+  v="$(fdtget -t bx "$BMC_KEXEC_FDT" "$2" "$3")" || kx_die "fdtget $2 $3 failed"
+  fdtput -c -p "$1" "$2" 2> /dev/null || :
+  # no value: a boolean property
+  # shellcheck disable=SC2086
+  if [ -n "$v" ]; then fdtput -t bx "$1" "$2" "$3" $v; else fdtput "$1" "$2" "$3"; fi ||
+    kx_die "fdtput $2 $3 failed"
+}
+
+# kx_cells HEX N: a value as N (1 or 2) cells for fdtput -t x
+kx_cells() {
+  if [ "$2" = 2 ]; then printf '%x %x' $((0x$1 >> 32)) $((0x$1 & 0xffffffff)); else echo "$1"; fi
+}
+
+# the /memreserve/ entries of the running DT (PSCI code) as reserved-memory
+# nodes, fdtput cannot write memreserve; Linux reserves both the same way.
+# After a kexec of ours the running DT has them as such nodes already
+# (/reserved-memory/memreserve@ADDR, one address and size cell each).
+kx_copy_memreserve() {
+  out="$1"
+  rsv="$(dtc -q -I dtb -O dts "$BMC_KEXEC_FDT" |
+    sed -n 's|^/memreserve/[[:space:]]*\(0x[0-9a-fA-F]*\)[[:space:]]*\(0x[0-9a-fA-F]*\);.*|\1 \2|p')" ||
+    kx_die "dtc failed on $BMC_KEXEC_FDT"
+  for n in $(fdtget -l "$BMC_KEXEC_FDT" /reserved-memory 2> /dev/null); do
+    case "$n" in memreserve@*) ;; *) continue ;; esac
+    set -- $(fdtget -t x "$BMC_KEXEC_FDT" "/reserved-memory/$n" reg) || kx_die "fdtget $n reg failed"
+    [ $# = 2 ] || kx_die "/reserved-memory/$n: reg with $# cells, expected 2"
+    rsv="$rsv
+0x$1 0x$2"
+  done
+  ac="$(fdtget -t u "$out" / '#address-cells' 2> /dev/null || echo 1)"
+  sc="$(fdtget -t u "$out" / '#size-cells' 2> /dev/null || echo 1)"
+  printf '%s\n' "$rsv" | while read -r a sz; do
+    [ -n "$a" ] || continue
+    a="$(printf '%x' "$a")" sz="$(printf '%x' "$sz")"
+    [ "$ac" = 2 ] || [ $((0x$a >> 32)) = 0 ] || kx_die "memreserve $a does not fit #address-cells $ac"
+    if ! fdtget -l "$out" /reserved-memory > /dev/null 2>&1; then
+      fdtput -c "$out" /reserved-memory &&
+        fdtput -t u "$out" /reserved-memory '#address-cells' "$ac" &&
+        fdtput -t u "$out" /reserved-memory '#size-cells' "$sc" &&
+        fdtput "$out" /reserved-memory ranges || kx_die "fdtput /reserved-memory failed"
+    fi
+    n="/reserved-memory/memreserve@$a"
+    fdtput -c "$out" "$n" || kx_die "fdtput -c $n failed"
+    # shellcheck disable=SC2046
+    fdtput -t x "$out" "$n" reg $(kx_cells "$a" "$ac") $(kx_cells "$sz" "$sc") || kx_die "fdtput $n reg failed"
+    kx_info "memreserve: $n ($sz bytes)"
+  done
+}
+
+# kx_hex FILE: its bytes as one hex string (a DT property)
+kx_hex() {
+  od -A n -t x1 "$1" | tr -d ' \n'
+}
+
+# regulators (sysfs dirs) to keep: every enabled rail feeding a nodeN-power
+# consumer, then the enabled supplies of what is already kept
+kx_keep_list() {
+  r="$BMC_KEXEC_REGULATORS"
+  keep=
+  for d in "$r"/regulator.*; do
+    [ "$(cat "$d/state" 2> /dev/null)" = enabled ] || continue
+    for l in "$d"/node[1-4]-power-vout; do
+      [ -e "$l" ] || [ -L "$l" ] || continue
+      keep="$keep ${d##*/}"
+      break
+    done
+  done
+  # follow the supply chain: a supply has a link "<consumer rdev>-SUPPLY",
+  # or the consumer's DT node a "*-supply" phandle that is the supply's
+  # (after a kexec boot the links of rails that were on are missing)
+  todo="$keep"
+  while [ -n "$todo" ]; do
+    next=
+    for k in $todo; do
+      sup=
+      for f in "$r/$k"/of_node/*-supply; do
+        [ -f "$f" ] && sup="$sup $(kx_hex "$f")"
+      done
+      for d in "$r"/regulator.*; do
+        if [ ! -L "$d/$k-SUPPLY" ]; then
+          [ -n "$sup" ] && [ -f "$d/of_node/phandle" ] || continue
+          case " $sup " in *" $(kx_hex "$d/of_node/phandle") "*) ;; *) continue ;; esac
+        fi
+        case " $keep " in *" ${d##*/} "*) continue ;; esac
+        [ "$(cat "$d/state" 2> /dev/null)" = enabled ] || continue
+        keep="$keep ${d##*/}"
+        next="$next ${d##*/}"
+      done
+    done
+    todo="$next"
+  done
+  echo $keep
+}
+
+# device tree of the FIT configuration booted next, the U-Boot fixups of the
+# running DT added, regulator-boot-on on the node rails that are on
+kx_make_dtb() {
+  out="$1"
+  [ -r "$BMC_KEXEC_FDT" ] || kx_die "cannot read $BMC_KEXEC_FDT"
+  kx_fit_extract fdt "$out" || exit 1
+  printf '%s\n' "$BMC_KEXEC_FIXUPS" | while read -r node prop; do
+    [ -n "$node" ] || continue
+    if [ "$prop" = "*" ]; then
+      for p in $(fdtget -p "$BMC_KEXEC_FDT" "$node" 2> /dev/null); do
+        kx_copy_prop "$out" "$node" "$p"
+      done
+    else
+      kx_copy_prop "$out" "$node" "$prop"
+    fi
+  done || exit 1
+  kx_copy_memreserve "$out" || exit 1
+  # marker, so the next system can tell it was started by a kexec of ours
+  fdtput -t s "$out" /chosen bmc-kexec "$(date -u +%s)" || kx_die "fdtput failed on $out"
+  added=
+  for k in $(kx_keep_list); do
+    p="$(readlink "$BMC_KEXEC_REGULATORS/$k/of_node")" || kx_die "$k has no of_node"
+    p="/${p#*/devicetree/base/}"
+    # no value: a boolean property, the kernel warns about one with a value
+    fdtput "$out" "$p" regulator-boot-on || kx_die "fdtput $p failed"
+    kx_info "keep on: $p ($(cat "$BMC_KEXEC_REGULATORS/$k/name" 2> /dev/null))"
+    added=1
+  done
+  [ -n "$added" ] || kx_info "no node power rail is on, nothing to keep"
 }

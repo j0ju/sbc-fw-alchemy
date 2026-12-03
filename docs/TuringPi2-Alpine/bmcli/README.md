@@ -8,7 +8,10 @@ the libgpiod v2 tools, then exits.
 Status: proof of concept, node power and board state only.
 
 * code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`
-* recipe: `recipes/alpine/bmcli/` (needs the image to be `meta: onestep`)
+* install: `images/turingpi2-alpine.Dockerfile.d/150_bmcli_install_pkgs.sh`
+  (packages) and `350_bmcli_add_files.sh` (files, sources from
+  `350_bmcli_add_files.sh.d`, a symlink to `bmcli/`), together with
+  `RECIPE alpine/SBC+kexec`
 * plan and hardware findings: Claude project "bmcli", `claude/bmcli-plan.md`
 
 ## Usage
@@ -106,9 +109,9 @@ the Turing Pi 2 specifics are hooks in their conf.d files:
 | file | does |
 |---|---|
 | `/etc/init.d/kexec-load` (default runlevel) | on reboot (not poweroff): runs `kexec_load_prepare()`, then `kexec -l` |
-| `/etc/conf.d/kexec-load` (from bmcli) | `kexec_load_prepare()`: kernel from the FIT booted next, device tree with `regulator-boot-on` on every node rail that is on (`bmc-kexec kernel`, `bmc-kexec dtb`) |
+| `/etc/conf.d/kexec-load` (from bmcli) | `kexec_load_prepare()`: kernel and device tree from the FIT booted next, the device tree with what U-Boot adds (from the running one) and `regulator-boot-on` on every node rail that is on |
 | `/etc/init.d/kexec` (shutdown runlevel) | after `mount-ro`: runs `kexec_prepare()`, then `kexec -e` |
-| `/etc/conf.d/kexec` (from bmcli) | `kexec_prepare()`: `bmc-kexec quiesce`, WORKAROUND for the EMAC PHY reset |
+| `/etc/conf.d/kexec` (from bmcli) | `kexec_prepare()`: unbinds switch and EMAC, releases the PHY reset, WORKAROUND |
 
 ```
 rc-update add kexec-load default
@@ -117,7 +120,8 @@ reboot                          # kexec, nodes keep their power
 touch /run/nokexec; reboot      # real reset, nodes go off (v2.4)
 ```
 
-`bmc-kexec load|reboot|exec` still do the same by hand.
+The code lives in these two `conf.d` files, settings (`BMC_KEXEC_*`) at
+their top.
 
 ## State
 
@@ -147,7 +151,7 @@ nothing. Nodes missing from the file are left alone. Nodes switched on wait
 
 A sync is needed after every boot: after a kexec the en lines are undriven
 inputs and the power LED is off. It does nothing while bmcd is running or
-enabled, both would fight over the lines. The recipe enables it unless
+enabled, both would fight over the lines. The image enables it unless
 `BMC_ENABLE=no`. Other modes (eg. an API daemon) may follow.
 
 For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,

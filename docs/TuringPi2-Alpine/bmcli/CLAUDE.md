@@ -30,34 +30,66 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 
-## kexec (bin/bmc-kexec, services kexec-load and kexec)
+## In the image
+
+- turingpi2-alpine: `RECIPE alpine/SBC+kexec` in `Dockerfile.seed`, bmcli
+  itself is part of the image dir: `150_bmcli_install_pkgs.sh` (packages),
+  `350_bmcli_add_files.sh` (files). The image is singlestep (no
+  `meta: onestep`), which copies only snippets and their `.d` dirs, so the
+  sources come as `350_bmcli_add_files.sh.d -> bmcli`.
+- Enabled: `bmc` and `kexec-load` (default), `kexec` (shutdown).
+
+## kexec (services kexec-load and kexec, hooks in their conf.d)
 
 - Structure: generic services in `recipes/alpine/SBC+kexec` (`kexec-load`
   loads on reboot only, `kexec` runs `kexec -e` in the shutdown runlevel),
-  board fixes as hooks in `bmcli/etc/conf.d/kexec-load` and `kexec`, which
-  call `bmc-kexec kernel|dtb|quiesce`. Tested: plain `reboot` keeps node 3,
+  board code as hooks in `bmcli/etc/conf.d/kexec-load`
+  (`kexec_load_prepare`) and `kexec` (`kexec_prepare`). Tested: plain `reboot` keeps node 3,
   `touch /run/nokexec; reboot` does a real reset. openrc-init sets
   `RC_REBOOT=YES` on reboot, the load is gated on it (poweroff must not kexec).
-- Cleanup left: `bmc-kexec load|reboot|exec` duplicate the services.
+- The hooks are sourced into openrc-run: helpers are prefixed `kx_` (openrc
+  has eg. `need`), `kexec_load_prepare` runs its work in a subshell, so an
+  error returns 1 instead of ending the init script (tests check both).
+  By hand: `sh -c '. /etc/conf.d/kexec-load; BMC_KEXEC_DIR=/tmp/k kexec_load_prepare'`.
 
+- Timing, no node on (v2.4, DHCP): kexec reboot `reboot` -> SSH 31-33 s
+  (shutdown 6 s incl. 2 s load, new kernel +1.2 s); normal reboot 34 s
+  (shutdown 4.2 s, boot ROM/SPL/U-Boot 4.9 s). kexec saves ~3.7 s of
+  firmware, the load costs 2 s: net ~2 s. Most of the time is userspace.
 - Works: node state kept over controlled reboots (CM4, RK1, all off), BMC back
   in ~17 s plus DHCP. Kernel needs `CONFIG_KEXEC=y`
   (`images/turingpi2-buildroot.Workspace.d/linux_defconfig`).
 - Kernel from the FIT `/rom/mnt/boot/turing-pi2.itb` (the rootfs booted next),
   config from `/chosen/u-boot,bootconf`, extracted with `dumpimage -T flat_dt`.
-- DTB: the booted FDT plus `regulator-boot-on` on every enabled node rail and
-  its enabled supplies. The marked nodes are listed in
-  `/chosen/bmc-kexec-boot-on` and taken back on the next run, because after a
-  kexec the booted FDT already carries the marks (a node switched off since
-  came back half on).
+- DTB: the one of the FIT config booted next (from `/rom/mnt/boot`, so it
+  matches the kernel after an `OS update`), plus what U-Boot adds when it
+  boots, copied from the running DT (`BMC_KEXEC_FIXUPS`): `/memory` (none in
+  the FIT DTB), `/psci` and the CPUs' `enable-method` (2nd core),
+  `local-mac-address` (else a random MAC and another DHCP address),
+  `serial-number`, `/chosen` `u-boot,*`, `read-only` on EEPROM and boot
+  partition (`#locked` config). `/memreserve/` (PSCI code) becomes a
+  `/reserved-memory/memreserve@ADDR` node, fdtput cannot write memreserve;
+  on the next kexec those nodes are carried over too. Without that the
+  reservation was lost after the 2nd kexec in a row, the kernel used the
+  PSCI RAM, and a later kexec hung silently right after "Bye!" (seen once,
+  needed a BMC reset; 3 chained kexecs fine since the fix). `bootargs` comes
+  from `kexec --command-line`. Plus `regulator-boot-on` on every enabled node
+  rail and its enabled supplies. The FIT DTB is clean, so marks of an earlier
+  kexec never carry over. Checked with real dtc against the booted FDT of a
+  v2.4 board: apart from these, identical. A new U-Boot fixup has to be added
+  to `BMC_KEXEC_FIXUPS` (diff `dtc -I dtb -O dts -s` of both to find it).
 - WORKAROUND, network: the EMAC is clocked by its RMII PHY RTL8201F, whose
   reset PE10 (gpiochip0 line 138, active low) Linux leaves asserted on
   shutdown/removal. The next kernel resets the EMAC before the MDIO bus
   releases the PHY reset: `EMAC reset timeout`, no eth0, the DSA switch never
-  registers. U-Boot normally releases PE10. `bmc-kexec quiesce` unbinds the
+  registers. U-Boot normally releases PE10. `kexec_prepare` (conf.d/kexec) unbinds the
   switch and the EMAC, then drives PE10 high (kexec keeps the pin).
   Unbinding alone does not help. The real fix belongs in the kernel/DT:
   release the PHY reset before the EMAC reset at probe.
+- Supply chain of the node rails (atx-psu): after a kexec boot the kernel
+  has no `regulator.N-SUPPLY` links for rails that were on (boot-on), so
+  `kx_keep_list` also matches the `*-supply` phandle in the rail's `of_node`
+  with the `phandle` of the other regulators.
 - After a kexec the en lines come back as undriven inputs; the pull-up keeps
   a running node on, `board sync` drives them again.
 - `/etc/conf.d/mmc` `RO=yes` (image default) makes the overlay read-only after
@@ -79,6 +111,18 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 ## Observed, not explained
 
+- Kernel BUG, switch driver vs. GPIO (6.18.63, seen once, 3rd of 3 kexec
+  benchmark runs, network never came up, needed a BMC reset):
+  `rtl8365mb_stats_poll` -> `realtek_smi_read` (bit-banged SMI under a
+  spinlock) -> `gpiod_direction_output` -> `pinctrl_gpio_set_config` ->
+  `mutex_lock` = `scheduling while atomic`, then the preempt count is broken
+  and BUGs pile up. It hit while the `bmc` service ran `gpioset` (pinctrl
+  mutex taken). So any bmcli GPIO access can race with the switch's counter
+  poll, on every boot, not only after kexec. Fix belongs in the kernel
+  (realtek-smi must not change GPIO direction in atomic context, or
+  gpiolib/pinctrl must not take a mutex there; check upstream). Until then:
+  rare random crashes possible when bmcli runs.
+
 - Once the SD card of the BMC hung (`mmc_blk_rw_wait`, jbd2 and bmcli in D
   state) right when a node was switched on; only a reset helped. Not seen
   again in many power-ons since; kexec with no node powered is fine, so if it
@@ -97,6 +141,13 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   the v2.4 DTS plus a `fixed.c` patch that syncs `ena_gpio_state` with the
   inherited GPIO level.
 - Kernel/DT fix for the PHY reset (replaces the quiesce workaround).
+- kexec into U-Boot instead of the kernel: U-Boot would run `boot.scr` and the
+  FIT again, with its own DT fixups, and release the PHY reset itself (no
+  quiesce). Open: can U-Boot proper be started by kexec at all
+  (`/rom/mnt/boot/uboot.img` is the eGON image, SPL plus U-Boot; U-Boot proper
+  would have to be extracted and loaded at its text base, the CPU comes from
+  Linux, not from the SPL/secure monitor), and `boot.scr` would have to set
+  `regulator-boot-on` on the rails that are on (`gpio input PD7..PD4`, `fdt set`).
 - CM4 power button: if en reaches a CM4 pin that Linux can use as an input
   GPIO (not RUN/GLOBAL_EN, check the schematic),
   `dtoverlay=gpio-shutdown,gpio_pin=<N>,active_low=1` makes `power shutdown`
@@ -104,7 +155,4 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - `power shutdown` for all nodes in parallel (press all, wait for all links).
 - Autosave on a read-only overlay: power switches exit 2 when the state file
   cannot be written. Undecided: remount rw, state on `/mmc`, or warn only.
-- `recipes/alpine/bmcli/` (150: packages lua, libgpiod, kexec-tools, dtc,
-  u-boot-tools; 350: bmcli, bmc-kexec, service, kexec hooks) is not linked
-  into the image yet.
 - Power LED after a kexec: done, the bmc service runs `board sync` at boot.
