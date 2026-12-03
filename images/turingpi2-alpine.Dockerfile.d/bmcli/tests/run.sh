@@ -252,6 +252,85 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect "node1: off -> on"
   expect "node4: on (unchanged)"
 
+  #--- en reads 1 while the rail is off (undriven line after a BMC boot):
+  #    power on must still drive it, an RK1 needs it driven
+  fresh "$BMCLI_BOARD"
+  mock undriven node3-en 1
+  run 0 node 3
+  expect "node3 off      off   1*"
+  run 0 node 3 power on
+  expect "node3: off -> on (rail on, en=1)"
+  run 0 node 3
+  expect "node3 on       on    1  "
+  # rail on and en reads 1, but undriven: on drives it, nothing else
+  mock undriven node3-en 1
+  mock clear
+  run 0 node 3 power on
+  expect "node3: on -> on (en=1)"
+  expect_changes 1
+  # off with an undriven 0 drives it
+  mock set /sys/bus/platform/devices/node3-power/state disabled
+  mock undriven node3-en 0
+  run 0 node 3 power off
+  expect "node3: off -> off (en=0)"
+
+  #--- board sync drives en to match the rails
+  fresh "$BMCLI_BOARD"
+  run 0 node 2 power on
+  mock undriven node1-en 1
+  mock undriven node2-en 1
+  mock undriven node4-en 0
+  run 0 board sync
+  expect "node1: en=0 (driven)"
+  expect "node2: en=1 (driven)"
+  expect "node4: en=0 (driven)"
+  expect_not "node3: en"
+  run 0 board
+  expect "node1 off      off   0  "
+  mock clear
+  run 0 board sync
+  expect_not "en="
+  expect_changes 0
+
+  #--- power shutdown (en as power button, the switch port link drops)
+  fresh "$BMCLI_BOARD"
+  run 0 node 1 power on
+  mock set /sys/class/net/node1/carrier 1
+  run 0 -t node 1 power shutdown
+  expect "node1: on -> off (en pressed 1000ms, link down after 2.0s"
+  expect "rail off, en=0)"
+  expect_file "$BMCLI_STATE" "node1_power=off"
+  run 0 node 1
+  expect "node1 off      off   0  "
+  # no link to watch: waits the whole timeout, then off
+  run 0 node 1 power on
+  run 0 node 1 power shutdown timeout 5
+  expect "no link to watch, waited 5s"
+  expect "rail off, en=0"
+  # link stays up (module ignores the button): forced after the timeout
+  run 0 node 1 power on
+  mock set /sys/class/net/node1/carrier 1
+  mock line node1-en 0
+  mock line node1-en 1
+  run 0 node 1 power shutdown timeout 2
+  expect "node1: on -> off"
+  expect "W: node1: did not go off in time, power cut"
+  # off already: unchanged; dry run changes nothing
+  mock clear
+  run 0 node 1 power shutdown
+  expect "node1: off (unchanged)"
+  expect_changes 0
+  run 0 node 1 power on
+  mock set /sys/class/net/node1/carrier 1
+  mock clear
+  run 0 -n node 1 power shutdown
+  expect "would: gpioset -t0 node1-en=0"
+  expect_changes 0
+  run 1 node 1 power on timeout 3
+  expect "timeout only goes with shutdown"
+  run 1 node 1 power shutdown timeout x
+  expect "expected seconds"
+
   #--- partial state: rail on, node held disabled
   fresh "$BMCLI_BOARD"
   mock set /sys/bus/platform/devices/node2-power/state enabled
@@ -265,6 +344,86 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 0 node 2 power on
   expect "node2: partial -> on (en=1)"
 done
+
+#--- bmc-kexec against a fake sysfs, fdtput/fdtget stubs log their calls
+BMCLI_BOARD=kexec
+kx="$tmp/kexec"
+kexec_sh="$tests_dir/../bin/bmc-kexec"
+mkdir -p "$kx/bin" "$kx/reg" "$kx/dev" "$kx/base/regulator-slot3" "$kx/base/regulator-atx-psu"
+for t in fdtput fdtget gpioset; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$kx" > "$kx/bin/$t"
+  chmod +x "$kx/bin/$t"
+done
+# fdtget answers the list of an earlier bmc-kexec from $kx/prev-boot-on
+printf 'case "$*" in *" bmc-kexec-boot-on") cat "%s/prev-boot-on" 2> /dev/null ;; esac\n' "$kx" >> "$kx/bin/fdtget"
+: > "$kx/fdt"
+# mkreg <rdev> <name> <state> <dt node> [consumer link]
+mkreg() {
+  mkdir -p "$kx/reg/$1"
+  echo "$2" > "$kx/reg/$1/name"
+  echo "$3" > "$kx/reg/$1/state"
+  ln -s "$kx/firmware/devicetree/base/$4" "$kx/reg/$1/of_node"
+  [ -z "${5:-}" ] || ln -s /dev/null "$kx/reg/$1/$5"
+}
+mkreg regulator.1 atx-psu enabled regulator-atx-psu
+mkreg regulator.4 slot3 enabled regulator-slot3 node3-power-vout
+mkreg regulator.5 slot4 disabled regulator-slot4 node4-power-vout
+ln -s /dev/null "$kx/reg/regulator.1/regulator.4-SUPPLY"
+ln -s /dev/null "$kx/reg/regulator.1/regulator.5-SUPPLY"
+# kx_run <expected exit code> <args...>
+kx_run() {
+  expected_rc="$1"; shift
+  current="bmc-kexec $*"
+  : > "$kx/calls"
+  PATH="$kx/bin:$PATH" BMC_KEXEC_FDT="$kx/fdt" BMC_KEXEC_REGULATORS="$kx/reg" \
+    BMC_KEXEC_DEVICES="$kx/dev" sh "$kexec_sh" "$@" > "$tmp/out" 2>&1
+  rc=$?
+  [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out" "$kx/calls"; }
+  if [ "$rc" -ne "$expected_rc" ]; then fail "exit code $rc, expected $expected_rc"; else ok; fi
+}
+expect_call() { if grep -qxF -- "$1" "$kx/calls"; then ok; else fail "no call '$1'"; fi; }
+
+kx_run 0 dtb "$kx/out.dtb"
+expect "keep on: /regulator-slot3 (slot3)"
+expect "keep on: /regulator-atx-psu (atx-psu)"
+expect_not "slot4"
+expect_call "fdtput $kx/out.dtb /regulator-slot3 regulator-boot-on"
+expect_call "fdtput $kx/out.dtb /regulator-atx-psu regulator-boot-on"
+expect_call "fdtput -t s $kx/out.dtb /chosen bmc-kexec-boot-on /regulator-slot3 /regulator-atx-psu"
+# booted from an earlier bmc-kexec DTB that kept slot3: the mark is taken back
+echo "/regulator-slot3 /regulator-atx-psu" > "$kx/prev-boot-on"
+echo disabled > "$kx/reg/regulator.4/state"
+kx_run 0 dtb "$kx/out.dtb"
+expect "nothing to keep"
+expect_not "atx-psu"
+expect_call "fdtput -d $kx/out.dtb /regulator-slot3 regulator-boot-on"
+expect_call "fdtput -d $kx/out.dtb /regulator-atx-psu regulator-boot-on"
+expect_call "fdtput -t s $kx/out.dtb /chosen bmc-kexec-boot-on "
+rm "$kx/prev-boot-on"
+
+# quiesce: unbind in the listed order, skip unbound devices
+for d in ethernet-switch 4500000.ethernet; do
+  mkdir -p "$kx/dev/$d" "$kx/drv-$d"
+  : > "$kx/drv-$d/unbind"
+  ln -s "$kx/drv-$d" "$kx/dev/$d/driver"
+done
+kx_run 0 quiesce
+expect "unbind ethernet-switch (drv-ethernet-switch)"
+expect "unbind 4500000.ethernet (drv-4500000.ethernet)"
+expect "set -c gpiochip0 138=1"
+expect_call "gpioset -t0 -c gpiochip0 138=1"
+# the PHY reset line is released only after the EMAC is unbound
+if grep -n 'unbind 4500000.ethernet' "$tmp/out" | cut -d: -f1 | {
+     read u; [ "$u" -lt "$(grep -n "set -c gpiochip0" "$tmp/out" | cut -d: -f1)" ]; }; then ok; else
+  current="quiesce order"; fail "PE10 set before the EMAC unbind"; fi
+if [ "$(cat "$kx/drv-ethernet-switch/unbind")" = ethernet-switch ]; then ok; else
+  current="quiesce writes unbind"; fail "ethernet-switch not unbound"; fi
+rm "$kx/dev/ethernet-switch/driver"
+kx_run 0 quiesce
+expect "unbind ethernet-switch: not bound, skipped"
+BMC_KEXEC_UNBIND= BMC_KEXEC_LINES= kx_run 0 quiesce
+expect_not "unbind"
+expect_not "gpiochip0"
 
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ]

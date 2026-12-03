@@ -7,6 +7,7 @@
 --   mockctl.lua log        - changes done since the last clear, one per line
 --   mockctl.lua clear      - clear the change log
 --   mockctl.lua set PATH VALUE | line NAME VALUE  - poke the simulated hardware
+--   mockctl.lua undriven NAME VALUE  - line reads VALUE but is an input
 
 local dir = (arg[0]:match("^(.*)/[^/]*$") or ".")
 package.path = (os.getenv("BMCLI_LIB") or (dir .. "/../lib")) .. "/?.lua;" .. package.path
@@ -27,8 +28,10 @@ elseif cmd == "set" then
 elseif cmd == "line" then
   assert(mock.gpio_set(arg[2], tonumber(arg[3])))
   mock.ctl_clear_log()
+elseif cmd == "undriven" then
+  mock.ctl_undriven(arg[2], tonumber(arg[3]))
 else
-  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|line ...\n")
+  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|line|undriven ...\n")
   os.exit(1)
 end
 

@@ -16,6 +16,19 @@
 #   bmc-kexec load         load kernel and device tree with kexec -l
 #   bmc-kexec reboot       load, then shut down and kexec (openrc-shutdown -K)
 #   bmc-kexec exec         load, then kexec -e at once, no clean shutdown
+#   bmc-kexec quiesce      unbind the drivers in BMC_KEXEC_UNBIND, then set
+#                          BMC_KEXEC_LINES (done by reboot and exec before
+#                          the kexec)
+#
+# WORKAROUND (Linux 6.18): after a kexec the EMAC probe fails with "EMAC reset
+# timeout" and the DSA switch never registers, so the BMC comes up without
+# network. The EMAC is clocked by its RMII PHY (RTL8201F), whose reset line
+# PE10 the old kernel leaves asserted on shutdown or driver removal. The next
+# kernel resets the EMAC before its MDIO bus releases the PHY reset, so the
+# reset times out; on a normal boot U-Boot releases PE10 first. So the switch
+# and the EMAC are unbound (this frees PE10), then PE10 is driven inactive
+# (high), which a kexec keeps. The real fix belongs in the kernel/DT: release
+# the PHY reset before the EMAC reset at probe.
 #
 # Needs: dtc (fdtget, fdtput), u-boot-tools (dumpimage), kexec-tools, and a
 # kernel with CONFIG_KEXEC.
@@ -29,6 +42,12 @@ PS4="${0##*/}: "
 : "${BMC_KEXEC_REGULATORS:=/sys/class/regulator}"
 : "${BMC_KEXEC_BOOTCONF:=}"
 : "${BMC_KEXEC_CMDLINE:=}"
+# platform devices to unbind before the kexec, in this order, then GPIO lines
+# to set with gpioset (its arguments), see WORKAROUND above
+: "${BMC_KEXEC_UNBIND=ethernet-switch 4500000.ethernet}"
+# PE10 is gpiochip0 line 138 (bank E = 4, 4 * 32 + 10); 1 = high = released
+: "${BMC_KEXEC_LINES=-c gpiochip0 138=1}"
+: "${BMC_KEXEC_DEVICES:=/sys/bus/platform/devices}"
 : "${TMPDIR:=/tmp}"
 
 die()  { echo "E: $*" >&2; exit 1; }
@@ -82,17 +101,26 @@ make_dtb() {
   need fdtget fdtput
   [ -r "$BMC_KEXEC_FDT" ] || die "cannot read $BMC_KEXEC_FDT"
   cp "$BMC_KEXEC_FDT" "$out"
+  # after a kexec the booted FDT is the one an earlier bmc-kexec wrote: take
+  # back the regulator-boot-on it added (listed in /chosen/bmc-kexec-boot-on),
+  # else a rail switched off since would come back on
+  for p in $(fdtget -t s "$out" /chosen bmc-kexec-boot-on 2> /dev/null); do
+    fdtput -d "$out" "$p" regulator-boot-on 2> /dev/null || :
+  done
   # marker, so the next system can tell it was started by bmc-kexec
   fdtput -t s "$out" /chosen bmc-kexec "$(date -u +%s)" || die "fdtput failed on $out"
-  n=0
+  added=
   for k in $(keep_list); do
     p="$(of_path "$k")" || die "$k has no of_node"
     # no value: a boolean property, the kernel warns about one with a value
     fdtput "$out" "$p" regulator-boot-on || die "fdtput $p failed"
     info "keep on: $p ($(cat "$BMC_KEXEC_REGULATORS/$k/name" 2> /dev/null))"
-    n=$((n + 1))
+    added="$added $p"
   done
-  [ $n -gt 0 ] || info "no node power rail is on, nothing to keep"
+  # string list of the nodes marked here, empty when none
+  # shellcheck disable=SC2086
+  fdtput -t s "$out" /chosen bmc-kexec-boot-on ${added:-""} || die "fdtput failed on $out"
+  [ -n "$added" ] || info "no node power rail is on, nothing to keep"
 }
 
 # kernel of the FIT configuration U-Boot booted
@@ -133,13 +161,41 @@ load() {
   info "loaded, cmdline: $cmdline"
 }
 
+# unbind the drivers of BMC_KEXEC_UNBIND, set BMC_KEXEC_LINES, see WORKAROUND
+quiesce() {
+  for dev in $BMC_KEXEC_UNBIND; do
+    d="$BMC_KEXEC_DEVICES/$dev"
+    if [ ! -e "$d/driver/unbind" ]; then
+      info "unbind $dev: not bound, skipped"
+      continue
+    fi
+    drv="$(readlink "$d/driver")"
+    drv="${drv##*/}"
+    if echo "$dev" > "$d/driver/unbind"; then
+      info "unbind $dev ($drv)"
+    else
+      echo "W: unbind $dev ($drv) failed" >&2
+    fi
+  done
+  [ -n "$BMC_KEXEC_LINES" ] || return 0
+  need gpioset
+  # shellcheck disable=SC2086
+  if gpioset -t0 $BMC_KEXEC_LINES; then
+    info "set $BMC_KEXEC_LINES"
+  else
+    echo "W: gpioset $BMC_KEXEC_LINES failed" >&2
+  fi
+}
+
 case "${1:-}" in
   dtb )    [ $# = 2 ] || die "usage: ${0##*/} dtb OUT"; make_dtb "$2" ;;
   kernel ) [ $# = 2 ] || die "usage: ${0##*/} kernel OUT"; extract_kernel "$2" ;;
   load )   load ;;
-  reboot ) load; exec openrc-shutdown -K now ;;
-  exec )   load; sync; exec kexec -e ;;
-  * )      sed -n '5,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  quiesce ) quiesce ;;
+  # the network goes down here already, before the services stop
+  reboot ) load; quiesce; exec openrc-shutdown -K now ;;
+  exec )   load; sync; quiesce; exec kexec -e ;;
+  * )      sed -n '5,34p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
 
 # vim: ts=2 sw=2 et ft=sh

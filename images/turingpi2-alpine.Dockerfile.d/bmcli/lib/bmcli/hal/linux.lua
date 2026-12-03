@@ -61,6 +61,19 @@ function hal.gpio_get(line)
   return v
 end
 
+-- true if the line is an output (driven by the BMC), false if it is an
+-- input: after a BMC boot the en lines are undriven inputs that read 1
+-- through their pull-up, which is not the same as driven high
+function hal.gpio_driven(line)
+  local rc, out = run("gpioinfo --strict " .. shquote(line))
+  if rc ~= 0 then
+    return nil, { errmsg = "gpioinfo " .. line .. ": " .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  if out:find("%soutput") then return true end
+  if out:find("%sinput") then return false end
+  return nil, { errmsg = "gpioinfo " .. line .. ": no direction in '" .. out:gsub("%s+$", "") .. "'", exitcode = 2 }
+end
+
 -- sets a line and releases it again (-t0): the value has to be kept by the
 -- driver / the latch. Whether it is, is exactly what the PoC measures.
 function hal.gpio_set(line, value)

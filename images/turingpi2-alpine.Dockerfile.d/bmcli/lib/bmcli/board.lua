@@ -17,6 +17,12 @@ local common = {
   en_line = "node%d-en",
   -- bmcd: wait between regulator and enable line
   settle_ms = 100,
+  -- link of the node's switch port, "1" = up; drops once a module is off
+  link = "/sys/class/net/node%d/carrier",
+  -- power shutdown: en is the RK1's power button, a falling edge starts a
+  -- clean shutdown (measured on an RK1: poweroff after 2.7 s, link down after
+  -- 4.2 s); then wait for the link to drop, settle, switch the rail off
+  shutdown = { press_ms = 1000, timeout_ms = 60000, settle_ms = 1000, poll_ms = 250 },
   leds = {
     power = { "/sys/class/leds/fp::power/brightness", "/sys/class/leds/fp:sys/brightness" },
     status = { "/sys/class/leds/fp::status/brightness", "/sys/class/leds/fp:reset/brightness" },

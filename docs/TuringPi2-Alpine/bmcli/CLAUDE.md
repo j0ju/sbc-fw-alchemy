@@ -1,0 +1,98 @@
+# bmcli: working notes for Claude
+
+Findings from hardware sessions on a Turing Pi 2 v2.4 BMC (Linux 6.18.63,
+U-Boot 2024.01) and ideas not done yet. User docs: `README.md` next to this
+file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
+
+## Rules
+
+- Run `tests/run.sh` (mock, needs `lua5.4`, `luac5.4`) after every change,
+  before touching hardware. New hardware behaviour goes into `hal/mock.lua`
+  first, so the tests cover it.
+- Never start, restart or re-enable bmcd: it fights bmcli over the lines.
+- No lab details (addresses, host names, wiring of the test setup) in files
+  of this repo.
+
+## Board facts (v2.4)
+
+- Node rails: `regulator-fixed` slot1..4 on PD7/PD6/PD5/PD4, supplied by
+  `atx-psu` (PD3). `nodeN-power` (regulator-output, userspace consumer) on top.
+  En lines `nodeN-en` on the gpio-aggregator chip "nodes", requested ASIS.
+- Warm reboot loses the node power: the SoC watchdog reset resets the PIO, the
+  rails go off at the latest when U-Boot starts. `halt` keeps them until then.
+  U-Boot does not probe the slot regulators.
+- Linux `regulator-fixed` drives its GPIO low at probe unless the node has
+  `regulator-boot-on`; with it, the rail is taken over as on (use_count 1,
+  propagated to the supply).
+- The upstream `preserve-boot-state` patch (GPIOD_ASIS) is used by the v2.5
+  DTS only. Its flaw: the core's `ena_gpio_state` starts at 0, so a rail
+  inherited on reads "disabled" and writing "disabled" is a no-op.
+- 6.18 warns about boolean DT properties that carry a value: set
+  `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
+
+## kexec (bin/bmc-kexec)
+
+- Works: node state kept over controlled reboots (CM4, RK1, all off), BMC back
+  in ~17 s plus DHCP. Kernel needs `CONFIG_KEXEC=y`
+  (`images/turingpi2-buildroot.Workspace.d/linux_defconfig`).
+- Kernel from the FIT `/rom/mnt/boot/turing-pi2.itb` (the rootfs booted next),
+  config from `/chosen/u-boot,bootconf`, extracted with `dumpimage -T flat_dt`.
+- DTB: the booted FDT plus `regulator-boot-on` on every enabled node rail and
+  its enabled supplies. The marked nodes are listed in
+  `/chosen/bmc-kexec-boot-on` and taken back on the next run, because after a
+  kexec the booted FDT already carries the marks (a node switched off since
+  came back half on).
+- WORKAROUND, network: the EMAC is clocked by its RMII PHY RTL8201F, whose
+  reset PE10 (gpiochip0 line 138, active low) Linux leaves asserted on
+  shutdown/removal. The next kernel resets the EMAC before the MDIO bus
+  releases the PHY reset: `EMAC reset timeout`, no eth0, the DSA switch never
+  registers. U-Boot normally releases PE10. `bmc-kexec quiesce` unbinds the
+  switch and the EMAC, then drives PE10 high (kexec keeps the pin).
+  Unbinding alone does not help. The real fix belongs in the kernel/DT:
+  release the PHY reset before the EMAC reset at probe.
+- After a kexec the en lines come back as undriven inputs; the pull-up keeps
+  a running node on, `board sync` drives them again.
+- `/etc/conf.d/mmc` `RO=yes` (image default) makes the overlay read-only after
+  every boot; `hw-poc.sh after` falls back to `/tmp`.
+
+## en lines
+
+- After a BMC boot the en lines are inputs that read 1 (pull-up). Undriven 1
+  is not driven 1: an RK1 then boots, but its console does not reach the BMC.
+  bmcli now only counts a driven line (`hal.gpio_driven`, `1*` in the status).
+- RK1: en is the power button. A falling edge starts a clean shutdown:
+  `reboot: Power down` after 2.7 s, the switch port link (`node1` carrier)
+  drops after 4.2 s. Basis of `power shutdown`.
+- CM4: what en does is not known (reset or enable input?). Do not use
+  `power shutdown` on a CM4 before that is clear.
+- Node consoles on the BMC: node 1 `/dev/ttyS1`, node 3 `/dev/ttyS3`, 115200.
+  The CM4 bootloader prints timestamps in seconds since power-on, the RK1 has
+  a root shell on its console: both prove whether a node was power cycled.
+
+## Observed, not explained
+
+- Once the SD card of the BMC hung (`mmc_blk_rw_wait`, jbd2 and bmcli in D
+  state) right when a node was switched on; only a reset helped. Not seen
+  again in many power-ons since; kexec with no node powered is fine, so if it
+  is a brown-out, it is at node power-on.
+
+## Ideas, not done
+
+- kexec services from the Alpine wiki: `kexec-load` (stop() runs
+  `bmc-kexec load` when `RC_GOINGDOWN`) and `kexec-exec` (shutdown runlevel,
+  after mount-ro, `kexec -e`), conf.d for `BMC_KEXEC_ITB`/`BMC_KEXEC_CMDLINE`.
+  The boot side should run `bmcli board sync` to drive the en lines again.
+- Generic kexec without `regulator-boot-on` edits: `preserve-boot-state` in
+  the v2.4 DTS plus a `fixed.c` patch that syncs `ena_gpio_state` with the
+  inherited GPIO level.
+- Kernel/DT fix for the PHY reset (replaces the quiesce workaround).
+- CM4 power button: if en reaches a CM4 pin that Linux can use as an input
+  GPIO (not RUN/GLOBAL_EN, check the schematic),
+  `dtoverlay=gpio-shutdown,gpio_pin=<N>,active_low=1` makes `power shutdown`
+  work for CM4 nodes as well.
+- `power shutdown` for all nodes in parallel (press all, wait for all links).
+- Autosave on a read-only overlay: power switches exit 2 when the state file
+  cannot be written. Undecided: remount rw, state on `/mmc`, or warn only.
+- `recipes/alpine/bmcli/150_add_bmcli.sh` (installs bmcli, bmc-kexec, dtc,
+  u-boot-tools, kexec-tools) is not linked into the image yet.
+- Power LED is 0 after a kexec although a node is on: run `board sync` at boot.

@@ -22,6 +22,8 @@ bmcli node                      # status of all nodes
 bmcli node 2 power on           # idempotent: "unchanged" if already on
 bmcli node set 1,3 power off    # iproute2 style, same thing
 bmcli node power off 4
+bmcli node 1 power shutdown     # clean power off of an RK1, see below
+bmcli node 1 power shutdown timeout 90
 bmcli board                     # board and node status
 bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board restore             # apply saved state, see below
@@ -38,7 +40,7 @@ Exit codes: 0 ok, 1 usage error, 2 hardware or state file error.
 | column | source |
 |---|---|
 | `RAIL`  | regulator `/sys/bus/platform/devices/nodeN-power/state` |
-| `EN`    | line `nodeN-en`, read with `gpioget --as-is` (does not change it to input) |
+| `EN`    | line `nodeN-en`, read with `gpioget --as-is` (does not change it to input); `1*`/`0*`: the line reads so, but is not driven (input) |
 | `LATCH` | v2.5 only: latch shadow word `/sys/bus/platform/devices/gpio-latch/shadow`, decoded like bmcd |
 | `POWER` | `on` = rail on and en 1, `off` = rail off, `partial` = rail on but en 0 |
 
@@ -53,6 +55,46 @@ After a change the power LED is synced and the changed nodes are merged into
 the saved state (`BMCLI_AUTOSAVE=0` turns that off). Only the touched nodes
 are merged, so a command run after a cold boot does not overwrite the desired
 state of the other nodes before `board restore` ran.
+
+### Driving en
+
+After a BMC boot the en lines are undriven inputs. They read 1 through a
+pull-up, but that is not the same as driven high: an RK1 powered on that way
+boots, but its console does not reach the BMC (`/dev/ttyS1` stays silent).
+So bmcli only counts a driven line:
+
+* `power on` drives en=1 unless it is driven 1 already, also when the rail is
+  on already (`on -> on (en=1)`).
+* `power off` drives en=0 unless it is driven 0 already.
+* `board sync` (also run after every change) drives en=0 for every node whose
+  rail is off and en=1 for every node that is on with an undriven 1. A
+  partial node (rail on, en 0) is left alone and reported.
+
+A kexec reboot keeps the lines, but they come back as inputs; the pull-up
+keeps a running node on, `board sync` drives them again.
+
+### Clean shutdown: `power shutdown`
+
+On an RK1 en is the power button: a falling edge starts a clean shutdown.
+Measured on a v2.4 board: shutdown starts at once, `reboot: Power down` after 2.7 s,
+the link of the node's switch port drops after 4.2 s. `power shutdown`:
+
+1. presses the button: en 0 for 1 s, then 1 again,
+2. waits until `/sys/class/net/nodeN/carrier` drops (`timeout S`, default 60),
+3. waits 1 s more, then switches off like `power off` (rail off, en=0).
+
+Without a link at the start there is nothing to watch: it waits the whole
+timeout. If the link stays up, the power is cut after the timeout with a
+warning. A node that is not on is switched off as by `power off`.
+
+Note: only tested on an RK1. What en does on other modules is not known, on
+some it may be a reset or enable input, where the pulse resets the module.
+
+Idea, CM4: if en reaches the CM4 on a pin that Linux can use as an input
+GPIO (check the Turing Pi 2 schematic, it must not be `RUN` or `GLOBAL_EN`),
+the CM4 can treat it as a power button, too: `dtoverlay=gpio-shutdown,gpio_pin=<N>,active_low=1`
+in `config.txt` (pull and debounce as needed). Then `power shutdown` works the
+same way for CM4 nodes, the link drop is the same sign of the module being off.
 
 ## State
 

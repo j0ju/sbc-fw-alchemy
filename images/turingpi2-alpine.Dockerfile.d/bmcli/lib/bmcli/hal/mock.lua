@@ -45,11 +45,13 @@ local function serialize(v, indent)
 end
 
 local function new_world(board)
-  local w = { board = board, lines = {}, files = {}, log = {}, clock = 1000, latch = nil }
+  local w = { board = board, lines = {}, undriven = {}, files = {}, log = {}, clock = 1000, latch = nil,
+    shutdown_at = {} }
   w.files["/proc/device-tree/model"] = (board == "v2_4" and "Turing Pi 2 (v2.4)" or "Turing Pi 2 (v2.5)") .. "\0"
   for n = 1, 4 do
     w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] = "disabled\n"
     w.lines[string.format("node%d-en", n)] = 0
+    w.files[string.format("/sys/class/net/node%d/carrier", n)] = "0\n"
   end
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"
   w.files["/sys/class/leds/fp::status/brightness"] = "0\n"
@@ -141,11 +143,40 @@ function hal.gpio_get(line)
   return v
 end
 
+function hal.gpio_driven(line)
+  local w = load()
+  if w.lines[line] == nil then
+    return nil, { errmsg = "gpioinfo " .. line .. ": no such line", exitcode = 2 }
+  end
+  return not w.undriven[line]
+end
+
+-- node switch port link: an RK1 powers itself off ~3 s after a falling
+-- edge on its en line (power button), then the link drops (measured)
+local RK1_OFF_MS = 3000
+local function carrier_path(n) return string.format("/sys/class/net/node%d/carrier", n) end
+
+local function link_tick(w)
+  for n = 1, 4 do
+    local at = w.shutdown_at[n]
+    if at and w.clock >= at then
+      w.files[carrier_path(n)] = "0\n"
+      w.shutdown_at[n] = nil
+    end
+  end
+end
+
 function hal.gpio_set(line, value)
   local w = load()
   if w.lines[line] == nil then
     return nil, { errmsg = "gpioset " .. line .. ": no such line", exitcode = 2 }
   end
+  local n = tonumber(line:match("^node(%d)%-en$") or "")
+  if n and w.lines[line] == 1 and tonumber(value) == 0 and w.files[carrier_path(n)] == "1\n"
+    and w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n" then
+    w.shutdown_at[n] = w.clock + RK1_OFF_MS
+  end
+  w.undriven[line] = nil
   w.lines[line] = tonumber(value)
   w.log[#w.log + 1] = "gpioset " .. line .. "=" .. tostring(value)
   update_latch(w)
@@ -156,6 +187,7 @@ end
 function hal.sleep_ms(ms)
   local w = load()
   w.clock = w.clock + (ms or 0)
+  link_tick(w)
   save()
 end
 
@@ -164,6 +196,14 @@ hal.mkdir_p = real.mkdir_p
 hal.write_atomic = real.write_atomic
 
 --- test control (tests/mockctl.lua) ---
+
+-- a line read as VALUE but not driven by the BMC (input)
+function hal.ctl_undriven(line, value)
+  local w = load()
+  w.lines[line] = value
+  w.undriven[line] = true
+  save()
+end
 
 function hal.ctl_reset(board)
   world = new_world(board)
@@ -200,6 +240,9 @@ function hal.ctl_reboot(kind)
       w.files[reg] = "disabled\n"
       w.lines[en] = 0
     end
+    -- after a boot nothing drives the lines, except the latch on v2.5 warm
+    if not (kind == "warm" and w.latch) then w.undriven[en] = true end
+    if w.files[carrier_path(n)] and w.files[reg] ~= "enabled\n" then w.files[carrier_path(n)] = "0\n" end
   end
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"
   update_latch(w)

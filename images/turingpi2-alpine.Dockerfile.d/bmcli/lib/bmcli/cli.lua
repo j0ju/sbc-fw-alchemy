@@ -24,6 +24,10 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
   node [ID] [status]          show node power state (rail, enable line, latch)
   node [ID] power             same
   node [ID] power on|off      switch nodes, idempotent, saves the state
+  node [ID] power shutdown [timeout S]
+                              clean power off of an RK1: press its power
+                              button (en), wait until its switch port link
+                              drops (at most S seconds, default 60), then off
   node set ID power on|off    same, iproute2 style
   board [status]              show board and node state
   board save                  save current state to $BMCLI_STATE
@@ -32,7 +36,10 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
                               no state file: nothing is touched
                               (stagger: wait before each further node switched on,
                               default 1000)
-  board sync                  set front panel LEDs from the actual node state
+  board sync                  drive the en lines to match the rails, set the
+                              front panel LEDs from the actual node state
+
+  EN column: 1* or 0* = the line reads so, but is not driven (input)
   help                        this text
 
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
@@ -80,7 +87,8 @@ local function print_status(ctx, list)
   out("%-5s %-8s %-5s %-3s%s", "NODE", "POWER", "RAIL", "EN", latch and " LATCH" or "")
   for _, n in ipairs(list) do
     local s = st.nodes[n]
-    out("%-5s %-8s %-5s %-3s%s%s", "node" .. n, s.power, fmt(s.rail), fmt(s.en),
+    local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
+    out("%-5s %-8s %-5s %-3s%s%s", "node" .. n, s.power, fmt(s.rail), en,
       latch and (" " .. fmt(s.latch)) or "",
       s.mismatch and ("  ! " .. s.mismatch) or "")
     if s.en_err and ctx.verbose then io.stderr:write("W: node", n, ": ", s.en_err, "\n") end
@@ -135,18 +143,27 @@ node.DEFAULT = node.status
 
 function node.power(argv, i, ctx)
   local want
+  local opts = {}
   while argv[i] do
     local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
     if e then return nil, e end
     if not ok then
-      local w, me = CLI.match({ "on", "off" }, argv[i])
+      local w, me = CLI.match({ "on", "off", "shutdown", "timeout" }, argv[i])
       if me then return nil, me end
-      if not w then return err("unexpected '" .. argv[i] .. "', expected on, off or a node id") end
-      if want and want ~= w then return err("both on and off given") end
-      want = w
+      if not w then return err("unexpected '" .. argv[i] .. "', expected on, off, shutdown or a node id") end
+      if w == "timeout" then
+        local s = tonumber(argv[i + 1] or "")
+        if not s or s < 0 then return err("timeout: expected seconds") end
+        opts.timeout_ms = math.floor(s * 1000)
+        i = i + 1
+      else
+        if want and want ~= w then return err("both " .. want .. " and " .. w .. " given") end
+        want = w
+      end
     end
     i = i + 1
   end
+  if opts.timeout_ms and want ~= "shutdown" then return err("timeout only goes with shutdown") end
   if not want then
     print_status(ctx, nodes_of(ctx))
     return true
@@ -155,7 +172,13 @@ function node.power(argv, i, ctx)
   local first_err
   local touched = {}
   for _, n in ipairs(nodes_of(ctx)) do
-    local r, e = ctx.ops:power_set(n, want)
+    local r, e
+    if want == "shutdown" then
+      r, e = ctx.ops:shutdown(n, opts)
+      if r and r.forced then io.stderr:write("W: node", n, ": did not go off in time, power cut\n") end
+    else
+      r, e = ctx.ops:power_set(n, want)
+    end
     if r then
       print_power(ctx, r)
       changed = changed or r.changed
@@ -223,7 +246,8 @@ function boardcmd.sync(argv, i, ctx)
   local r, e = ctx.ops:sync()
   if not r then return nil, e end
   if r.warning then io.stderr:write("W: ", r.warning, "\n") end
-  out("power LED %s%s", r.power_led, r.changed and " (set)" or " (unchanged)")
+  for _, x in ipairs(r.en) do out("node%d: en=%d (driven)", x.node, x.en) end
+  out("power LED %s%s", r.power_led, r.led_changed and " (set)" or " (unchanged)")
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
       io.stderr:write(string.format("W: node%d is %s\n", s.node, s.power))

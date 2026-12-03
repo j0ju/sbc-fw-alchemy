@@ -123,7 +123,9 @@ before() {
   [ $# -gt 0 ] || die 'before "1=on 2=off ..."'
   preflight || die "fix preflight first"
   mkdir -p "$POC_DIR"
-  for kv in "$@"; do
+  # one quoted pattern ("1=on 2=off") or separate words
+  # shellcheck disable=SC2048
+  for kv in $*; do
     n="${kv%%=*}"; st="${kv#*=}"
     case "$n:$st" in [1-4]:on|[1-4]:off) ;; *) die "bad item '$kv', want N=on|off" ;; esac
     $BMCLI node "$n" power "$st" || die "switching node$n $st failed"
