@@ -6,7 +6,9 @@
 # devices (mmcblk0, nvme0n1, sda, ...) as USB mass storage, one function
 # each, compatible with usbboot's mass-storage-gadget64: USB 0a5c:0104, the
 # device name in the SCSI inquiry string, read-write, plus an ACM serial
-# console (ttyGS0). Then busybox init: gettys of /etc/inittab.
+# console (ttyGS0). Its configuration string carries the board revision,
+# memory and model (bmcli node inventory). Then busybox init: gettys of
+# /etc/inittab.
 #
 # kernel command line options:
 #   ums.devices=auto|<dev>[,<dev>...]  devices to export (default: auto = all whole disks)
@@ -98,7 +100,20 @@ mkdir -p strings/0x409 configs/c.1/strings/0x409
 tr -d '\0' < /proc/device-tree/serial-number > strings/0x409/serialnumber 2> /dev/null || echo cm4 > strings/0x409/serialnumber
 echo "Raspberry Pi"         > strings/0x409/manufacturer
 echo "CM4 storage gadget"   > strings/0x409/product
-echo "ACM+MSD"              > configs/c.1/strings/0x409/configuration
+# inventory for the BMC (bmcli node inventory): board revision code (type,
+# RAM), memory in kB, model; key=value;..., a USB string: at most 126 chars
+REV=
+MODEL=
+while IFS=: read -r k v; do
+  case "$k" in
+    Revision* ) REV="$(echo $v)" ;;
+    Model* )    MODEL="$(echo $v)" ;;
+  esac
+done < /proc/cpuinfo
+read -r k MEM u < /proc/meminfo
+[ -n "$MODEL" ] || MODEL="$(tr -d '\0' < /proc/device-tree/model 2> /dev/null)"
+printf '%.126s' "ACM+MSD;rev=$REV;mem=$MEM;model=$MODEL" > configs/c.1/strings/0x409/configuration
+log "$(cat configs/c.1/strings/0x409/configuration)"
 echo 250                    > configs/c.1/MaxPower
 
 n=0
