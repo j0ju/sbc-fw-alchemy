@@ -28,6 +28,8 @@ bmcli node power off 4
 bmcli node 1 power reset        # hard reset: power cycle, see below
 bmcli node 1 power reset delay 5
 bmcli node 1 power shutdown     # clean power off of an RK1, see below
+bmcli node 1 msd                # RK1 eMMC as /dev/sdX on the BMC, see below
+bmcli node 1 msd stop
 bmcli node 1 power shutdown timeout 90
 bmcli board                     # board and node status
 bmcli board save                # snapshot -> /var/lib/bmcli/state
@@ -89,6 +91,32 @@ switches on like `power on` (rail on, en=1). Nodes are cycled one after the
 other. Only a node whose rail is on is cycled (on or partial); a node that
 is off stays off (`unchanged`). Not clean: the module loses power at once,
 use `power shutdown` first if it still reacts.
+
+### Node storage on the BMC: `msd`
+
+Like `tpi advanced msd` (bmcd). For an RK1 on a v2.4 board:
+
+1. node off, its USB routed to the BMC (USB mux, `USB_SWITCH`, USB-A port
+   power off), USB device mode and the boot pin (`nodeN-rpiboot`) set,
+2. 2 s off, power on, boot pin released after 1 s: the RK1 starts in maskrom,
+3. `rkdeveloptool db` loads the RK3588 SPL loader (usbplug, the one bmcd
+   uses, `/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin`), the
+   `rockusb` kernel module makes its eMMC a block device (vendor `Rockchip`),
+4. that block device becomes LUN 0 of the BMC gadget (`mass_storage.0` in
+   `/sys/kernel/config/usb_gadget/g1`, service `otg`): a host on the BMC USB
+   OTG port sees the eMMC. `noexport` skips this.
+
+```
+# bmcli -t node 1 msd
+node1: msd /dev/sda (31.3 GB, Rockusb device), exported on musb-hdrc.2.auto 6580ms
+# bmcli node 1 msd stop
+node1: msd stopped (gadget lun released, power off)
+```
+
+`msd stop` releases the LUN, switches the node off and releases the boot pin;
+`power on` then boots it from its eMMC again. Not yet: v2.5 (USB hub, other
+lines), CM4 (rpiboot). A module that does not show up as a Rockchip device
+within 15 s is left on in USB boot mode: `msd stop`.
 
 ### Clean shutdown: `power shutdown`
 

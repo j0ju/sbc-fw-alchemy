@@ -290,6 +290,210 @@ function ops:reset(n, opts)
   return r
 end
 
+--- node msd: the node's storage as a block device on the BMC ---
+
+local function has(list, name)
+  for _, x in ipairs(list) do if x == name then return true end end
+  return false
+end
+
+-- polls fn() until it returns a value or timeout_ms passed
+function ops:wait_for(timeout_ms, poll_ms, fn)
+  local t0 = self.hal.now_ms()
+  while true do
+    local v = fn()
+    if v then return v end
+    if self.hal.now_ms() - t0 >= timeout_ms then return nil end
+    self.hal.sleep_ms(poll_ms)
+  end
+end
+
+-- USB device dir of the Rockusb vendor (one node at a time on the v2.4 mux)
+function ops:rockusb_device()
+  local base = self.p.usb_devices
+  for _, d in ipairs(self.hal.listdir(base)) do
+    if trim(self.hal.read(base .. "/" .. d .. "/idVendor")) == self.p.rockusb.vid then
+      return base .. "/" .. d
+    end
+  end
+  return nil
+end
+
+-- block device the rockusb driver made: { name, dev, size (bytes), model }
+function ops:rockusb_disk()
+  local base = self.p.block
+  for _, b in ipairs(self.hal.listdir(base)) do
+    if trim(self.hal.read(base .. "/" .. b .. "/device/vendor")) == self.p.rockusb.vendor then
+      local sectors = tonumber(trim(self.hal.read(base .. "/" .. b .. "/size")) or "")
+      return { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512,
+        model = trim(self.hal.read(base .. "/" .. b .. "/device/model")) }
+    end
+  end
+  return nil
+end
+
+-- is the mass storage function linked into the gadget config?
+function ops:gadget_exported()
+  local g = self.p.gadget
+  if not self.hal.exists(g.dir .. "/UDC") then return false end
+  return has(self.hal.listdir(g.dir .. "/" .. g.config), g.func:match("[^/]+$"))
+end
+
+-- detach the gadget from its UDC, run fn(), attach it again
+function ops:gadget_rebind(fn)
+  local g = self.p.gadget
+  local udc = trim(self.hal.read(g.dir .. "/UDC")) or ""
+  if udc == "" then udc = self.hal.listdir(g.udcs)[1] or "" end
+  local ok, err = self.hal.write(g.dir .. "/UDC", "\n")
+  if not ok then return nil, err end
+  local r, ferr = fn()
+  if udc ~= "" then
+    local aok, aerr = self.hal.write(g.dir .. "/UDC", udc)
+    if not aok and r then return nil, aerr end
+  end
+  if not r then return nil, ferr end
+  return udc
+end
+
+-- dev as LUN 0 of the BMC gadget; returns { gadget, udc }
+function ops:gadget_export(dev)
+  local g = self.p.gadget
+  if not self.hal.exists(g.dir .. "/UDC") then
+    return nil, { errmsg = "no USB gadget at " .. g.dir .. " (service otg)", exitcode = 2 }
+  end
+  local func = g.dir .. "/" .. g.func
+  local link = g.dir .. "/" .. g.config .. "/" .. g.func:match("[^/]+$")
+  local udc, err = self:gadget_rebind(function()
+    local ok, e = self.hal.mkdir_p(func)
+    if not ok then return nil, e end
+    ok, e = self.hal.write(func .. "/lun.0/file", dev)
+    if not ok then return nil, e end
+    if not self:gadget_exported() then
+      ok, e = self.hal.symlink(func, link)
+      if not ok then return nil, e end
+    end
+    return true
+  end)
+  if not udc then return nil, err end
+  return { gadget = g.dir, udc = udc }
+end
+
+function ops:gadget_unexport()
+  if not self:gadget_exported() then return false end
+  local g = self.p.gadget
+  local link = g.dir .. "/" .. g.config .. "/" .. g.func:match("[^/]+$")
+  local udc, err = self:gadget_rebind(function()
+    local ok, e = self.hal.remove(link)
+    if not ok then return nil, e end
+    self.hal.write(g.dir .. "/" .. g.func .. "/lun.0/file", "\n")
+    return true
+  end)
+  if not udc then return nil, err end
+  return true
+end
+
+-- node n into USB boot towards the BMC, its storage as a block device,
+-- exported as mass storage of the BMC gadget unless opts.export == false.
+-- RK1 only for now (maskrom + usbplug + rockusb), v2.4 only (USB mux).
+function ops:msd(n, opts)
+  opts = opts or {}
+  local u = self.p.usb
+  if not u then
+    return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2 }
+  end
+  local rk = self.p.rockusb
+  local loader = os.getenv("BMCLI_RK_LOADER") or rk.loader
+  local dry = self.hal.name:find("dryrun")
+  local t0 = self.hal.now_ms()
+  local r = { node = n, actions = {} }
+  local function step(desc, ok, err)
+    if not ok then error(err) end
+    if desc then r.actions[#r.actions + 1] = desc end
+  end
+
+  local ok, perr = pcall(function()
+    if not dry and not self.hal.exists(loader) then
+      error({ errmsg = "loader " .. loader .. " missing", exitcode = 2 })
+    end
+    if self:gadget_exported() then step("gadget lun released", self:gadget_unexport()) end
+    local off, oerr = self:power_set(n, "off")
+    step(off and off.changed and "power off" or nil, off, oerr)
+    step(nil, self.hal.gpio_set_lines(u.route.chip, { { u.route.line, u.route.bmc } }))
+    step("usb to bmc", self.hal.write(u.port_power, "disabled"))
+    local mux = {}
+    for i, l in ipairs(u.mux.lines) do mux[i] = { l, u.mux.nodes[n][i] } end
+    step(string.format("usb mux node%d", n), self.hal.gpio_set_lines(u.mux.chip, mux))
+    local lines = {}
+    for m = 1, self.p.nodes do
+      lines[#lines + 1] = { u.device_line:format(m), 1 }
+      lines[#lines + 1] = { u.boot_line:format(m), m == n and 1 or 0 }
+    end
+    step("usb boot", self.hal.gpio_set_lines(nil, lines))
+    self.hal.sleep_ms(u.settle_ms)
+    local on, onerr = self:power_set(n, "on")
+    step("power on", on, onerr)
+    self.hal.sleep_ms(u.boot_hold_ms)
+    step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
+    if dry then
+      step(nil, self.hal.exec({ rk.tool, "db", loader }))
+      return
+    end
+
+    local usbdev = self:wait_for(u.enum_timeout_ms, u.poll_ms, function() return self:rockusb_device() end)
+    if not usbdev then
+      error({ errmsg = string.format("node%d: no Rockchip USB device after %ds (an RK1?), "
+        .. "the node is left on in USB boot: bmcli node %d msd stop", n, u.enum_timeout_ms // 1000, n), exitcode = 2 })
+    end
+    local rc, out = self.hal.exec({ rk.tool, "ld" })
+    if rc == 0 and out:find("Maskrom") then
+      local drc, dout = self.hal.exec({ rk.tool, "db", loader })
+      if drc ~= 0 then
+        error({ errmsg = rk.tool .. " db: " .. dout:gsub("%s+$", ""), exitcode = 2 })
+      end
+      r.actions[#r.actions + 1] = "usbplug loaded"
+    end
+    local disk = self:wait_for(u.disk_timeout_ms, u.poll_ms, function() return self:rockusb_disk() end)
+    if not disk then
+      error({ errmsg = string.format("node%d: no %s block device after %ds (rockusb module loaded?)",
+        n, rk.vendor, u.disk_timeout_ms // 1000), exitcode = 2 })
+    end
+    r.disk = disk
+  end)
+  if not ok then
+    return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
+  end
+
+  if r.disk and opts.export ~= false then
+    local ex, eerr = self:gadget_export(r.disk.dev)
+    if ex then
+      r.export = ex
+      r.actions[#r.actions + 1] = "gadget lun " .. r.disk.dev
+    else
+      r.export_err = eerr.errmsg
+    end
+  end
+  r.ms = self.hal.now_ms() - t0
+  return r
+end
+
+-- back from msd: gadget LUN released, node off, USB boot pin released
+function ops:msd_stop(n)
+  local u = self.p.usb
+  if not u then
+    return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2 }
+  end
+  local r = { node = n, actions = {} }
+  local ex, err = self:gadget_unexport()
+  if ex == nil then return nil, err end
+  if ex then r.actions[#r.actions + 1] = "gadget lun released" end
+  local off, oerr = self:power_set(n, "off")
+  if not off then return nil, oerr end
+  if off.changed then r.actions[#r.actions + 1] = "power off" end
+  local ok, gerr = self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } })
+  if not ok then return nil, gerr end
+  return r
+end
+
 -- state of the board as it is now, as a state file table
 function ops:current_state()
   local st = self:status()

@@ -381,6 +381,67 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 1 node 1 power reset timeout 3
   expect "timeout only goes with shutdown"
 
+  #--- node msd: RK1 storage as a block device, exported by the BMC gadget
+  fresh "$BMCLI_BOARD"
+  if [ "$BMCLI_BOARD" = v2_4 ]; then
+    run 0 node 1 power on
+    mock clear
+    run 0 -t node 1 msd
+    expect "node1: msd /dev/sda (31.3 GB, Rockusb device), exported on musb-hdrc.2.auto"
+    # the order bmcd uses: off, route, mux, boot pin, settle, on, pin released
+    if mock log | tr '\n' ' ' | grep -q "node1-power/state disabled .*gpiochip0:197=1 .*usb-port-power/state disabled .*gpiochip0:195=1 .*node1-rpiboot=1 .*node1-power/state enabled .*node1-en=1 .*node1-rpiboot=0 .*rkdeveloptool db .*lun.0/file /dev/sda .*ln -s .*UDC musb-hdrc.2.auto"; then ok; else
+      current="msd order"; fail "$(mock log | tr '\n' ' ')"; fi
+    t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
+    if [ "${t:-0}" -ge 3000 ]; then ok; else current="msd settle"; fail "took ${t}ms"; fi
+    run 0 node 1
+    expect "node1 on       on    1  "
+    # again: the LUN is replaced, not linked twice
+    mock clear
+    run 0 node 1 msd
+    expect "node1: msd /dev/sda"
+    if [ "$(mock log | grep -c '^ln -s')" = 1 ] && mock log | grep -q '^rm .*configs/c.1/mass_storage.0'; then ok; else
+      current="msd twice"; fail "$(mock log | tr '\n' ' ')"; fi
+    # stop: gadget released, node off, boot pin released
+    mock clear
+    run 0 node 1 msd stop
+    expect "node1: msd stopped (gadget lun released, power off)"
+    expect_changes 8
+    run 0 node 1
+    expect "node1 off      off   0  "
+    mock clear
+    run 0 node 1 msd stop
+    expect "node1: msd stopped"
+    expect_not "gadget"
+    # noexport: the block device only
+    mock clear
+    run 0 node 1 msd noexport
+    expect "node1: msd /dev/sda"
+    expect_not "exported"
+    if mock log | grep -q 'ln -s'; then current="msd noexport"; fail "linked"; else ok; fi
+    run 0 node 1 msd stop
+    # a CM4 never shows up as Rockchip device
+    run 2 node 3 msd
+    expect "node3: no Rockchip USB device after 15s"
+    expect "bmcli node 3 msd stop"
+    run 0 node 3 msd stop
+    # dry run: prints the sequence, changes nothing
+    mock clear
+    run 0 -n node 1 msd
+    expect "would: gpioset -t0 -c gpiochip0 193=0 194=0 192=1 195=1"
+    expect "would: rkdeveloptool db /opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin"
+    expect "node1: msd (dry run)"
+    expect_changes 0
+  else
+    run 2 node 1 msd
+    expect "msd: not supported on Turing Pi 2 (v2.5) yet"
+  fi
+  run 1 node msd
+  expect "msd: give exactly one node"
+  run 1 node 1,2 msd
+  expect "msd: give exactly one node"
+  run 1 node 1 msd foo
+  expect "expected stop, noexport or a node id"
+
   #--- state not writable (read-only overlay): the switch counts, a warning
   fresh "$BMCLI_BOARD"
   : > "$tmp/ro"

@@ -26,6 +26,25 @@ local common = {
   -- power reset: how long the rail stays off, so the module really loses
   -- its supply (bulk capacitors) before it is switched on again
   reset = { off_ms = 2000 },
+  -- node msd: an RK1 booted into maskrom over USB, the SPL loader (usbplug)
+  -- makes it a Rockusb device, the rockusb kernel module a block device
+  -- (vendor "Rockchip"); as bmcd does for "tpi advanced msd"
+  rockusb = {
+    vid = "2207",
+    tool = "rkdeveloptool",
+    loader = "/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin",
+    vendor = "Rockchip",
+  },
+  usb_devices = "/sys/bus/usb/devices",
+  block = "/sys/block",
+  -- the BMC's own USB gadget (init.d/otg): the block device goes out as
+  -- mass storage to a host on the BMC USB OTG port
+  gadget = {
+    dir = "/sys/kernel/config/usb_gadget/g1",
+    config = "configs/c.1",
+    func = "functions/mass_storage.0",
+    udcs = "/sys/class/udc",
+  },
   leds = {
     power = { "/sys/class/leds/fp::power/brightness", "/sys/class/leds/fp:sys/brightness" },
     status = { "/sys/class/leds/fp::status/brightness", "/sys/class/leds/fp:reset/brightness" },
@@ -44,6 +63,23 @@ board.profiles = {
   v2_4 = profile {
     name = "v2_4",
     model = "Turing Pi 2 (v2.4)",
+    -- USB of the nodes (bmcd hal/pin_controller.rs UsbMuxSwitch): a mux
+    -- picks one node, a switch routes it to the BMC or the USB-A port
+    usb = {
+      -- USB_SWITCH, PG5: 1 = node USB to the BMC (then no USB-A port power)
+      route = { chip = "gpiochip0", line = 197, bmc = 1 },
+      port_power = "/sys/bus/platform/devices/usb-port-power/state",
+      -- USB_SEL1 PG1, USB_OE1 PG2, USB_SEL2 PG0, USB_OE2 PG3, per node
+      mux = { chip = "gpiochip0", lines = { 193, 194, 192, 195 },
+        nodes = { { 0, 0, 1, 1 }, { 1, 0, 1, 1 }, { 1, 1, 0, 0 }, { 1, 1, 1, 0 } } },
+      -- "nodes" aggregator: node USB as device, boot from USB (RK1: maskrom)
+      device_line = "node%d-usbotg-dev",
+      boot_line = "node%d-rpiboot",
+      -- off before the USB boot (a cold boot reads the boot pin), boot pin
+      -- held after power on, then waiting for the USB device, the disk
+      settle_ms = 2000, boot_hold_ms = 1000, enum_timeout_ms = 15000, disk_timeout_ms = 20000,
+      poll_ms = 250,
+    },
   },
   -- enable lines and rails go through a gpio-latch, its shadow word is kept
   -- in SoC SRAM across a warm BMC reboot (cleared by the SPL on cold boot)

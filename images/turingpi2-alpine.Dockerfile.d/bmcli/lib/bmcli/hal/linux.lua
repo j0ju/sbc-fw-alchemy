@@ -84,6 +84,54 @@ function hal.gpio_set(line, value)
   return true
 end
 
+-- several lines in one go; chip nil: lines by name, else offsets on chip
+-- list: { { line, value }, ... }
+function hal.gpio_set_lines(chip, list)
+  local cmd = "gpioset --strict -t0" .. (chip and (" -c " .. shquote(chip)) or "")
+  local desc = {}
+  for _, lv in ipairs(list) do
+    cmd = cmd .. " " .. shquote(lv[1] .. "=" .. tostring(lv[2]))
+    desc[#desc + 1] = lv[1] .. "=" .. tostring(lv[2])
+  end
+  local rc, out = run(cmd)
+  if rc ~= 0 then
+    return nil, { errmsg = "gpioset " .. (chip and (chip .. " ") or "") .. table.concat(desc, " ") .. ": "
+      .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  return true
+end
+
+-- names in a directory, sorted; {} if it does not exist
+function hal.listdir(path)
+  local rc, out = run("ls -1A " .. shquote(path))
+  local t = {}
+  if rc ~= 0 then return t end
+  for l in out:gmatch("[^\n]+") do t[#t + 1] = l end
+  return t
+end
+
+-- runs a command (argv table), returns rc, combined output
+function hal.exec(argv)
+  local q = {}
+  for i, a in ipairs(argv) do q[i] = shquote(a) end
+  return run(table.concat(q, " "))
+end
+
+function hal.symlink(target, link)
+  local rc, out = run("ln -s " .. shquote(target) .. " " .. shquote(link))
+  if rc ~= 0 then
+    return nil, { errmsg = "ln -s " .. link .. ": " .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  return true
+end
+
+-- a file or symlink
+function hal.remove(path)
+  local ok, err = os.remove(path)
+  if not ok then return nil, { errmsg = "rm " .. path .. ": " .. tostring(err), exitcode = 2 } end
+  return true
+end
+
 function hal.sleep_ms(ms)
   if ms and ms > 0 then
     os.execute(string.format("sleep %.3f", ms / 1000))

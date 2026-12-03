@@ -20,6 +20,24 @@ return function(inner, out)
     out("would: gpioset -t0 " .. line .. "=" .. tostring(value))
     return true
   end
+  function hal.gpio_set_lines(chip, list)
+    local d = {}
+    for _, lv in ipairs(list) do d[#d + 1] = lv[1] .. "=" .. tostring(lv[2]) end
+    out("would: gpioset -t0 " .. (chip and ("-c " .. chip .. " ") or "") .. table.concat(d, " "))
+    return true
+  end
+  function hal.exec(argv)
+    out("would: " .. table.concat(argv, " "))
+    return 0, ""
+  end
+  function hal.symlink(target, link)
+    out("would: ln -s " .. target .. " " .. link)
+    return true
+  end
+  function hal.remove(path)
+    out("would: rm " .. path)
+    return true
+  end
   function hal.mkdir_p(dir)
     out("would: mkdir -p " .. dir)
     return true

@@ -32,6 +32,11 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
                               clean power off of an RK1: press its power
                               button (en), wait until its switch port link
                               drops (at most S seconds, default 60), then off
+  node ID msd [noexport]      the node's storage as a block device on the BMC
+                              (RK1, v2.4): USB to the BMC, boot from USB
+                              (maskrom), usbplug, rockusb; then exported as
+                              mass storage on the BMC USB OTG port (gadget)
+  node ID msd stop            gadget released, node off, USB boot released
   node set ID power on|off    same, iproute2 style
   board [status]              show board and node state
   board save                  save current state to $BMCLI_STATE
@@ -47,7 +52,8 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
   help                        this text
 
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
-             BMCLI_STATE, BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock]]
+             BMCLI_STATE, BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock,
+             BMCLI_RK_LOADER (RK3588 loader for msd)]]
 
 local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
 
@@ -135,7 +141,7 @@ end
 
 --- command table ---
 
-local node = { PRIORITY = { "power", "status", "set" } }
+local node = { PRIORITY = { "power", "status", "set", "msd" } }
 node.SELECT = function(tok, ctx) return parse_ids(tok, ctx, ctx.ops.p.nodes) end
 
 function node.status(argv, i, ctx)
@@ -206,6 +212,59 @@ function node.power(argv, i, ctx)
     if not ok then return nil, e end
   end
   if first_err then return nil, { errmsg = "not all nodes reached '" .. want .. "'", exitcode = first_err.exitcode } end
+  return true
+end
+
+local function human(bytes)
+  if not bytes then return "?" end
+  return string.format("%.1f GB", bytes / 1e9)
+end
+
+function node.msd(argv, i, ctx)
+  local stop, export = false, true
+  while argv[i] do
+    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
+    if e then return nil, e end
+    if not ok then
+      local w, me = CLI.match({ "stop", "noexport" }, argv[i])
+      if me then return nil, me end
+      if not w then return err("unexpected '" .. argv[i] .. "', expected stop, noexport or a node id") end
+      if w == "stop" then stop = true else export = false end
+    end
+    i = i + 1
+  end
+  local list = nodes_of(ctx)
+  if not ctx.nodes or #list ~= 1 then return err("msd: give exactly one node") end
+  local n = list[1]
+  local r, e
+  if stop then
+    r, e = ctx.ops:msd_stop(n)
+    if not r then return nil, e end
+    out("node%d: msd stopped%s", n, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
+  else
+    r, e = ctx.ops:msd(n, { export = export })
+    if not r then
+      if not ctx.dry then ctx.ops:sync() end
+      return nil, e
+    end
+    if ctx.dry then
+      out("node%d: msd (dry run)", n)
+    else
+      local line = string.format("node%d: msd %s (%s, %s)", n, r.disk.dev, human(r.disk.size), r.disk.model or "?")
+      if r.export then
+        line = line .. string.format(", exported on %s", r.export.udc)
+      elseif export then
+        io.stderr:write("W: not exported: ", r.export_err or "?", "\n")
+      end
+      if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+      out("%s", line)
+    end
+    info(ctx, "%s", table.concat(r.actions, ", "))
+  end
+  if not ctx.dry then
+    local s, se = ctx.ops:sync()
+    if not s then return nil, se end
+  end
   return true
 end
 
