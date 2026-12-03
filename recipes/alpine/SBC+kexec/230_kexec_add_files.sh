@@ -40,5 +40,10 @@ find . ! -type d | \
 #chroot /target rc-update add kexec-load default
 chroot /target rc-update add kexec shutdown
 
+# init files added: their rc<service> links in /usr/local/sbin (recipe
+# alpine/SBC+openrc-init+overlay, if the image uses it)
+! [ -x /target/usr/local/sbin/update-rc ] || \
+  chroot /target /usr/local/sbin/update-rc 1> /dev/null
+
 ! chroot /target which etckeeper > /dev/null 2>&1 || \
   chroot /target etckeeper commit -m "${0##*/} finish"

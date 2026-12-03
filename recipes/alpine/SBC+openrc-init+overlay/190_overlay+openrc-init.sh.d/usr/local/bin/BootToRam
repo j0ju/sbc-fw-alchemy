@@ -71,7 +71,7 @@ stage0() { # stage0 - prepare SQFS and TMPFS and "switch" to "myself" running as
   # copy over base config and authorized_keys if any
   ( cd /overlay/upper || busybox mount -o bind /tmp/overlay /overlay
     cd /overlay/upper
-    tar cf - --xattrs --exclude=.git $(ls -d etc home root usr/local opt/bmcd 2> /dev/null || :)
+    tar cf - --xattrs --exclude=.git $(ls -d etc home root usr/local 2> /dev/null || :)
   ) | tar xf - --xattrs -C "$WORKDIR/overlay/upper"
 
   #- prepare read-write rootfs backed from RAM
@@ -187,10 +187,7 @@ preinit() { # running from rootfs if RAM/squashfs, applying fixes
   rmdir "$WORKDIR"/* 2> /dev/null || :
   ln -s "$WORKDIR/rom.sqfs" /overlay/rom.sqfs
 
-  #- don't change node status
-  rc-update del bmcd default || :
-
-  #- unmount mmc and that should stay that way
+  #- unmount mmc and that should stay that way, in case of file system maintenances
   rc-update del mmc default || :
   rc-update del mmc sysinit || :
   rm -rf \
