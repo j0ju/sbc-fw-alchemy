@@ -427,7 +427,8 @@ expect_not "gpiochip0"
 
 #--- kexec conf.d hooks (etc/conf.d/kexec-load, kexec) with a bmc-kexec stub
 conf="$tests_dir/../etc/conf.d"
-for f in "$conf"/kexec-load "$conf"/kexec "$conf"/bmcli; do
+for f in "$conf"/kexec-load "$conf"/kexec "$conf"/bmc \
+  "$tests_dir"/../etc/init.d/bmc; do
   current="syntax $f"
   if sh -n "$f" > "$tmp/out" 2>&1; then ok; else fail "syntax"; fi
 done
@@ -445,6 +446,15 @@ current="conf.d/kexec: kexec_prepare"
 : > "$kx/calls"
 PATH="$kx/bin:$PATH" sh -c '. "$1" && kexec_prepare' sh "$conf/kexec" > "$tmp/out" 2>&1
 expect_call "bmc-kexec quiesce"
+
+#--- conf.d/bmc start_post(): node consoles set with stty (stubbed)
+printf '#!/bin/sh\necho "stty $*" >> "%s/calls"\n' "$kx" > "$kx/bin/stty"
+chmod +x "$kx/bin/stty"
+: > "$kx/calls"
+current="conf.d/bmc: start_post"
+PATH="$kx/bin:$PATH" sh -c '. "$1"; BMC_NODE_TTYS="/dev/null /nonexistent"; start_post' sh "$conf/bmc" > "$tmp/out" 2>&1
+expect_call "stty -F /dev/null 115200 raw -echo"
+if grep -q nonexistent "$kx/calls"; then fail "stty on a missing tty"; else ok; fi
 
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ]

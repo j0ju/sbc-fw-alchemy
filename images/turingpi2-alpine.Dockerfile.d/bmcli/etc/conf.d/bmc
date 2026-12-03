@@ -1,0 +1,33 @@
+# /etc/conf.d/bmc, see /etc/init.d/bmc
+
+# sync (default): detect the board, sync en lines and LEDs, no power change
+# restore: restore the saved node power state on start, save it on stop
+#BMC_MODE=sync
+
+# restore mode: options for "bmcli board restore", eg. ms to wait between
+# nodes switched on
+#BMC_RESTORE_OPTS="stagger 1000"
+# restore mode: save the actual state on stop ("bmcli board save")
+#BMC_SAVE_ON_STOP=yes
+
+# where the state is kept, default /var/lib/bmcli/state, the read-only
+# default shipped with the image is /etc/bmcli/state
+#export BMCLI_STATE=/var/lib/bmcli/state
+
+#BMCLI=/usr/bin/bmcli
+
+# Node consoles on the BMC: the UARTs start in tty defaults (9600, cooked),
+# reading a node console gives nothing until they are set like this.
+# TODO: move into the init script / bmcli once the UART per node is known
+# for every board revision (v2.4: node 1 /dev/ttyS1, node 3 /dev/ttyS3).
+BMC_NODE_TTYS="/dev/ttyS1 /dev/ttyS2 /dev/ttyS3 /dev/ttyS4"
+BMC_NODE_TTY_OPTS="115200 raw -echo"
+
+start_post() {
+  local t
+  for t in $BMC_NODE_TTYS; do
+    [ -c "$t" ] || continue
+    stty -F "$t" $BMC_NODE_TTY_OPTS || ewarn "stty $t failed"
+  done
+  return 0
+}

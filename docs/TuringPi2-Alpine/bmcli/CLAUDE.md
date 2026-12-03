@@ -86,8 +86,13 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 ## Ideas, not done
 
-- After a kexec boot run `bmcli board sync` (en lines come back undriven,
-  power LED is 0): eg. in the bmcli service or a kexec-load start() hook.
+- `bmc` service (default runlevel, replaces the former bmcli service): modes
+  `sync` (default: detect, log, `board sync`; tested, no side effects on a
+  running RK1 and CM4 over a kexec reboot) and `restore` (restore on start,
+  save on stop). Idea: `BMC_MODE=api`, a daemon serving the bmcli operations.
+- Node console ttys: `/etc/conf.d/bmc` sets `/dev/ttyS1..4` to
+  `115200 raw -echo` in `start_post()` (tty defaults give nothing when read).
+  Move into the script or bmcli once the UART per node is known for v2.5.
 - Generic kexec without `regulator-boot-on` edits: `preserve-boot-state` in
   the v2.4 DTS plus a `fixed.c` patch that syncs `ena_gpio_state` with the
   inherited GPIO level.
@@ -102,4 +107,4 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - `recipes/alpine/bmcli/` (150: packages lua, libgpiod, kexec-tools, dtc,
   u-boot-tools; 350: bmcli, bmc-kexec, service, kexec hooks) is not linked
   into the image yet.
-- Power LED is 0 after a kexec although a node is on: run `board sync` at boot.
+- Power LED after a kexec: done, the bmc service runs `board sync` at boot.

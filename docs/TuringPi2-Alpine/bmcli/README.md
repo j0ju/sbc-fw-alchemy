@@ -138,10 +138,25 @@ nothing. Nodes missing from the file are left alone. Nodes switched on wait
 
 ## Service
 
-`/etc/init.d/bmcli` (OpenRC) runs `board restore` and `board sync` on start,
-and `board save` on stop. It refuses to act while `bmcd` is enabled in the default
-runlevel, because both would fight over the lines. The recipe installs it but
-enables it only with `BMCLI_ENABLE=yes`. Options are in `/etc/conf.d/bmcli`.
+`/etc/init.d/bmc` (OpenRC, default runlevel), mode from `/etc/conf.d/bmc`:
+
+| `BMC_MODE` | start | stop |
+|---|---|---|
+| `sync` (default) | detect the board, log the node state, `board sync`: en lines driven to match the rails, LEDs set; no power change | - |
+| `restore` | `board restore $BMC_RESTORE_OPTS`, then `board sync` | `board save` (`BMC_SAVE_ON_STOP=yes`) |
+
+A sync is needed after every boot: after a kexec the en lines are undriven
+inputs and the power LED is off. It does nothing while bmcd is running or
+enabled, both would fight over the lines. The recipe enables it unless
+`BMC_ENABLE=no`. Other modes (eg. an API daemon) may follow.
+
+For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,
+`/dev/ttyS1..4`) to `115200 raw -echo` in `start_post()`: in tty defaults a
+node console gives nothing when read.
+
+Tested on v2.4 with an RK1 and a CM4 running over a kexec reboot: both ran
+through (no shutdown of the RK1, whose en is its power button), all four en
+lines were driven, the power LED was set again.
 
 ## Tests
 
@@ -168,12 +183,12 @@ Run it on each board revision.
    `tests/hw-poc.sh timing 4 3`.
 6. Test persistence: `tests/hw-poc.sh before "1=on 2=off 3=on 4=off"`,
    then `reboot`, then `tests/hw-poc.sh after`.
-   * Keep the bmcli service disabled for this test, so you see what the
+   * Keep the bmc service in `BMC_MODE=sync` for this test, so you see what the
      hardware keeps by itself.
    * Set `POC_SSH_NODE<n>=root@<node>` for both runs. Then `after` also shows
      whether a node was power cycled during the reboot, even briefly.
 7. Repeat step 6 with a cold boot (ATX off/on).
-8. Repeat step 6 with the service enabled (`rc-update add bmcli boot`)
+8. Repeat step 6 with `BMC_MODE=restore` in `/etc/conf.d/bmc`
    and compare.
 
 Expected results, to be confirmed by the PoC:

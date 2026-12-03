@@ -1,0 +1,80 @@
+#!/sbin/openrc-run
+# LICENSE: GPL v2, see LICENSE
+# (C) 2026 Joerg Jungermann
+#
+# bmc: Turing Pi 2 board management on the BMC, mode from /etc/conf.d/bmc.
+#   sync     (default) on start: detect the board, log its node state, then
+#            "bmcli board sync": en lines driven to match the rails (after a
+#            boot or kexec they are undriven inputs), front panel LEDs set.
+#            Changes no node power.
+#   restore  on start: "bmcli board restore" (saved state, else the image
+#            default), then sync; on stop: "bmcli board save"
+#   (idea: api, a daemon serving the bmcli operations)
+# Not a daemon in these modes: bmcli keeps no line requested.
+
+description="Turing Pi 2 board management (bmcli)"
+
+: "${BMCLI:=/usr/bin/bmcli}"
+: "${BMC_MODE:=sync}"
+: "${BMC_RESTORE_OPTS:=}"
+: "${BMC_SAVE_ON_STOP:=yes}"
+
+depend() {
+  need sysfs dev localmount
+  after modules mdev hwdrivers kexec-load
+  use logger
+}
+
+# bmcd holds the node lines and applies its own state, both would fight
+bmcd_active() {
+  rc-service -q bmcd status 2> /dev/null || rc-update show default 2> /dev/null | grep -qw bmcd
+}
+
+# logs bmcli output, without the "(unchanged)" lines
+log_lines() {
+  while IFS= read -r l; do
+    case "$l" in *"(unchanged)"*|"") ;; *) einfo "  $l" ;; esac
+  done
+}
+
+start_pre() {
+  case "$BMC_MODE" in
+    sync|restore ) ;;
+    * ) eerror "unknown BMC_MODE '$BMC_MODE', expected sync or restore"; return 1 ;;
+  esac
+}
+
+start() {
+  if bmcd_active; then
+    ewarn "bmcd is running or enabled, not touching the board"
+    return 0
+  fi
+  local out rc
+  ebegin "Detecting the board"
+  out="$($BMCLI board 2>&1)"
+  rc=$?
+  eend $rc "bmcli: $out" || return 1
+  printf '%s\n' "$out" | log_lines
+
+  if [ "$BMC_MODE" = restore ]; then
+    ebegin "Restoring the node power state"
+    out="$($BMCLI board restore $BMC_RESTORE_OPTS 2>&1)"
+    rc=$?
+    printf '%s\n' "$out" | log_lines
+    eend $rc "bmcli board restore failed"
+  fi
+
+  ebegin "Syncing the board state"
+  out="$($BMCLI board sync 2>&1)"
+  rc=$?
+  printf '%s\n' "$out" | log_lines
+  eend $rc "bmcli board sync failed"
+}
+
+stop() {
+  [ "$BMC_MODE" = restore ] && [ "$BMC_SAVE_ON_STOP" = yes ] || return 0
+  bmcd_active && return 0
+  ebegin "Saving the node power state"
+  $BMCLI board save > /dev/null
+  eend $?
+}

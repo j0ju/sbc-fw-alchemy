@@ -52,8 +52,8 @@ preflight() {
   if rc-update show default 2> /dev/null | grep -qw bmcd; then
     echo "W: bmcd is enabled, it would apply its own state after a reboot: rc-update del bmcd default"
   fi
-  if rc-update show 2> /dev/null | grep -qw bmcli; then
-    echo "W: bmcli service is enabled, it restores state on boot; disable it to see raw persistence: rc-update del bmcli boot"
+  if rc-update show 2> /dev/null | grep -qw bmc && grep -qs '^ *BMC_MODE=restore' /etc/conf.d/bmc; then
+    echo "W: bmc service restores the state on boot (BMC_MODE=restore); use BMC_MODE=sync to see raw persistence"
   fi
   for n in 1 2 3 4; do
     f="/sys/bus/platform/devices/node$n-power/state"

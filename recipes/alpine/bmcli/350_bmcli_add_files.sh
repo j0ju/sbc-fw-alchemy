@@ -4,8 +4,8 @@
 # installs bmcli into /target, packages come from 150_bmcli_install_pkgs.sh
 #  * code is taken from BMCLI_SRC, default: $SRC/bmcli, which in "meta: onestep"
 #    images is images/<image>.Dockerfile.d/bmcli/ (copied with the seed dir)
-#  * the service is installed, but only enabled with BMCLI_ENABLE=yes, as long
-#    as bmcd is part of the image they must not run both
+#  * the bmc service (default runlevel) is enabled unless BMC_ENABLE=no; it
+#    does nothing while bmcd is running or enabled, both must not run
 set -eu
 umask 022
 PS4='> ${0##*/}: '
@@ -29,8 +29,9 @@ for f in "$BMCLI_SRC"/lib/bmcli/hal/linux.lua "$BMCLI_SRC"/lib/bmcli/hal/dryrun.
 done
 
 # service and its config
-install -D -m 0755 "$BMCLI_SRC/etc/init.d/bmcli" /target/etc/init.d/bmcli
-install -D -m 0644 "$BMCLI_SRC/etc/conf.d/bmcli" /target/etc/conf.d/bmcli
+# bmc: detect and sync the board on start (BMC_MODE=sync), or restore/save
+install -D -m 0755 "$BMCLI_SRC/etc/init.d/bmc" /target/etc/init.d/bmc
+install -D -m 0644 "$BMCLI_SRC/etc/conf.d/bmc" /target/etc/conf.d/bmc
 mkdir -p /target/var/lib/bmcli /target/etc/bmcli
 
 # kexec reboot keeping the node power: the Turing Pi 2 hooks for the generic
@@ -40,8 +41,8 @@ mkdir -p /target/var/lib/bmcli /target/etc/bmcli
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/kexec-load" /target/etc/conf.d/kexec-load
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/kexec" /target/etc/conf.d/kexec
 
-if [ "${BMCLI_ENABLE:-no}" = yes ]; then
-  chroot /target rc-update add bmcli boot
+if [ "${BMC_ENABLE:-yes}" = yes ]; then
+  chroot /target rc-update add bmc default
 fi
 
 ! chroot /target which etckeeper 2> /dev/null 1>&2 || \
