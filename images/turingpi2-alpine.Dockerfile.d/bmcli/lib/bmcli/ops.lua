@@ -295,7 +295,7 @@ end
 --- node msd: the node's storage as a block device on the BMC ---
 
 local function has(list, name)
-  for _, x in ipairs(list) do if x == name then return true end end
+  for _, x in ipairs(list or {}) do if x == name then return true end end
   return false
 end
 
@@ -308,6 +308,11 @@ function ops:wait_for(timeout_ms, poll_ms, fn)
     if self.hal.now_ms() - t0 >= timeout_ms then return nil end
     self.hal.sleep_ms(poll_ms)
   end
+end
+
+local function nonempty(v)
+  if v == "" then return nil end
+  return v
 end
 
 -- "vendor:product" of a USB device dir, nil if it is none
@@ -350,16 +355,43 @@ function ops:usbboot_disk(drv)
     local id = self:block_usb_id(b)
     if id and has(drv.disk, id) then
       local sectors = tonumber(trim(self.hal.read(base .. "/" .. b .. "/size")) or "")
+      local vendor = self.hal.read(base .. "/" .. b .. "/device/vendor") or ""
+      local model = self.hal.read(base .. "/" .. b .. "/device/model") or ""
+      if has(drv.named, id) then
+        -- the gadget's name: vendor (8 bytes) + product, padding removed
+        model = vendor:gsub("\n$", "") .. model:gsub("\n$", "")
+      end
       return { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512, id = id,
-        model = trim(self.hal.read(base .. "/" .. b .. "/device/model")) }
+        model = nonempty(trim(model)) or nonempty(trim(vendor)) }
     end
   end
   return nil
 end
 
 -- loads what makes the module a USB storage device; returns a description
+-- rpiboot: the boot dir, BMCLI_RPIBOOT_DIR, else mass-storage-gadget64 if
+-- its bootfiles.bin is there (linked into a run dir), else the legacy msd
+-- firmware; and what it loads
+function ops:rpiboot_dir(drv)
+  local dir = os.getenv(drv.env)
+  if dir then return dir, "msd firmware loaded" end
+  local bin = os.getenv(drv.gadget_env or "") or drv.gadget_bin
+  if bin and bin ~= "" and self.hal.exists(bin) then
+    dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/rpiboot-msg64"
+    local ok, err = self.hal.mkdir_p(dir)
+    if not ok then error(err) end
+    -- an old link, maybe dangling (exists() follows it): always remove
+    self.hal.remove(dir .. "/bootfiles.bin")
+    ok, err = self.hal.symlink(bin, dir .. "/bootfiles.bin")
+    if not ok then error(err) end
+    return dir, "mass-storage-gadget64 loaded"
+  end
+  return drv.loader, "msd firmware loaded"
+end
+
 function ops:usbboot_load(drv)
-  local loader = os.getenv(drv.env) or drv.loader
+  local loader, loaded = os.getenv(drv.env) or drv.loader, nil
+  if drv.name == "rpiboot" then loader, loaded = self:rpiboot_dir(drv) end
   if not self.hal.exists(loader) then
     error({ errmsg = drv.name .. ": " .. loader .. " missing", exitcode = 2 })
   end
@@ -378,7 +410,7 @@ function ops:usbboot_load(drv)
     if rc ~= 0 then
       error({ errmsg = drv.tool .. ": " .. out:gsub("%s+$", ""):gsub(".*\n", ""), exitcode = 2 })
     end
-    return "msd firmware loaded"
+    return loaded
   end
 end
 

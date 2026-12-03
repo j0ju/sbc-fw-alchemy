@@ -289,8 +289,15 @@ function hal.exec(argv)
     if w.usbmod ~= "cm4" then save() return 124, "Waiting for BCM2835/6/7/2711/2712...\n" end
     if not w.usbplug then
       w.usbplug = true
-      w.files[USB_DEV .. "/idProduct"] = "0001\n"
-      add_disk(w, "RPi-MSD-", "0001            ", 124735488)
+      if (argv[#argv] or ""):find("mass%-storage%-gadget") or (argv[#argv] or ""):find("msg64") then
+        -- usbboot mass-storage-gadget64: Linux, its gadget names the disk
+        -- in the vendor field, the model is empty
+        w.files[USB_DEV .. "/idProduct"] = "0104\n"
+        add_disk(w, "mmcblk0 ", "                ", 124735488)
+      else
+        w.files[USB_DEV .. "/idProduct"] = "0001\n"
+        add_disk(w, "RPi-MSD-", "0001            ", 124735488)
+      end
     end
     save()
     return 0, "Second stage boot server done\n"

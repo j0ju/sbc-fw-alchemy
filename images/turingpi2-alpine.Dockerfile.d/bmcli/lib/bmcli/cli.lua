@@ -34,7 +34,9 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
                               drops (at most S seconds, default 60), then off
   node ID msd [noexport]      the node's storage as a block device on the BMC
                               (RK1, CM4; v2.4): USB to the BMC, boot from USB,
-                              RK1: usbplug + rockusb, CM4: rpiboot msd; then exported as
+                              RK1: usbplug + rockusb, CM4: rpiboot mass-storage-
+                              gadget64 if /mmc/CM4/turingpi2-alpine.CM4.mass-
+                              storage-gadget64.bin exists, else msd; then exported as
                               mass storage on the BMC USB OTG port (gadget)
   node ID msd stop            gadget released, node off, USB boot released
   node set ID power on|off    same, iproute2 style
@@ -53,7 +55,9 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
 
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_STATE, BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock,
-             BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files)]]
+             BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files),
+             BMCLI_CM4_MSG64 (mass-storage-gadget64 file, "" = legacy msd),
+             BMCLI_RUN_DIR (default /run/bmcli)]]
 
 local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
 

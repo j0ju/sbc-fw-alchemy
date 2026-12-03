@@ -55,4 +55,20 @@ input/artifacts/turingpi2-alpine-rpiboot.tar.zst: \
 	$(E) BUILD $@
 	$(Q) ./bin/img-mangler --name turingpi2-build-rpiboot -w /workspace -v sbc-turingpi2-buildroot:/workspace -e HOME=/workspace sh $(SHOPT) /src/$< $@
 
+# CM4 msd, a slim storage gadget from usbboot's mass-storage-gadget64,
+# Turing Pi 2 quirks: a bootfiles.bin for "rpiboot -d DIR" (DIR/bootfiles.bin),
+# not in the image yet
+# runs in the base image of turingpi2-alpine for its static busybox (armv7)
+output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/init \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/inittab \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/profile \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/autologin \
+  .deps/armv7-alpine-3.24.built \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@
+
 # vim: ts=4 sw=2 noet

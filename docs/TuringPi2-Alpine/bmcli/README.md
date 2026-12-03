@@ -103,9 +103,30 @@ Like `tpi advanced msd` (bmcd). For an RK1 or a CM4 on a v2.4 board:
    * RK1 (`2207`, maskrom): `rkdeveloptool db` loads the RK3588 SPL loader
      (usbplug, the one bmcd uses, `/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin`),
      the `rockusb` kernel module makes its eMMC a block device (vendor `Rockchip`),
-   * CM4 (`0a5c`): `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
+   * CM4 (`0a5c:2711`), preferred: if
+     `/mmc/CM4/turingpi2-alpine.CM4.mass-storage-gadget64.bin` exists
+     (`BMCLI_CM4_MSG64`), rpiboot boots a slim storage gadget made from
+     usbboot's `mass-storage-gadget64`: its kernel and firmware, an
+     initramfs of a static busybox, `/init` and the 8 modules not built in
+     (USB gadget, AHCI). It exports each block device of the CM4 (eMMC/SD
+     `mmcblk0`, SATA on node 3 `sda`, NVMe `nvme0n1`) read-write as USB
+     storage (`0a5c:0104`, the CM4's device name in the SCSI inquiry
+     string), plus a shell on an ACM serial port and on the CM4 console.
+     The file is a `bootfiles.bin` for `rpiboot -d DIR` (the bootloader, and
+     `boot.img` that it loads as RAM disk), bmcli links it into
+     `/run/bmcli/rpiboot-msg64/`. Build it with
+     `make output/turingpi2-alpine.CM4.mass-storage-gadget64.bin`
+     (`cm4-mass-storage-gadget64.build.sh` and its `.d/init`: usbboot and
+     busybox pinned; `pcie_aspm=off` in `cmdline.txt`: without it the
+     ASM1061 SATA controller of node 3 panics the CM4 kernel in about 1 of
+     4 boots). Not in the image (11.7 MB), copy it to `/mmc/CM4/`; power on
+     to disks about 22 s (usbboot's own: 30 MB, 25 s; legacy msd: 15 s).
+     `/init` takes `ums.devices=`, `ums.ro=1`, `ums.wait=`, `ums.settle=`
+     on the kernel command line.
+   * CM4 otherwise: `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
      legacy msd firmware (`bootcode4.bin`, `start4.elf`, the ones bmcd
-     embeds), the VideoCore shows the eMMC as USB storage (vendor `RPi-MSD-`),
+     embeds), the VideoCore shows the eMMC as USB storage (`0a5c:0001`).
+     `BMCLI_RPIBOOT_DIR` overrides both,
 3. waits for that block device,
 4. that block device becomes LUN 0 of the BMC gadget (`mass_storage.0` in
    `/sys/kernel/config/usb_gadget/g1`, service `otg`): a host on the BMC USB
@@ -121,16 +142,20 @@ node1: msd stopped (gadget lun released, power off)
 The storage of the node in msd is also linked as the node names it itself,
 by the mdev hook `/etc/mdev.d/node-storage` (rule `sd[a-z][0-9]*` in
 `/etc/mdev.conf`, both from `350_bmcli_add_files.sh`), matched by the USB
-ids of the device the disk hangs off (`2207:350b` RK1, `0a5c:0001` CM4):
+ids of the device the disk hangs off (`2207:350b` RK1, `0a5c:0001` CM4,
+`0a5c:0104` CM4 gadget: named by its inquiry string, `p` before the
+partition number only after a digit):
 
 ```
 /dev/node1/mmcblk0   -> ../sda
 /dev/node1/mmcblk0p1 -> ../sda1
+/dev/node3/sda1      -> ../sdb1    (CM4 gadget, SATA disk of node 3)
 ```
 
 `msd stop` releases the LUN, switches the node off and releases the boot pin;
 `power on` then boots it from its eMMC again. Not yet: v2.5 (USB hub, other
-lines), the CM4 `mass-storage-gadget64` (all its block devices, eg. NVMe). A
+lines); with several disks (CM4 gadget) only the first one is reported and
+exported by bmcli, all of them are linked. A
 module that does not show up as a USB boot device within 15 s is left on in
 USB boot mode: `msd stop`.
 

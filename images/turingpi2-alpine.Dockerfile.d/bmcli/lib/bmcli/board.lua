@@ -31,15 +31,26 @@ local common = {
   -- disk = the USB device its storage hangs off once loaded:
   --  RK1: maskrom 2207:350b, the SPL loader (usbplug) makes it a Rockusb
   --       device (2207:350b again), the rockusb kernel module a block device
-  --  CM4: 0a5c:2711, rpiboot sends bootcode4.bin/start4.elf (the legacy msd
+  --  CM4: 0a5c:2711, rpiboot boots usbboot's mass-storage-gadget64 if its
+  --       bootfiles.bin (make output/turingpi2-alpine.CM4.mass-storage-
+  --       gadget64.bin) is there: Linux exports each CM4 block device
+  --       (0a5c:0104); else bootcode4.bin/start4.elf (the legacy msd
   --       firmware, as rustpiboot), the VideoCore shows the eMMC as USB
   --       storage (0a5c:0001)
   usbboot = {
     { name = "rockusb", boot = { "2207:350b" }, disk = { "2207:350b" }, tool = "rkdeveloptool",
       loader = "/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin", env = "BMCLI_RK_LOADER" },
-    { name = "rpiboot", boot = { "0a5c:2711" }, disk = { "0a5c:0001" }, tool = "rpiboot",
-      loader = "/opt/rpiboot/share/rpiboot/msd", env = "BMCLI_RPIBOOT_DIR", timeout_s = 60 },
+    { name = "rpiboot", boot = { "0a5c:2711" }, disk = { "0a5c:0001", "0a5c:0104" }, tool = "rpiboot",
+      -- usbboot mass-storage-gadget64: a disk per CM4 block device, its name
+      -- in the inquiry string (vendor + product)
+      named = { "0a5c:0104" },
+      loader = "/opt/rpiboot/share/rpiboot/msd", env = "BMCLI_RPIBOOT_DIR", timeout_s = 60,
+      -- preferred if present; rpiboot -d <run_dir>/rpiboot-msg64, its
+      -- bootfiles.bin a link to it; BMCLI_CM4_MSG64="" uses the legacy one
+      gadget_bin = "/mmc/CM4/turingpi2-alpine.CM4.mass-storage-gadget64.bin",
+      gadget_env = "BMCLI_CM4_MSG64" },
   },
+  run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   usb_devices = "/sys/bus/usb/devices",
   block = "/sys/block",
   -- the BMC's own USB gadget (init.d/otg): the block device goes out as
@@ -82,7 +93,7 @@ board.profiles = {
       boot_line = "node%d-rpiboot",
       -- off before the USB boot (a cold boot reads the boot pin), boot pin
       -- held after power on, then waiting for the USB device, the disk
-      settle_ms = 2000, boot_hold_ms = 1000, enum_timeout_ms = 15000, disk_timeout_ms = 20000,
+      settle_ms = 2000, boot_hold_ms = 1000, enum_timeout_ms = 15000, disk_timeout_ms = 30000,
       poll_ms = 250,
     },
   },

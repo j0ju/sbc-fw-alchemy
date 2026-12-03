@@ -1,0 +1,2 @@
+PS1="cm4-msd:\w# "
+export PS1

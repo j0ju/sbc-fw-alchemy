@@ -1,0 +1,6 @@
+# /etc/inittab of the CM4 storage gadget initramfs (busybox init, started by
+# /init once the gadget is up): login shells on the serial console and on
+# the USB ACM port of the gadget, respawned
+::respawn:/bin/getty -n -l /bin/autologin -L 115200 ttyS0 vt100
+::respawn:/bin/getty -n -l /bin/autologin -L 115200 ttyGS0 vt100
+::ctrlaltdel:/bin/reboot

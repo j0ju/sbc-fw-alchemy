@@ -437,6 +437,40 @@ for BMCLI_BOARD in v2_4 v2_5; do
     if mock log | grep -q rkdeveloptool; then current="msd cm4 rkdeveloptool"; fail "rkdeveloptool called"; else ok; fi
     run 0 node 3 msd stop
     expect "node3: msd stopped (gadget lun released, power off)"
+    # CM4: rpiboot with usbboot mass-storage-gadget64 (0a5c:0104, the
+    # disk named in the vendor field)
+    mkdir -p "$tmp/mass-storage-gadget64"
+    BMCLI_RPIBOOT_DIR="$tmp/mass-storage-gadget64" run 0 node 3 msd
+    expect "node3: msd /dev/sda (63.9 GB, mmcblk0, rpiboot), exported on musb-hdrc.2.auto"
+    run 0 node 3
+    expect "node3 on       on    1    msd /dev/sda (rpiboot), exported"
+    run 0 node 3 msd stop
+    # CM4: the mass-storage-gadget64 bootfiles.bin is preferred if present,
+    # linked into the run dir; BMCLI_CM4_MSG64="" uses the legacy firmware
+    : > "$tmp/msg64.bin"
+    mock clear
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -v node 3 msd
+    expect "node3: msd /dev/sda (63.9 GB, mmcblk0, rpiboot), exported"
+    expect "mass-storage-gadget64 loaded"
+    if mock log | grep -q "rpiboot -d $tmp/run/rpiboot-msg64"; then ok; else current="msd msg64 dir"; fail "$(mock log | grep rpiboot)"; fi
+    current="msd msg64 link"
+    if [ "$(readlink "$tmp/run/rpiboot-msg64/bootfiles.bin")" = "$tmp/msg64.bin" ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64")"; fi
+    run 0 node 3 msd stop
+    # again: the link is replaced, also a dangling one
+    ln -sfn "$tmp/gone.bin" "$tmp/run/rpiboot-msg64/bootfiles.bin"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node 3 msd
+    expect "node3: msd /dev/sda (63.9 GB, mmcblk0, rpiboot), exported"
+    run 0 node 3 msd stop
+    mock clear
+    BMCLI_CM4_MSG64="" BMCLI_RUN_DIR="$tmp/run" run 0 -v node 3 msd
+    expect "node3: msd /dev/sda (63.9 GB, 0001, rpiboot), exported"
+    expect "msd firmware loaded"
+    run 0 node 3 msd stop
+    # BMCLI_RPIBOOT_DIR wins over the gadget
+    mock clear
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RPIBOOT_DIR=/opt/rpiboot/share/rpiboot/msd run 0 node 3 msd
+    expect "node3: msd /dev/sda (63.9 GB, 0001, rpiboot), exported"
+    run 0 node 3 msd stop
     # a node without a module that boots from USB: timeout, left on
     run 2 node 2 msd
     expect "node2: no USB boot device (RK1, CM4) after 15s"
@@ -495,22 +529,30 @@ done
 # msd as /dev/nodeN/mmcblk0*, matched by the USB ids of its device
 md="$tmp/mdev"
 mkdir -p "$md/dev" "$md/sys/block"
-for x in "sda 2-1 2207 350b" "sdb 1-1 0a5c 0001" "sdc 3-1 2207 350a" "sdd 4-1 0781 5567"; do
+# disk, USB device, ids, SCSI vendor (8 bytes) and model (16 bytes)
+for x in "sda 2-1 2207 350b Rockchip:Rockusb_device__" "sdb 1-1 0a5c 0001 RPi-MSD-:0001____________" \
+    "sdc 3-1 2207 350a Rockchip:Rockusb_device__" "sdd 4-1 0781 5567 SanDisk_:Cruzer_Blade____" \
+    "sde 5-1 0a5c 0104 mmcblk0_:________________" "sdf 5-1 0a5c 0104 nvme0n1_:________________" \
+    "sdg 5-1 0a5c 0104 sda_____:________________" "sdh 5-1 0a5c 0104 mmcblk0b:oot0____________" \
+    "sdi 5-1 0a5c 0104 ________:________________"; do
   set -- $x
   u="$md/sys/devices/usb/$2"
-  mkdir -p "$u/$2:1.0/host0/block/$1"
+  mkdir -p "$u/$2:1.0/host0/block/$1/device"
   echo "$3" > "$u/idVendor"; echo "$4" > "$u/idProduct"
+  echo "${5%%:*}" | tr _ ' ' > "$u/$2:1.0/host0/block/$1/device/vendor"
+  echo "${5#*:}" | tr _ ' ' > "$u/$2:1.0/host0/block/$1/device/model"
   ln -s "../devices/usb/$2/$2:1.0/host0/block/$1" "$md/sys/block/$1"
 done
-# bmcli stub: the node in msd and its disk
+# bmcli stub: the node in msd and its disk, none with MSD_DEV empty
 cat > "$md/bmcli" << EOS
 #!/bin/sh
-echo "node1 on       on    1    msd \$MSD_DEV (rockusb), exported"
+[ -n "\$MSD_DEV" ] && echo "node1 on       on    1    msd \$MSD_DEV (rockusb), exported"
+echo "node2 off      off   0  "
 EOS
 chmod +x "$md/bmcli"
 hook() {
   current="mdev hook: $*"
-  ACTION="$1" MDEV="$2" SYSFS="$md/sys" DEVDIR="$md/dev" BMCLI="$md/bmcli" MSD_DEV="$md/dev/${3:-sda}" \
+  NODE_STORAGE_RETRY_S=0 ACTION="$1" MDEV="$2" SYSFS="$md/sys" DEVDIR="$md/dev" BMCLI="$md/bmcli" MSD_DEV="${3-$md/dev/sda}" \
     sh "$tests_dir/../etc/mdev.d/node-storage" > "$tmp/out" 2>&1
   if [ $? = 0 ]; then ok; else fail "exit code"; fi
 }
@@ -535,11 +577,26 @@ expect_link node1/mmcblk0 ../sdb
 expect_link node1/mmcblk0p1 ../sdb1
 hook remove sdb1 sdb; hook remove sdb sdb
 expect_nolink node1
+# CM4 mass-storage-gadget64: several disks, named by the inquiry string,
+# all of the node in msd
+hook add sde; hook add sde1; hook add sdf; hook add sdf2; hook add sdg; hook add sdg1; hook add sdh
+expect_link node1/mmcblk0 ../sde
+expect_link node1/mmcblk0p1 ../sde1
+expect_link node1/nvme0n1 ../sdf
+expect_link node1/nvme0n1p2 ../sdf2
+expect_link node1/sda ../sdg
+expect_link node1/sda1 ../sdg1
+expect_link node1/mmcblk0boot0 ../sdh
+for m in sde1 sde sdf2 sdf sdg1 sdg sdh; do hook remove $m; done
+expect_nolink node1
+# no name in the inquiry string: not linked
+hook add sdi
+expect_nolink node1
 # other ids (another Rockchip id, a USB stick): not linked
 hook add sdc sdc; hook add sdd sdd
 expect_nolink node1
-# not the disk bmcli reports in msd: not linked
-hook add sda sdb
+# no node in msd: not linked
+hook add sda ""
 expect_nolink node1
 current="mdev hook: syntax"
 if sh -n "$tests_dir/../etc/mdev.d/node-storage"; then ok; else fail "syntax"; fi
