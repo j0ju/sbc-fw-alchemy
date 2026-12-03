@@ -104,14 +104,13 @@ same way for CM4 nodes, the link drop is the same sign of the module being off.
 A normal reboot resets the SoC, on v2.4 that switches all nodes off. A kexec
 reboot skips the reset and keeps them. Two generic services from
 `recipes/alpine/SBC+kexec` (based on the Alpine wiki page "Kexec") do it,
-the Turing Pi 2 specifics are hooks in their conf.d files:
+the Turing Pi 2 specifics are a hook in the conf.d file of kexec-load:
 
 | file | does |
 |---|---|
 | `/etc/init.d/kexec-load` (default runlevel) | on reboot (not poweroff): runs `kexec_load_prepare()`, then `kexec -l` |
 | `/etc/conf.d/kexec-load` (from bmcli) | `kexec_load_prepare()`: kernel and device tree from the FIT booted next, the device tree with what U-Boot adds (from the running one) and `regulator-boot-on` on every node rail that is on |
-| `/etc/init.d/kexec` (shutdown runlevel) | after `mount-ro`: runs `kexec_prepare()`, then `kexec -e` |
-| `/etc/conf.d/kexec` (from bmcli) | `kexec_prepare()`: unbinds switch and EMAC, releases the PHY reset, WORKAROUND |
+| `/etc/init.d/kexec` (shutdown runlevel) | after `mount-ro`: runs `kexec_prepare()` (not used here), then `kexec -e` |
 
 ```
 rc-update add kexec-load default

@@ -35,12 +35,11 @@ install -D -m 0755 "$BMCLI_SRC/etc/init.d/bmc" /target/etc/init.d/bmc
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/bmc" /target/etc/conf.d/bmc
 mkdir -p /target/var/lib/bmcli /target/etc/bmcli
 
-# kexec reboot keeping the node power: the Turing Pi 2 hooks for the generic
+# kexec reboot keeping the node power: the Turing Pi 2 hook for the generic
 # kexec-load and kexec services of recipes/alpine/SBC+kexec (enable them
 # there or in the image: kexec-load default, kexec shutdown). Platform level,
 # so after SBC+kexec/230_kexec_add_files.sh, which installs the generic ones
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/kexec-load" /target/etc/conf.d/kexec-load
-install -D -m 0644 "$BMCLI_SRC/etc/conf.d/kexec" /target/etc/conf.d/kexec
 
 if [ "${BMC_ENABLE:-yes}" = yes ]; then
   chroot /target rc-update add bmc default

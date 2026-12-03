@@ -43,11 +43,12 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 - Structure: generic services in `recipes/alpine/SBC+kexec` (`kexec-load`
   loads on reboot only, `kexec` runs `kexec -e` in the shutdown runlevel),
-  board code as hooks in `bmcli/etc/conf.d/kexec-load`
-  (`kexec_load_prepare`) and `kexec` (`kexec_prepare`). Tested: plain `reboot` keeps node 3,
+  board code as the hook `kexec_load_prepare` in `bmcli/etc/conf.d/kexec-load`
+  (`kexec_prepare` in conf.d/kexec is not needed, the recipe's empty template
+  stays). Tested: plain `reboot` keeps node 3,
   `touch /run/nokexec; reboot` does a real reset. openrc-init sets
   `RC_REBOOT=YES` on reboot, the load is gated on it (poweroff must not kexec).
-- The hooks are sourced into openrc-run: helpers are prefixed `kx_` (openrc
+- The hook is sourced into openrc-run: helpers are prefixed `kx_` (openrc
   has eg. `need`), `kexec_load_prepare` runs its work in a subshell, so an
   error returns 1 instead of ending the init script (tests check both).
   By hand: `sh -c '. /etc/conf.d/kexec-load; BMC_KEXEC_DIR=/tmp/k kexec_load_prepare'`.
@@ -78,14 +79,23 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   kexec never carry over. Checked with real dtc against the booted FDT of a
   v2.4 board: apart from these, identical. A new U-Boot fixup has to be added
   to `BMC_KEXEC_FIXUPS` (diff `dtc -I dtb -O dts -s` of both to find it).
-- WORKAROUND, network: the EMAC is clocked by its RMII PHY RTL8201F, whose
-  reset PE10 (gpiochip0 line 138, active low) Linux leaves asserted on
-  shutdown/removal. The next kernel resets the EMAC before the MDIO bus
-  releases the PHY reset: `EMAC reset timeout`, no eth0, the DSA switch never
-  registers. U-Boot normally releases PE10. `kexec_prepare` (conf.d/kexec) unbinds the
-  switch and the EMAC, then drives PE10 high (kexec keeps the pin).
-  Unbinding alone does not help. The real fix belongs in the kernel/DT:
-  release the PHY reset before the EMAC reset at probe.
+- FIXED in the DTS (12/2026), network after kexec: the EMAC is clocked by
+  its RMII PHY RTL8201F, whose reset PE10 (gpiochip0 line 138, active low) a
+  kernel with `reset-gpios` on the PHY leaves asserted on the kexec shutdown.
+  The next kernel resets the EMAC before the MDIO bus releases the PHY reset:
+  `EMAC reset timeout`, no eth0, `unable to register switch`. After a SoC
+  reset the pin is not driven, the PHY is out of reset.
+  Fix: `images/turingpi2-buildroot.Workspace.d/patches/tp2bmc/0001-tp2bmc-dts-hold-the-RTL8201F-reset-released-with-a-gpio-hog.patch`:
+  no `reset-gpios` on the PHY, a `gpio-hog` on PE10 output-high in `&pio`
+  (`gpioinfo`: line 138 consumer `rtl8201f-reset`), released from the pin
+  controller probe on, before the EMAC probes. Tested on v2.4 with direct
+  `kexec -e` (same device shutdown, no openrc unbind): old kernel (with
+  `reset-gpios`) -> old fails as above (control), old -> new, new -> old,
+  new -> new and a SoC reset into new all with network. The former
+  workaround (conf.d/kexec: unbind switch and EMAC, `gpioset` PE10 high) is
+  removed; with the hog its `gpioset` fails (line busy).
+  Testing on the BMC: `/etc` is read-only; bind mounts over conf.d files are
+  gone again by the time init.d/kexec runs (after `mount-ro`).
 - Supply chain of the node rails (atx-psu): after a kexec boot the kernel
   has no `regulator.N-SUPPLY` links for rails that were on (boot-on), so
   `kx_keep_list` also matches the `*-supply` phandle in the rail's `of_node`
@@ -123,7 +133,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   (priv->lock a mutex; all callers sleep anyway, the tp2 SMI arbiter takes a
   mutex right before). 3264 calls, no BUG. Upstream: no fix found (12/2026);
   sunxi `can_sleep` was discussed and rejected, a pinctrl core spinlock is
-  open. Candidate to send upstream.
+  open. Works for us in most cases, not more.
 
 - Once the SD card of the BMC hung (`mmc_blk_rw_wait`, jbd2 and bmcli in D
   state) right when a node was switched on; only a reset helped. Not seen
@@ -131,6 +141,11 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   is a brown-out, it is at node power-on.
 
 ## Ideas, not done
+
+- Send the realtek-smi mutex patch upstream (netdev): only after more tests
+  and a better understanding of the problem (mainline `realtek-smi.c` may
+  differ, the tp2 SMI arbiter patch is not upstream, why gpiolib calls
+  set_config on every direction change).
 
 - `bmc` service (default runlevel, replaces the former bmcli service): modes
   `sync` (default: detect, log, `board sync`; tested, no side effects on a
@@ -142,10 +157,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - Generic kexec without `regulator-boot-on` edits: `preserve-boot-state` in
   the v2.4 DTS plus a `fixed.c` patch that syncs `ena_gpio_state` with the
   inherited GPIO level.
-- Kernel/DT fix for the PHY reset (replaces the quiesce workaround).
 - kexec into U-Boot instead of the kernel: U-Boot would run `boot.scr` and the
-  FIT again, with its own DT fixups, and release the PHY reset itself (no
-  quiesce). Open: can U-Boot proper be started by kexec at all
+  FIT again, with its own DT fixups. Open: can U-Boot proper be started by kexec at all
   (`/rom/mnt/boot/uboot.img` is the eGON image, SPL plus U-Boot; U-Boot proper
   would have to be extracted and loaded at its text base, the CPU comes from
   Linux, not from the SPL/secure monitor), and `boot.scr` would have to set

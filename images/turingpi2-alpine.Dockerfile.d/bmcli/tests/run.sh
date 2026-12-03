@@ -345,15 +345,15 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect "node2: partial -> on (en=1)"
 done
 
-#--- kexec hooks (etc/conf.d/kexec-load, kexec) against a fake sysfs and
-# fake device trees, sourced like the init scripts do: a DT is a
-# directory (node = dir, property = file with the raw bytes), the fdtget stub
-# answers from it, fdtput, dumpimage and gpioset log their calls
+#--- kexec hook (etc/conf.d/kexec-load) against a fake sysfs and fake
+# device trees, sourced like the init script does: a DT is a directory
+# (node = dir, property = file with the raw bytes), the fdtget stub answers
+# from it, fdtput and dumpimage log their calls
 BMCLI_BOARD=kexec
 kx="$tmp/kexec"
 conf="$tests_dir/../etc/conf.d"
-mkdir -p "$kx/bin" "$kx/reg" "$kx/dev"
-for t in fdtput dumpimage gpioset; do
+mkdir -p "$kx/bin" "$kx/reg"
+for t in fdtput dumpimage; do
   printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\n' "$t" "$kx" > "$kx/bin/$t"
   chmod +x "$kx/bin/$t"
 done
@@ -422,14 +422,14 @@ mkreg regulator.4 slot3 enabled regulator-slot3 node3-power-vout
 mkreg regulator.5 slot4 disabled regulator-slot4 node4-power-vout
 ln -s /dev/null "$kx/reg/regulator.1/regulator.4-SUPPLY"
 ln -s /dev/null "$kx/reg/regulator.1/regulator.5-SUPPLY"
-# kx_run <expected exit code> <function> <args...>: source both hooks, call
+# kx_run <expected exit code> <function> <args...>: source the hook, call
 kx_run() {
   expected_rc="$1"; shift
   current="kexec hooks: $*"
   : > "$kx/calls"
   PATH="$kx/bin:$PATH" BMC_KEXEC_FDT="$kx/fdt" BMC_KEXEC_ITB="${KX_ITB:-$kx/itb}" \
-    BMC_KEXEC_REGULATORS="$kx/reg" BMC_KEXEC_DEVICES="$kx/dev" BMC_KEXEC_DIR="$kx/run" \
-    sh -c '. "$1"; . "$2"; shift 2; "$@"' sh "$conf/kexec-load" "$conf/kexec" "$@" > "$tmp/out" 2>&1
+    BMC_KEXEC_REGULATORS="$kx/reg" BMC_KEXEC_DIR="$kx/run" \
+    sh -c '. "$1"; shift; "$@"' sh "$conf/kexec-load" "$@" > "$tmp/out" 2>&1
   rc=$?
   [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out" "$kx/calls"; }
   if [ "$rc" -ne "$expected_rc" ]; then fail "exit code $rc, expected $expected_rc"; else ok; fi
@@ -537,40 +537,16 @@ printf 'config-v2.4.0#locked\0' > "$f/chosen/u-boot,bootconf"
 KX_ITB="$kx/missing" kx_run 1 kx_fit_extract kernel "$kx/zImage"
 expect "cannot read"
 
-# quiesce: unbind in the listed order, skip unbound devices
-for d in ethernet-switch 4500000.ethernet; do
-  mkdir -p "$kx/dev/$d" "$kx/drv-$d"
-  : > "$kx/drv-$d/unbind"
-  ln -s "$kx/drv-$d" "$kx/dev/$d/driver"
-done
-kx_run 0 kexec_prepare
-expect "unbind ethernet-switch (drv-ethernet-switch)"
-expect "unbind 4500000.ethernet (drv-4500000.ethernet)"
-expect "set -c gpiochip0 138=1"
-expect_call "gpioset -t0 -c gpiochip0 138=1"
-# the PHY reset line is released only after the EMAC is unbound
-if grep -n 'unbind 4500000.ethernet' "$tmp/out" | cut -d: -f1 | {
-     read u; [ "$u" -lt "$(grep -n "set -c gpiochip0" "$tmp/out" | cut -d: -f1)" ]; }; then ok; else
-  current="quiesce order"; fail "PE10 set before the EMAC unbind"; fi
-if [ "$(cat "$kx/drv-ethernet-switch/unbind")" = ethernet-switch ]; then ok; else
-  current="quiesce writes unbind"; fail "ethernet-switch not unbound"; fi
-rm "$kx/dev/ethernet-switch/driver"
-kx_run 0 kexec_prepare
-expect "unbind ethernet-switch: not bound, skipped"
-BMC_KEXEC_UNBIND= BMC_KEXEC_LINES= kx_run 0 kexec_prepare
-expect_not "unbind"
-expect_not "gpiochip0"
-
-#--- kexec hooks as the init scripts call them
-for f in "$conf"/kexec-load "$conf"/kexec "$conf"/bmc \
+#--- kexec hook as the init script calls it
+for f in "$conf"/kexec-load "$conf"/bmc \
   "$tests_dir"/../etc/init.d/bmc; do
   current="syntax $f"
   if sh -n "$f" > "$tmp/out" 2>&1; then ok; else fail "syntax"; fi
 done
-# only kx_ helpers and the hooks: the files are sourced into openrc-run
-current="kexec hooks: function names"
-if grep -hoE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$conf/kexec-load" "$conf/kexec" |
-     grep -vE '^(kx_[a-z_]+|kexec_load_prepare|kexec_prepare)\(\)$' > "$tmp/out"; then
+# only kx_ helpers and the hook: the file is sourced into openrc-run
+current="kexec hook: function names"
+if grep -hoE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$conf/kexec-load" |
+     grep -vE '^(kx_[a-z_]+|kexec_load_prepare)\(\)$' > "$tmp/out"; then
   fail "unprefixed functions: $(cat "$tmp/out")"; else ok; fi
 kx_run 0 eval 'kexec_load_prepare && echo "$BOOTPART/$KERNEL|$INITRD|$DTB"'
 expect "$kx/run/zImage||$kx/run/dtb"
