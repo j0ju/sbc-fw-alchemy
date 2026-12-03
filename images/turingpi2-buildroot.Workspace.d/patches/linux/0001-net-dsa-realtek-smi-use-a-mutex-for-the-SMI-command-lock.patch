@@ -1,0 +1,107 @@
+From: sbc-img-alchemy <noreply@localhost>
+Subject: [PATCH] net: dsa: realtek-smi: use a mutex for the SMI command lock
+
+realtek_smi_read_reg() and realtek_smi_write_reg() bit-bang the SMI bus and
+switch GPIO directions with gpiod_direction_output()/gpiod_direction_input()
+while holding priv->lock, a spinlock with interrupts off. gpiolib calls
+gpio_set_config() and gpio_set_bias() from these; on pinctrl backed GPIO
+controllers (eg. sunxi) that ends in pinctrl_gpio_set_config() ->
+pinctrl_get_device_gpio_range(), which takes pinctrldev_list_mutex. When
+that mutex is contended, eg. by userspace gpioset on the same pin
+controller, this is "BUG: scheduling while atomic" from
+rtl8365mb_stats_poll(), and the preempt count stays broken afterwards.
+
+All callers run in process context (regmap, the stats work, the threaded
+IRQ handler, and on Turing Pi 2 the SMI arbiter takes a mutex and the I2C
+bus lock right before), and SMI is clocked by the host, so a sleep in the
+middle of a transfer does no harm: use a mutex.
+
+Seen on a Turing Pi 2 v2.4 BMC (Allwinner T113s, RTL8365MB), Linux 6.18.63.
+---
+--- a/drivers/net/dsa/realtek/realtek.h
++++ b/drivers/net/dsa/realtek/realtek.h
+@@ -81,7 +81,10 @@
+ 
+ 	const struct realtek_variant *variant;
+ 
+-	spinlock_t		lock; /* Locks around command writes */
++	/* Locks around command writes; a mutex, the bit-banged SMI changes GPIO
++	 * directions, which may sleep (pinctrl_gpio_set_config() takes a mutex)
++	 */
++	struct mutex		lock;
+ 	struct dsa_switch	ds;
+ 	struct irq_domain	*irqdomain;
+ 	bool			leds_disabled;
+--- a/drivers/net/dsa/realtek/realtek-smi.c
++++ b/drivers/net/dsa/realtek/realtek-smi.c
+@@ -28,7 +28,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/device.h>
+-#include <linux/spinlock.h>
++#include <linux/mutex.h>
+ #include <linux/skbuff.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+@@ -283,7 +283,6 @@
+ 
+ static int realtek_smi_read_reg(struct realtek_priv *priv, u32 addr, u32 *data)
+ {
+-	unsigned long flags;
+ 	u8 lo = 0;
+ 	u8 hi = 0;
+ 	int ret;
+@@ -292,7 +291,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	spin_lock_irqsave(&priv->lock, flags);
++	mutex_lock(&priv->lock);
+ 
+ 	realtek_smi_start(priv);
+ 
+@@ -322,7 +321,7 @@
+ 
+  out:
+ 	realtek_smi_stop(priv);
+-	spin_unlock_irqrestore(&priv->lock, flags);
++	mutex_unlock(&priv->lock);
+ 	realtek_smi_bus_end(priv);
+ 
+ 	return ret;
+@@ -331,14 +330,13 @@
+ static int realtek_smi_write_reg(struct realtek_priv *priv,
+ 				 u32 addr, u32 data, bool ack)
+ {
+-	unsigned long flags;
+ 	int ret;
+ 
+ 	ret = realtek_smi_bus_begin(priv);
+ 	if (ret)
+ 		return ret;
+ 
+-	spin_lock_irqsave(&priv->lock, flags);
++	mutex_lock(&priv->lock);
+ 
+ 	realtek_smi_start(priv);
+ 
+@@ -374,7 +372,7 @@
+ 
+  out:
+ 	realtek_smi_stop(priv);
+-	spin_unlock_irqrestore(&priv->lock, flags);
++	mutex_unlock(&priv->lock);
+ 	realtek_smi_bus_end(priv);
+ 
+ 	return ret;
+--- a/drivers/net/dsa/realtek/rtl83xx.c
++++ b/drivers/net/dsa/realtek/rtl83xx.c
+@@ -182,7 +182,7 @@
+ 	priv->ops = var->ops;
+ 	priv->chip_data = (void *)priv + sizeof(*priv);
+ 
+-	spin_lock_init(&priv->lock);
++	mutex_init(&priv->lock);
+ 
+ 	priv->leds_disabled = of_property_read_bool(dev->of_node,
+ 						    "realtek,disable-leds");

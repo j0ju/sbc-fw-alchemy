@@ -111,17 +111,19 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 ## Observed, not explained
 
-- Kernel BUG, switch driver vs. GPIO (6.18.63, seen once, 3rd of 3 kexec
-  benchmark runs, network never came up, needed a BMC reset):
-  `rtl8365mb_stats_poll` -> `realtek_smi_read` (bit-banged SMI under a
-  spinlock) -> `gpiod_direction_output` -> `pinctrl_gpio_set_config` ->
-  `mutex_lock` = `scheduling while atomic`, then the preempt count is broken
-  and BUGs pile up. It hit while the `bmc` service ran `gpioset` (pinctrl
-  mutex taken). So any bmcli GPIO access can race with the switch's counter
-  poll, on every boot, not only after kexec. Fix belongs in the kernel
-  (realtek-smi must not change GPIO direction in atomic context, or
-  gpiolib/pinctrl must not take a mutex there; check upstream). Until then:
-  rare random crashes possible when bmcli runs.
+- FIXED (local kernel patch): kernel BUG, switch driver vs. GPIO (6.18.63).
+  `rtl8365mb_stats_poll`/`phy_state_machine` -> `realtek_smi_read`
+  (bit-banged SMI under a spinlock) -> `gpiod_direction_output` ->
+  `pinctrl_gpio_set_config` -> `pinctrldev_list_mutex` = `scheduling while
+  atomic` when the mutex is contended, eg. by bmcli/gpioset; then the preempt
+  count is broken, BUGs pile up, network and later the whole BMC degrade.
+  Repro: `gpioget --as-is node1-en node2-en node3-en node4-en` in a loop,
+  BUG within ~600 calls. Fix:
+  `images/turingpi2-buildroot.Workspace.d/patches/linux/0001-net-dsa-realtek-smi-use-a-mutex-for-the-SMI-command-lock.patch`
+  (priv->lock a mutex; all callers sleep anyway, the tp2 SMI arbiter takes a
+  mutex right before). 3264 calls, no BUG. Upstream: no fix found (12/2026);
+  sunxi `can_sleep` was discussed and rejected, a pinctrl core spinlock is
+  open. Candidate to send upstream.
 
 - Once the SD card of the BMC hung (`mmc_blk_rw_wait`, jbd2 and bmcli in D
   state) right when a node was switched on; only a reset helped. Not seen

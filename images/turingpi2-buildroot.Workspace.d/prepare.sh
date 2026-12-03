@@ -75,6 +75,8 @@ install_patches() {
     DIRCLEAN="$DIRCLEAN $3-dirclean"
 }
 install_patches patches/uboot tp2bmc/patches/uboot uboot "uboot-*"
+# kernel: our patches go last, after the BMC-Firmware ones (tp2bmc_defconfig)
+install_patches patches/linux tp2bmc/patches/linux/sbc linux "linux-[0-9]*"
 
 BR=buildroot/output
 make -C buildroot BR2_EXTERNAL=../tp2bmc tp2bmc_defconfig || exit 1
