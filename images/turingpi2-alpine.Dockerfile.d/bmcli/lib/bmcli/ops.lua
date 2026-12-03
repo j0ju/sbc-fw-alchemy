@@ -250,6 +250,46 @@ function ops:shutdown(n, opts)
   return r
 end
 
+-- hard reset by power cycling: rail off (as power off), wait, on again (as
+-- power on). Only a node whose rail is on (on, partial) is cycled, a node
+-- that is off stays off. opts.off_ms: time off (default from the profile)
+function ops:reset(n, opts)
+  opts = opts or {}
+  local off_ms = opts.off_ms or self.p.reset.off_ms
+  local t0 = self.hal.now_ms()
+  local before = self:node_status(n, self:latch_state())
+  if before.rail == "off" then
+    return { node = n, want = "reset", before = before.power, after = before.power,
+      actions = {}, changed = false, ms = self.hal.now_ms() - t0 }
+  end
+  if before.rail ~= "on" then
+    return nil, { errmsg = string.format("node%d: power %s, not reset", n, before.power), exitcode = 2 }
+  end
+  local r = { node = n, want = "reset", before = before.power, actions = {}, changed = true }
+  local off, err = self:power_set(n, "off")
+  if not off then return nil, err end
+  for _, a in ipairs(off.actions) do r.actions[#r.actions + 1] = a end
+  self.hal.sleep_ms(off_ms)
+  r.actions[#r.actions + 1] = string.format("off %.1fs", off_ms / 1000)
+  if self.hal.name:find("dryrun") then
+    -- nothing was switched off, power_set would see the node on: the steps
+    -- of a power on from off
+    self.hal.write(self.p.regulator:format(n), "enabled")
+    self.hal.sleep_ms(self.p.settle_ms)
+    self.hal.gpio_set(self.p.en_line:format(n), 1)
+    r.actions[#r.actions + 1] = "rail on"
+    r.actions[#r.actions + 1] = "en=1"
+    r.after = "on"
+  else
+    local on, oerr = self:power_set(n, "on")
+    if not on then return nil, oerr end
+    for _, a in ipairs(on.actions) do r.actions[#r.actions + 1] = a end
+    r.after = on.after
+  end
+  r.ms = self.hal.now_ms() - t0
+  return r
+end
+
 -- state of the board as it is now, as a state file table
 function ops:current_state()
   local st = self:status()

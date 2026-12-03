@@ -24,6 +24,10 @@ Usage: bmcli [-n|--dry-run] [-v|--verbose] [-t|--timing] OBJECT [ID] [VERB] [ARG
   node [ID] [status]          show node power state (rail, enable line, latch)
   node [ID] power             same
   node [ID] power on|off      switch nodes, idempotent, saves the state
+  node [ID] power reset [delay S]
+                              hard reset by power cycling: rail off, wait S
+                              seconds (default 2), on again; a node that is
+                              off stays off
   node [ID] power shutdown [timeout S]
                               clean power off of an RK1: press its power
                               button (en), wait until its switch port link
@@ -117,9 +121,14 @@ local function after_change(ctx, nodes)
   local s, e = ctx.ops:sync()
   if not s then return nil, e end
   if os.getenv("BMCLI_AUTOSAVE") ~= "0" then
+    -- the nodes are switched already: a state that cannot be saved (eg. a
+    -- read-only overlay) is only a warning, the exit code is the switch's
     local r, se = ctx.ops:save(nodes)
-    if not r then return nil, se end
-    if r.changed then info(ctx, "state saved to %s", r.path) end
+    if not r then
+      io.stderr:write("W: state not saved: ", se and se.errmsg or "?", "\n")
+    elseif r.changed then
+      info(ctx, "state saved to %s", r.path)
+    end
   end
   return true
 end
@@ -148,13 +157,13 @@ function node.power(argv, i, ctx)
     local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
     if e then return nil, e end
     if not ok then
-      local w, me = CLI.match({ "on", "off", "shutdown", "timeout" }, argv[i])
+      local w, me = CLI.match({ "on", "off", "reset", "shutdown", "timeout", "delay" }, argv[i])
       if me then return nil, me end
-      if not w then return err("unexpected '" .. argv[i] .. "', expected on, off, shutdown or a node id") end
-      if w == "timeout" then
+      if not w then return err("unexpected '" .. argv[i] .. "', expected on, off, reset, shutdown or a node id") end
+      if w == "timeout" or w == "delay" then
         local s = tonumber(argv[i + 1] or "")
-        if not s or s < 0 then return err("timeout: expected seconds") end
-        opts.timeout_ms = math.floor(s * 1000)
+        if not s or s < 0 then return err(w .. ": expected seconds") end
+        opts[w .. "_ms"] = math.floor(s * 1000)
         i = i + 1
       else
         if want and want ~= w then return err("both " .. want .. " and " .. w .. " given") end
@@ -164,6 +173,7 @@ function node.power(argv, i, ctx)
     i = i + 1
   end
   if opts.timeout_ms and want ~= "shutdown" then return err("timeout only goes with shutdown") end
+  if opts.delay_ms and want ~= "reset" then return err("delay only goes with reset") end
   if not want then
     print_status(ctx, nodes_of(ctx))
     return true
@@ -176,6 +186,8 @@ function node.power(argv, i, ctx)
     if want == "shutdown" then
       r, e = ctx.ops:shutdown(n, opts)
       if r and r.forced then io.stderr:write("W: node", n, ": did not go off in time, power cut\n") end
+    elseif want == "reset" then
+      r, e = ctx.ops:reset(n, { off_ms = opts.delay_ms })
     else
       r, e = ctx.ops:power_set(n, want)
     end

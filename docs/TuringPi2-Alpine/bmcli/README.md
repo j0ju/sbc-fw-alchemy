@@ -25,6 +25,8 @@ bmcli node                      # status of all nodes
 bmcli node 2 power on           # idempotent: "unchanged" if already on
 bmcli node set 1,3 power off    # iproute2 style, same thing
 bmcli node power off 4
+bmcli node 1 power reset        # hard reset: power cycle, see below
+bmcli node 1 power reset delay 5
 bmcli node 1 power shutdown     # clean power off of an RK1, see below
 bmcli node 1 power shutdown timeout 90
 bmcli board                     # board and node status
@@ -36,7 +38,10 @@ bmcli -t node 2 power on        # with timing
 bmcli -v board                  # with latch shadow, LED and line errors
 ```
 
-Exit codes: 0 ok, 1 usage error, 2 hardware or state file error.
+Exit codes: 0 ok, 1 usage error, 2 hardware or state file error. After a
+node was switched, a state that cannot be saved (eg. read-only overlay) is
+only a warning (`W: state not saved: ...`), the exit code is the switch's;
+`board save` still fails.
 
 ## Status columns
 
@@ -75,6 +80,15 @@ So bmcli only counts a driven line:
 
 A kexec reboot keeps the lines, but they come back as inputs; the pull-up
 keeps a running node on, `board sync` drives them again.
+
+### Hard reset: `power reset`
+
+A power cycle, for a hung node: switches off like `power off` (rail off,
+en=0), waits 2 s (`delay S`) so the module really loses its supply, then
+switches on like `power on` (rail on, en=1). Nodes are cycled one after the
+other. Only a node whose rail is on is cycled (on or partial); a node that
+is off stays off (`unchanged`). Not clean: the module loses power at once,
+use `power shutdown` first if it still reacts.
 
 ### Clean shutdown: `power shutdown`
 

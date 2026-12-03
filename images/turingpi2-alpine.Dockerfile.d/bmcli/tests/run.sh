@@ -331,6 +331,69 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 1 node 1 power shutdown timeout x
   expect "expected seconds"
 
+  #--- power reset: power cycle, rail off, wait, on again
+  fresh "$BMCLI_BOARD"
+  run 0 node 1,2 power on
+  mock clear
+  run 0 -t node 1 power reset
+  expect "node1: on -> on (rail off, en=0, off 2.0s, rail on, en=1)"
+  expect_changes 4
+  # the order on the hardware: off first, then on
+  if mock log | tr '\n' ' ' | grep -q "node1-power/state disabled .*node1-en=0 .*node1-power/state enabled .*node1-en=1"; then ok; else
+    current="power reset order"; fail "not off then on: $(mock log | tr '\n' ' ')"; fi
+  # the time off: default 2 s plus settle twice, delay overrides it
+  t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
+  if [ "${t:-0}" -ge 2200 ] && [ "$t" -lt 2300 ]; then ok; else current="power reset time"; fail "took ${t}ms"; fi
+  run 0 -t node 1 power reset delay 0.5
+  expect "off 0.5s"
+  t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
+  if [ "${t:-0}" -ge 700 ] && [ "$t" -lt 800 ]; then ok; else current="power reset delay"; fail "took ${t}ms"; fi
+  run 0 node 1
+  expect "node1 on       on    1  "
+  expect_file "$BMCLI_STATE" "node1_power=on"
+  # off nodes stay off, all: only the ones that are on are cycled
+  mock clear
+  run 0 node power reset
+  expect "node1: on -> on"
+  expect "node2: on -> on"
+  expect "node3: off (unchanged)"
+  expect "node4: off (unchanged)"
+  expect_changes 8
+  run 0 node 3
+  expect "node3 off      off   0  "
+  # partial (rail on, en 0) is cycled too and comes back on
+  mock set /sys/bus/platform/devices/node3-power/state enabled
+  run 0 node 3 power reset
+  expect "node3: partial -> on (rail off, off 2.0s, rail on, en=1)"
+  # dry run: prints the cycle, changes nothing
+  mock clear
+  run 0 -n node 2 power reset
+  expect "would: echo disabled > /sys/bus/platform/devices/node2-power/state"
+  expect "would: sleep 2000ms"
+  expect "would: echo enabled > /sys/bus/platform/devices/node2-power/state"
+  expect "would: gpioset -t0 node2-en=1"
+  expect "node2: on -> on"
+  expect_changes 0
+  run 1 node 1 power on delay 3
+  expect "delay only goes with reset"
+  run 1 node 1 power reset delay x
+  expect "delay: expected seconds"
+  run 1 node 1 power reset timeout 3
+  expect "timeout only goes with shutdown"
+
+  #--- state not writable (read-only overlay): the switch counts, a warning
+  fresh "$BMCLI_BOARD"
+  : > "$tmp/ro"
+  BMCLI_STATE="$tmp/ro/state" run 0 node 1 power on
+  expect "node1: off -> on (rail on, en=1)"
+  expect "W: state not saved:"
+  BMCLI_STATE="$tmp/ro/state" run 0 node 1 power reset delay 0
+  expect "node1: on -> on"
+  expect "W: state not saved:"
+  # an explicit save still fails
+  BMCLI_STATE="$tmp/ro/state" run 2 board save
+  rm -f "$tmp/ro"
+
   #--- partial state: rail on, node held disabled
   fresh "$BMCLI_BOARD"
   mock set /sys/bus/platform/devices/node2-power/state enabled

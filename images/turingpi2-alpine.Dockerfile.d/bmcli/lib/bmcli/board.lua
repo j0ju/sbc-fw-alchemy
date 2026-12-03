@@ -23,6 +23,9 @@ local common = {
   -- clean shutdown (measured on an RK1: poweroff after 2.7 s, link down after
   -- 4.2 s); then wait for the link to drop, settle, switch the rail off
   shutdown = { press_ms = 1000, timeout_ms = 60000, settle_ms = 1000, poll_ms = 250 },
+  -- power reset: how long the rail stays off, so the module really loses
+  -- its supply (bulk capacitors) before it is switched on again
+  reset = { off_ms = 2000 },
   leds = {
     power = { "/sys/class/leds/fp::power/brightness", "/sys/class/leds/fp:sys/brightness" },
     status = { "/sys/class/leds/fp::status/brightness", "/sys/class/leds/fp:reset/brightness" },
