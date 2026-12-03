@@ -71,4 +71,21 @@ output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
 	$(Q) mkdir -p output
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@
 
+# RK1 msd, the storage gadget for bmcli node msd and node inventory (copy to
+# /mmc/RK1/ on the BMC): a loader for "rkdeveloptool db", U-Boot + a minimal
+# Linux, the CM4 gadget's interface; not in the image yet
+# runs in img-mangler (cross compiles), sources and builds cached in the
+# turingpi2-buildroot volume; kernel compression in the FIT: zstd|lzma|gzip
+TURINGPI2_RK1_MSG64_COMP ?= zstd
+output/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
+  images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/*) \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/u-boot.patches/*.patch) \
+  .deps/img-mangler.built \
+  .deps/turingpi2-buildroot.volume \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-msg64 -e HOME=/workspace -e KERNEL_COMP=$(TURINGPI2_RK1_MSG64_COMP) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
+
 # vim: ts=4 sw=2 noet
