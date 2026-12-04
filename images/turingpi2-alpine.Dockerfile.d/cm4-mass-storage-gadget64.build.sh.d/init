@@ -10,6 +10,10 @@
 # memory, ethernet MAC and model (bmcli node inventory). Then busybox init: gettys of
 # /etc/inittab.
 #
+# USB disks on the node are exported too (Turing Pi 2 node 4: the board's
+# USB 3 ports, a VIA VL805 xHCI on the CM4's PCIe; the kernel has xhci-pci
+# and usb-storage built in).
+#
 # kernel command line options:
 #   ums.devices=auto|<dev>[,<dev>...]  devices to export (default: auto = all whole disks)
 #   ums.ro=1|0                          export read-only (default: 0)
@@ -55,15 +59,30 @@ list_disks() {
   done
 }
 
+# a USB disk on the node not there yet: fewer USB disks than bound USB
+# storage interfaces (usb-storage scans a device after usb_storage.delay_use
+# seconds, the kernel default 1, the gadget's command line sets 0)
+usb_pending() {
+  i=0 d=0
+  for x in /sys/bus/usb/drivers/usb-storage/*:* /sys/bus/usb/drivers/uas/*:*; do
+    [ -e "$x" ] && i=$((i + 1))
+  done
+  for b in /sys/block/sd*; do
+    case "$(readlink -f "$b")" in */usb[0-9]*/* ) d=$((d + 1)) ;; esac
+  done
+  [ "$d" -lt "$i" ]
+}
+
 #- wait for devices: until the requested ones exist, or (auto) the list is
-#  unchanged for SETTLE seconds (SATA comes up after the modules load)
+#  unchanged for SETTLE seconds and no USB disk is pending (SATA comes up
+#  after the modules load, a USB disk a second after it was found)
 t=0
 stable=0
 last=
 while [ "$t" -lt "$((WAIT * 2))" ]; do
   if [ "$DEVICES" = auto ]; then
     now="$(list_disks | tr '\n' ' ')"
-    if [ -n "$now" ] && [ "$now" = "$last" ]; then
+    if [ -n "$now" ] && [ "$now" = "$last" ] && ! usb_pending; then
       stable=$((stable + 1))
       [ "$stable" -ge "$((SETTLE * 2))" ] && break
     else

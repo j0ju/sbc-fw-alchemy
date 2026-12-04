@@ -57,7 +57,9 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
   MODULES="dwc2 libcomposite u_serial usb_f_acm usb_f_mass_storage libata libahci ahci"
   # boot files from boot.img (FAT), served as 2711/<file>
   BOOT_FILES="kernel8.img start4.elf fixup4.dat bcm2711-rpi-cm4.dtb overlays/dwc2.dtbo"
-  CMDLINE="console=serial0,115200 pcie_aspm=off"
+  # usb_storage.delay_use=0: a USB disk on the node is scanned at once, not
+  # 1 s after it was found
+  CMDLINE="console=serial0,115200 pcie_aspm=off usb_storage.delay_use=0"
   CHIP=2711
 
 #- work dir
