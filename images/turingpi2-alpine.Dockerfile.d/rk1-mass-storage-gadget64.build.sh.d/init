@@ -105,6 +105,18 @@ mkdir -p strings/0x409 configs/c.1/strings/0x409
 tr -d '\0' < /proc/device-tree/serial-number > strings/0x409/serialnumber 2> /dev/null || echo rk1 > strings/0x409/serialnumber
 echo "Turing Machines"      > strings/0x409/manufacturer
 echo "RK1 storage gadget"   > strings/0x409/product
+# the bus a disk hangs on, from its sysfs path: usb, sata, nvme, mmc; else
+# msd (as before); in the inquiry's revision field (4 bytes), bmcli shows it
+disk_bus() {
+  case "$(readlink -f "/sys/block/$1")" in
+    */usb[0-9]*/* ) echo usb ;;
+    */ata[0-9]*/* ) echo sata ;;
+    */nvme/* )      echo nvme ;;
+    */mmc_host/* )  echo mmc ;;
+    * )             echo msd ;;
+  esac
+}
+
 # the MAC of the first ethernet port, as the firmware/U-Boot put it into the
 # device tree (local-mac-address of aliases/ethernet0), 12 hex digits: the
 # MAC the node's own OS uses
@@ -139,8 +151,9 @@ for d in $DISKS; do
   echo 0     > "$F/lun.0/cdrom"
   echo 0     > "$F/lun.0/nofua"
   echo "$RO" > "$F/lun.0/ro"
-  # the device name in vendor(8) + product(16), the BMC joins both
-  printf '%-24.24s%-4.4s' "$d" "msd" > "$F/lun.0/inquiry_string"
+  # the device name in vendor(8) + product(16), the BMC joins both; the bus
+  # in revision(4)
+  printf '%-24.24s%-4.4s' "$d" "$(disk_bus "$d")" > "$F/lun.0/inquiry_string"
   echo "/dev/$d" > "$F/lun.0/file"
   ln -s "$F" configs/c.1/
   log "/dev/$d ($(( $(cat "/sys/block/$d/size") / 2097152 )) GiB, ro=$RO)"
