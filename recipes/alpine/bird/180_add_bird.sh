@@ -6,7 +6,7 @@ PS4='> ${0##*/}: '
 #set -x
 
 PKGS="
-  keepalived keepalived-openrc
+  bird
 "
 # add some directories needed for operation
   mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
