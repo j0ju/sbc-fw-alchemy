@@ -441,7 +441,7 @@ local function disk_list(disks)
   for _, d in ipairs(disks or {}) do
     t[#t + 1] = string.format("%s %s %s", d.dev, d.node_name or "?", human(d.size))
   end
-  return table.concat(t, ", ")
+  return #t > 0 and table.concat(t, ", ") or "no disk"
 end
 
 local function msd_start(argv, i, ctx)
@@ -638,6 +638,9 @@ function inventory.DEFAULT(argv, i, ctx)
       end
     else
       io.stderr:write("E: ", saved.errmsg, "\n")
+      if saved.forgot then
+        io.stderr:write("W: node", n, ": stale ", saved.forgot, " removed from the state\n")
+      end
       first_err = first_err or saved
     end
   end

@@ -866,6 +866,41 @@ for BMCLI_BOARD in v2_4 v2_5; do
     run 0 board
     expect "node3 CM4    8GB"
     expect "node3 -      -      sda      sata 500.1GB  -"
+    # a disk gone: the new inventory has only the ones there
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory 3
+    expect "disks mmcblk0:63.9GB:mmc"
+    expect_not "sda"
+    if grep -q "^node3_disks=.*sda" "$BMCLI_STATE_CACHE"; then current="inventory: disk gone"; fail "sda kept"; else ok; fi
+    # the module gone: its stale inventory removed
+    mock module 3 none
+    run 2 node inventory 3
+    expect "node3: no module found (no USB boot device after 15s), switched off"
+    expect_not "left on"
+    expect "W: node3: stale inventory removed from the state"
+    if grep -q "^node3_" "$BMCLI_STATE_CACHE"; then current="inventory: module gone"; fail "$(grep ^node3_ "$BMCLI_STATE_CACHE")"; else ok; fi
+    expect_file "$BMCLI_STATE_CACHE" "node1_type=RK1"
+    run 0 node
+    expect_not "node3 CM4"
+    # again: nothing left to remove, no warning
+    run 2 node inventory 3
+    expect_not "stale"
+    run 0 node msd stop 3
+    mock module 3 cm4
+    # a CM4 without eMMC and nothing attached: the gadget has no disk, the
+    # module is known, its disks gone; no wait for a disk that never comes
+    mock emmc 3 0
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -t node msd start 3
+    expect "node3: msd no disk (rpiboot)"
+    t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out" | head -1)"
+    if [ -n "$t" ] && [ "$t" -lt 5000 ]; then ok; else current="msd: no disk, no wait"; fail "took ${t}ms"; fi
+    run 0 node msd stop 3
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory 3
+    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks -"
+    expect_file "$BMCLI_STATE_CACHE" "node3_type=CM4"
+    if grep -q "^node3_disks" "$BMCLI_STATE_CACHE"; then current="inventory: no disk"; fail "node3_disks set"; else ok; fi
+    run 0 node 3
+    expect "node3 CM4    8GB    -        -    -        20"
+    mock emmc 3 1
     # the legacy msd firmware: type only
     BMCLI_CM4_MSG64="" run 0 node inventory 3
     expect "node3: CM4, disks mmcblk0:63.9GB"

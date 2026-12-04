@@ -416,7 +416,9 @@ function hal.exec(argv)
         w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
         usb_strings(w, n, "msg64")
         add_intf(w, n, 2, "02") -- ACM, not a disk
-        add_disk(w, n, "mmcblk0 ", "                ", 124735488, 0, "mmc ")
+        if not (w.noemmc and w.noemmc[n]) then
+          add_disk(w, n, "mmcblk0 ", "                ", 124735488, 0, "mmc ")
+        end
         -- a SATA disk on the node (the CM4 slot with the SATA controller)
         if w.sata and w.sata[n] then add_disk(w, n, "sda     ", "                ", 976773168, 1, "sata") end
       else
@@ -457,7 +459,9 @@ function hal.exec(argv)
       w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
       usb_strings(w, n, "rk1gadget")
       add_intf(w, n, 2, "02") -- ACM, not a disk
-      add_disk(w, n, "mmcblk0 ", "                ", 61071360, 0, "mmc ")
+      if not (w.noemmc and w.noemmc[n]) then
+        add_disk(w, n, "mmcblk0 ", "                ", 61071360, 0, "mmc ")
+      end
       -- an older gadget: "msd" in the revision, no bus
       if w.sata and w.sata[n] then add_disk(w, n, "nvme0n1 ", "                ", 3907029168, 1) end
       save()
@@ -625,6 +629,14 @@ function hal.ctl_sata(n, on)
 end
 
 -- what is in slot n: rk1, cm4, none
+-- a module without eMMC (CM4 Lite without SD card): its gadget has no disk
+function hal.ctl_emmc(n, on)
+  local w = load()
+  w.noemmc = w.noemmc or {}
+  w.noemmc[n] = not on or nil
+  save()
+end
+
 function hal.ctl_module(n, kind)
   local w = load()
   w.modules[n] = kind

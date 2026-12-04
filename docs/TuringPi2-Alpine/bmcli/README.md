@@ -368,6 +368,13 @@ kernel driver is unbound from the interface; inventory unbinds it, queries,
 binds it again.
 With the legacy CM4 msd firmware (no storage gadget file) only the type and
 disks are known. `board save` keeps these keys, `board restore` ignores them.
+Each inventory replaces the node's keys, so a disk that is gone is gone from
+the table too. A module whose storage gadget has no disk (a CM4 without
+eMMC, nothing attached: only its ACM console) is stored without disks, msd
+does not wait for one (`msd no disk`). If no module shows up (no USB boot
+device: the slot is empty) inventory fails, switches the node off and removes
+its keys from the state; with a loader that brings no disk in time, the
+`disks` key (`W: nodeN: stale ... removed from the state`).
 
 ### Clean shutdown: `power shutdown`
 

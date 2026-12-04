@@ -12,6 +12,7 @@
 --   mockctl.lua undriven NAME VALUE  - line reads VALUE but is an input
 --   mockctl.lua sata N 0|1 - a SATA disk on node N (CM4 gadget: 2nd LUN)
 --   mockctl.lua module N rk1|cm4|none - what is in slot N
+--   mockctl.lua emmc N 0|1 - the eMMC of the module in slot N (default 1)
 
 local dir = (arg[0]:match("^(.*)/[^/]*$") or ".")
 package.path = (os.getenv("BMCLI_LIB") or (dir .. "/../lib")) .. "/?.lua;" .. package.path
@@ -42,8 +43,10 @@ elseif cmd == "sata" then
   mock.ctl_sata(tonumber(arg[2]), arg[3] == "1")
 elseif cmd == "module" then
   mock.ctl_module(tonumber(arg[2]), arg[3])
+elseif cmd == "emmc" then
+  mock.ctl_emmc(tonumber(arg[2]), arg[3] == "1")
 else
-  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module ...\n")
+  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module|emmc ...\n")
   os.exit(1)
 end
 

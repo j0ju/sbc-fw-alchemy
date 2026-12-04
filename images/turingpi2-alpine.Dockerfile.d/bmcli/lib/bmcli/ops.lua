@@ -541,35 +541,39 @@ end
 -- how many disks the USB boot device of drv brings, nil if unknown: a
 -- storage gadget (drv.named) has one mass storage interface (class 08) per
 -- disk, all there when it enumerates (its /init binds the UDC after setting
--- up every LUN); the other loaders bring one disk
+-- up every LUN): with its interfaces there but none of class 08 it has no
+-- disk (a CM4 without eMMC and nothing attached: only the ACM console); the
+-- other loaders bring one disk
 function ops:expected_disks(drv, n)
   local base = self.p.usb_devices
   for _, d in ipairs(self:usb_candidates(n)) do
     local id = self:usb_id(base .. "/" .. d)
     if id and has(drv.disk, id) then
       if not has(drv.named, id) then return 1 end
-      local n = 0
+      local n, intfs = 0, 0
       for _, i in ipairs(self.hal.listdir(base .. "/" .. d)) do
-        if i:find("^" .. d:gsub("%p", "%%%0") .. ":%d+%.%d+$")
-          and trim(self.hal.read(base .. "/" .. d .. "/" .. i .. "/bInterfaceClass")) == "08" then
-          n = n + 1
+        if i:find("^" .. d:gsub("%p", "%%%0") .. ":%d+%.%d+$") then
+          intfs = intfs + 1
+          if trim(self.hal.read(base .. "/" .. d .. "/" .. i .. "/bInterfaceClass")) == "08" then n = n + 1 end
         end
       end
-      return n > 0 and n or nil
+      return intfs > 0 and n or nil
     end
   end
   return nil
 end
 
 -- waits for the disks of drv: all it brings (expected_disks), else the
--- first one, then until the list is unchanged for disk_settle_ms
+-- first one, then until the list is unchanged for disk_settle_ms; a storage
+-- gadget without disks: {} at once
 function ops:wait_disks(drv, n)
   local u = self.p.usb
   local want
   local last = self:wait_for(u.disk_timeout_ms, u.poll_ms, function()
-    local l = self:usbboot_disks(drv, n)
-    if #l == 0 then return nil end
     want = want or self:expected_disks(drv, n)
+    local l = self:usbboot_disks(drv, n)
+    if want == 0 then return l end
+    if #l == 0 then return nil end
     if want and #l < want then return nil end
     return l
   end)
@@ -973,7 +977,8 @@ function ops:msd(n)
     step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
     if not usbdev then
       error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4) after %ds, "
-        .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2 })
+        .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2,
+        gone = "module" })
     end
     r.driver = drv.name
     local loaded = self:usbboot_load(drv, n, usbdev)
@@ -981,7 +986,8 @@ function ops:msd(n)
     local disks = self:wait_disks(drv, n)
     if not disks then
       error({ errmsg = string.format("node%d: no block device on %s after %ds (%s)",
-        n, table.concat(drv.disk, ", "), u.disk_timeout_ms // 1000, drv.name), exitcode = 2 })
+        n, table.concat(drv.disk, ", "), u.disk_timeout_ms // 1000, drv.name), exitcode = 2,
+        gone = "disks" })
     end
     r.disks, r.disk = disks, disks[1]
     -- the mdev hook links each disk as /dev/nodeN/<name>, a moment after
@@ -1239,6 +1245,13 @@ function ops:inventory(n)
     local r, e = self:msd(n)
     if not r then
       self:msd_stop(n)
+      -- nothing in the slot (no USB boot device) or no disks: what the
+      -- state still says about it is stale; msd_stop above switched it off
+      if e and e.gone then e.forgot = self:inventory_forget(n, e.gone == "disks" and { "disks" } or nil) end
+      if e and e.gone == "module" then
+        e.errmsg = string.format("node%d: no module found (no USB boot device after %ds), switched off",
+          n, u.enum_timeout_ms // 1000)
+      end
       return nil, e
     end
   end
@@ -1316,6 +1329,20 @@ function ops:inventory(n)
   end
   local saved, serr = state.save(self.hal, t)
   return inv, saved or { flush_err = serr }
+end
+
+-- removes the keys (default: all inventory keys) of node n from the saved
+-- state; returns what it removed ("disks", "inventory"), nil if nothing
+function ops:inventory_forget(n, keys)
+  local t = state.load_saved(self.hal) or {}
+  local any = false
+  for _, k in ipairs(keys or INV_KEYS) do
+    local key = string.format("node%d_%s", n, k)
+    if t[key] then t[key], any = nil, true end
+  end
+  if not any then return nil end
+  state.save(self.hal, t)
+  return keys and table.concat(keys, ", ") or "inventory"
 end
 
 -- the stored inventory: { [n] = { type = ..., ... } } (only nodes with one)
