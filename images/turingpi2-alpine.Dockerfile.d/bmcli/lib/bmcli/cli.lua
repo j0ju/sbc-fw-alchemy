@@ -567,14 +567,35 @@ local inventory = {
   DEFAULT_NODES = true,
 }
 
+-- one line per disk: the first with all columns, the next ones "-" but the
+-- node and the disk; CHIP, SERIAL and MAC only with -v. A disk is
+-- "name:size[:kind]" in the state, its columns DISK, KIND, SIZE here
 function print_inventory(ctx, list, inv)
   inv = inv or ctx.ops:inventory_list()
-  out("%-5s %-6s %-7s %-6s %-17s %-17s %-28s %s", "NODE", "TYPE", "CHIP", "RAM", "SERIAL", "MAC", "DISKS", "COLLECTED")
+  local v = ctx.verbose
+  local function row(node, typ, chip, ram, serial, mac, disk, kind, size, collected)
+    local c = { string.format("%-5s %-6s", node, typ) }
+    if v then c[#c + 1] = string.format("%-7s", chip) end
+    c[#c + 1] = string.format("%-6s", ram)
+    if v then c[#c + 1] = string.format("%-17s %-17s", serial, mac) end
+    c[#c + 1] = string.format("%-8s %-4s %-8s %s", disk, kind, size, collected)
+    out("%s", table.concat(c, " "))
+  end
+  row("NODE", "TYPE", "CHIP", "RAM", "SERIAL", "MAC", "DISK", "KIND", "SIZE", "COLLECTED")
   local details = {}
   for _, n in ipairs(list) do
     local x = inv[n] or {}
-    out("%-5s %-6s %-7s %-6s %-17s %-17s %-28s %s", "node" .. n, fmt(x.type), fmt(x.chip), fmt(x.ram), fmt(x.serial),
-      fmt(x.mac), fmt(x.disks), fmt(x.inventory))
+    local disks = {}
+    for d in (x.disks or ""):gmatch("[^,]+") do
+      local name, size, kind = d:match("^([^:]*):?([^:]*):?([^:]*)")
+      disks[#disks + 1] = { name, kind ~= "" and kind or "-", size ~= "" and size or "-" }
+    end
+    local d1 = disks[1] or { "-", "-", "-" }
+    row("node" .. n, fmt(x.type), fmt(x.chip), fmt(x.ram), fmt(x.serial), fmt(x.mac), d1[1], d1[2], d1[3],
+      fmt(x.inventory))
+    for k = 2, #disks do
+      row("node" .. n, "-", "-", "-", "-", "-", disks[k][1], disks[k][2], disks[k][3], "-")
+    end
     -- details on their own lines, after the table (stderr is unbuffered)
     if x.model or x.flash then
       local d = {}

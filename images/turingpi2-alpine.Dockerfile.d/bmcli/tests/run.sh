@@ -837,8 +837,10 @@ for BMCLI_BOARD in v2_4 v2_5; do
     run 0 node msd stop 3
     mock sata 3 0
     run 0 -v node inventory
-    expect "node1 RK1    RK3588  -      -                 -                 mmcblk0:31.3GB"
-    expect "node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB:mmc,sda:500.1GB:sata"
+    expect "NODE  TYPE   CHIP    RAM    SERIAL            MAC               DISK     KIND SIZE     COLLECTED"
+    expect "node1 RK1    RK3588  -      -                 -                 mmcblk0  -    31.3GB   20"
+    expect "node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0  mmc  63.9GB   20"
+    expect "node3 -      -       -      -                 -                 sda      sata 500.1GB  -"
     expect_file "$BMCLI_STATE_CACHE" "node3_mac=e4:5f:01:a1:b2:c3"
     expect "node2 -      -       -      -                 -"
     run 0 -v node inventory
@@ -849,15 +851,21 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect_not "node1"
     # the status shows the known inventory, only of the nodes that have one
     run 0 node
-    expect "NODE  TYPE   CHIP"
-    expect "node1 RK1    RK3588"
-    expect "node3 CM4    BCM2711 8GB"
+    expect "NODE  TYPE   RAM    DISK     KIND SIZE     COLLECTED"
+    expect "node1 RK1    -      mmcblk0  -    31.3GB   20"
+    expect "node3 CM4    8GB    mmcblk0  mmc  63.9GB   20"
+    expect "node3 -      -      sda      sata 500.1GB  -"
+    # CHIP, SERIAL and MAC only with -v
+    expect_not "CHIP"
+    expect_not "10000000a1b2c3d4"
+    expect_not "e4:5f:01:a1:b2:c3"
     expect_not "node2 -      -       -"
     run 0 node 1
-    expect "node1 RK1    RK3588"
+    expect "node1 RK1    -"
     expect_not "node3 CM4"
     run 0 board
-    expect "node3 CM4    BCM2711 8GB"
+    expect "node3 CM4    8GB"
+    expect "node3 -      -      sda      sata 500.1GB  -"
     # the legacy msd firmware: type only
     BMCLI_CM4_MSG64="" run 0 node inventory 3
     expect "node3: CM4, disks mmcblk0:63.9GB"

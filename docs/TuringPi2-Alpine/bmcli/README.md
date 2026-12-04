@@ -334,13 +334,22 @@ one in msd is used as it is and stays there), reads the module and switches
 it off again. The result goes into the state (cache `/run/cache/bmcli/state`,
 see State) as `nodeN_<key>`, `bmcli node inventory [show] [NODES]` shows it;
 `bmcli node`, `node status` and `bmcli board` show it too, for the nodes that
-have one, after the status table:
+have one, after the status table. One line per disk: the first one of a
+node has all its columns, the next ones `-` but the node and the disk. CHIP,
+SERIAL and MAC only with `-v`. DISK, KIND and SIZE are the parts of the
+`disks` key (KIND is the bus, `-` if not known):
 
 ```
 # bmcli node inventory
-NODE  TYPE   CHIP    RAM    SERIAL            MAC               DISKS                        COLLECTED
-node1 RK1    RK3588  32GB   ef596deff4327bc0  0a:0d:e6:38:df:54 mmcblk0:31.3GB:mmc           2026-12-03T15:20:36Z
-node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB:mmc,sda:500.1GB:sata 2026-12-03T14:33:56Z
+NODE  TYPE   RAM    DISK     KIND SIZE     COLLECTED
+node1 RK1    32GB   mmcblk0  mmc  31.3GB   2026-12-03T15:20:36Z
+node3 CM4    8GB    mmcblk0  mmc  63.9GB   2026-12-03T14:33:56Z
+node3 -      -      sda      sata 500.1GB  -
+# bmcli -v node inventory
+NODE  TYPE   CHIP    RAM    SERIAL            MAC               DISK     KIND SIZE     COLLECTED
+node1 RK1    RK3588  32GB   ef596deff4327bc0  0a:0d:e6:38:df:54 mmcblk0  mmc  31.3GB   2026-12-03T15:20:36Z
+node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0  mmc  63.9GB   2026-12-03T14:33:56Z
+node3 -      -       -      -                 -                 sda      sata 500.1GB  -
 ```
 
 | key | CM4 (storage gadget) | RK1 (storage gadget) | RK1 (usbplug) |
