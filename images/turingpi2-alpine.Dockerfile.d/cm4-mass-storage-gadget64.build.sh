@@ -142,7 +142,9 @@ EOF
   echo "$CMDLINE" > "$P/cmdline.txt"
 
 #- boot.img: a FAT of the boot dir; config.txt of the bootloader beside it
-  kb=$(( $(du -sk "$P" | cut -f1) + 1024 ))
+  # apparent size: on ZFS (compression, blocks of new files not yet
+  # allocated) du -sk gives a few KB, too few clusters for FAT16
+  kb=$(( $(du -sk --apparent-size "$P" | cut -f1) + 1024 ))
   mkfs.vfat -C -F 16 -s 1 -n CM4MSD "pkg/$CHIP/boot.img" "$kb" > /dev/null
   mcopy -s -i "pkg/$CHIP/boot.img" "$P"/* ::/
   mdir -/ -i "pkg/$CHIP/boot.img" ::/
