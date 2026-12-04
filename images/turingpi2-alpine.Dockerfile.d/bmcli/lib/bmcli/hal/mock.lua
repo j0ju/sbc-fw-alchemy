@@ -153,10 +153,10 @@ local STRINGS = {
   rk1 = { "RockChip", "USB-MSC", "rockchip", "" },
   cm4boot = { "Broadcom", "BCM2711 Boot", "", "" },
   msg64 = { "Raspberry Pi", "CM4 storage gadget", "10000000a1b2c3d4",
-    "ACM+MSD;rev=d03141;mem=7998084;model=Raspberry Pi Compute Module 4 Rev 1.1" },
+    "ACM+MSD;rev=d03141;mem=7998084;mac=e45f01a1b2c3;model=Raspberry Pi Compute Module 4 Rev 1.1" },
   msd = { "Broadcom", "Compute Module", "", "" },
   rk1gadget = { "Turing Machines", "RK1 storage gadget", "8f3c2a1b5d6e7f80",
-    "ACM+MSD;soc=rk3588;mem=16063212;model=Turing Machines RK1, RK3588" },
+    "ACM+MSD;soc=rk3588;mem=16063212;mac=;model=Turing Machines RK1, RK3588" },
 }
 local function usb_strings(w, n, kind)
   local v = STRINGS[kind]

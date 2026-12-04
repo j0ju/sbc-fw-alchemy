@@ -9,7 +9,7 @@
 # nvme0n1, sda, ...) as USB mass storage, one function each, the device name
 # in the SCSI inquiry string, read-write, plus an ACM serial console (ttyGS0);
 # USB 1d6b:0104, serial = the RK1's serial number, the configuration string
-# carries SoC, memory and model (bmcli node inventory). Then busybox init:
+# carries SoC, memory, ethernet MAC and model (bmcli node inventory). Then busybox init:
 # gettys of /etc/inittab.
 #
 # kernel command line options:
@@ -105,15 +105,24 @@ mkdir -p strings/0x409 configs/c.1/strings/0x409
 tr -d '\0' < /proc/device-tree/serial-number > strings/0x409/serialnumber 2> /dev/null || echo rk1 > strings/0x409/serialnumber
 echo "Turing Machines"      > strings/0x409/manufacturer
 echo "RK1 storage gadget"   > strings/0x409/product
-# inventory for the BMC (bmcli node inventory): SoC, memory in kB, model;
-# key=value;..., a USB string: at most 126 chars
+# the MAC of the first ethernet port, as the firmware/U-Boot put it into the
+# device tree (local-mac-address of aliases/ethernet0), 12 hex digits: the
+# MAC the node's own OS uses
+eth_mac() {
+  a="$(tr -d '\0' < /proc/device-tree/aliases/ethernet0 2> /dev/null)" || return 0
+  [ -n "$a" ] || return 0
+  od -An -tx1 "/proc/device-tree$a/local-mac-address" 2> /dev/null | tr -d ' \n'
+}
+# inventory for the BMC (bmcli node inventory): SoC, memory in kB, ethernet
+# MAC, model; key=value;..., a USB string: at most 126 chars (the model
+# last, it is cut first)
 SOC=
 for c in $(tr '\0' ' ' < /proc/device-tree/compatible 2> /dev/null); do
   case "$c" in rockchip,rk[0-9]* ) SOC="${c#rockchip,}" ;; esac
 done
 read -r k MEM u < /proc/meminfo
 MODEL="$(tr -d '\0' < /proc/device-tree/model 2> /dev/null)"
-printf '%.126s' "ACM+MSD;soc=$SOC;mem=$MEM;model=$MODEL" > configs/c.1/strings/0x409/configuration
+printf '%.126s' "ACM+MSD;soc=$SOC;mem=$MEM;mac=$(eth_mac);model=$MODEL" > configs/c.1/strings/0x409/configuration
 log "$(cat configs/c.1/strings/0x409/configuration)"
 echo 500                    > configs/c.1/MaxPower
 

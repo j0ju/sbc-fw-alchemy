@@ -1200,13 +1200,20 @@ function ops.ram_of_kb(kb)
   return string.format("%dGB", gb)
 end
 
-local INV_KEYS = { "type", "model", "ram", "serial", "chip", "flash", "revision", "disks", "inventory" }
+local INV_KEYS = { "type", "model", "ram", "serial", "mac", "chip", "flash", "revision", "disks", "inventory" }
+
+-- "e45f01e5edaa" (the storage gadgets' configuration string) -> "e4:5f:01:e5:ed:aa"
+function ops.mac_of(hex)
+  hex = (hex or ""):lower()
+  if not hex:match("^%x+$") or #hex ~= 12 or hex == "000000000000" then return nil end
+  return (hex:gsub("(%x%x)", "%1:"):sub(1, 17))
+end
 ops.INV_KEYS = INV_KEYS
 
 -- collects what is in slot n: boots it into msd unless it is there already
 -- (refuses a node that is on), reads the module's data, switches it off
 -- again; stored as nodeN_<key> in the state (cache)
--- returns inv = { node, type, model, ram, serial, chip, flash, revision,
+-- returns inv = { node, type, model, ram, serial, mac, chip, flash, revision,
 -- disks = "name:size,...", inventory = UTC time, driver, usb }, saved | nil, err
 function ops:inventory(n)
   local u = self.p.usb
@@ -1249,6 +1256,7 @@ function ops:inventory(n)
     inv.ram = ops.ram_of_kb(cfg.mem)
     inv.model = cfg.model
     inv.serial = m.usb.serial
+    inv.mac = ops.mac_of(cfg.mac)
   elseif drv.name == "rockusb" then
     local others = self:rockusb_others(n, drv)
     local info, ierr
@@ -1277,6 +1285,7 @@ function ops:inventory(n)
       inv.model = cfg.model
       inv.ram = inv.ram or ops.ram_of_kb(cfg.mem)
       inv.serial = m.usb.serial
+      inv.mac = ops.mac_of(cfg.mac)
     else
       inv.warning = "legacy msd firmware: no type, RAM and serial (put the storage gadget into /mmc/CM4)"
     end

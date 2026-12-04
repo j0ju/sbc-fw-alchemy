@@ -25,7 +25,8 @@ status shows all nodes without. Names can be abbreviated if unique
 `status`, never a switch (`bmcli n p o 2` is an error).
 
 ```
-bmcli node                      # status of all nodes: power, USB, msd
+bmcli                           # = bmcli board (help: bmcli help, -h, --help, -)
+bmcli node                      # status of all nodes: power, USB, msd, the known inventory
 bmcli node 1-2                  # status of nodes 1 and 2
 bmcli -v node                   # with rail and enable line (v2.5: latch)
 bmcli node power on 2           # idempotent: "unchanged" if already on
@@ -326,13 +327,15 @@ USB boot mode: `msd stop`.
 `bmcli node inventory 1 3` boots each node into msd (only a node that is off;
 one in msd is used as it is and stays there), reads the module and switches
 it off again. The result goes into the state (cache `/run/cache/bmcli/state`,
-see State) as `nodeN_<key>`, `bmcli node inventory [show] [NODES]` shows it:
+see State) as `nodeN_<key>`, `bmcli node inventory [show] [NODES]` shows it;
+`bmcli node`, `node status` and `bmcli board` show it too, for the nodes that
+have one, after the status table:
 
 ```
 # bmcli node inventory
-NODE  TYPE   CHIP    RAM    SERIAL            DISKS                        COLLECTED
-node1 RK1    RK3588  32GB   ef596deff4327bc0  mmcblk0:31.3GB               2026-12-03T15:20:36Z
-node3 CM4    BCM2711 8GB    10000000a1b2c3d4  mmcblk0:63.9GB,sda:500.1GB   2026-12-03T14:33:56Z
+NODE  TYPE   CHIP    RAM    SERIAL            MAC               DISKS                        COLLECTED
+node1 RK1    RK3588  32GB   ef596deff4327bc0  0a:0d:e6:38:df:54 mmcblk0:31.3GB               2026-12-03T15:20:36Z
+node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB,sda:500.1GB   2026-12-03T14:33:56Z
 ```
 
 | key | CM4 (storage gadget) | RK1 (storage gadget) | RK1 (usbplug) |
@@ -340,6 +343,7 @@ node3 CM4    BCM2711 8GB    10000000a1b2c3d4  mmcblk0:63.9GB,sda:500.1GB   2026-
 | `type`, `chip` | revision code from the gadget's USB configuration string | `soc=` of the configuration string (`rk3588` = RK1) | `rkdeveloptool rci` (`38 38 35 33` = RK3588 = RK1) |
 | `ram` | revision code | `mem=` (MemTotal), rounded up to a power of two | not available over USB |
 | `serial` | the gadget's USB serial (device tree `serial-number`) | same (set by U-Boot from the OTP) | not available (USB serial is `rockchip`) |
+| `mac` | `mac=` of the configuration string: `local-mac-address` of the device tree's `ethernet0` (set by the firmware from the OTP) | same (set by U-Boot, locally administered); both the MAC the node's own OS uses (tested: CM4 DHCP lease, RK1 learned by the switch) | not available |
 | `model`, `revision` | `/proc/cpuinfo` of the gadget | `model=` (device tree), - | - |
 | `flash` | - | - | `rkdeveloptool rfi` (eg. `eMMC SAMSUNG 29820 MB`) |
 | `disks` | `<name>:<size>` of every disk | same | same |

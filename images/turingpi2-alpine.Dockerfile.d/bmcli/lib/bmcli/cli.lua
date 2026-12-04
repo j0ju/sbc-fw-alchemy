@@ -84,7 +84,9 @@ local USAGE_NODE = [[
   (v2.5 after a BMC reset; board sync adopts it)]]
 
 local USAGE_BOARD = [[
-  board [status]              show board and node state
+  board [status]              show board and node state, the known
+                              inventory (bmcli alone does this too; help,
+                              -h, --help, -: this help)
   board save                  save current state to $BMCLI_STATE
                               (default /var/lib/bmcli/state)
   board flush                 copy the cached state ($BMCLI_STATE_CACHE,
@@ -260,10 +262,27 @@ end
 
 local print_status -- below, with the msd view
 
+local print_inventory
+
+-- the stored inventory of the nodes in "list" that have one, after a blank
+-- line; nothing if none has
+local function print_known_inventory(ctx, list)
+  local inv = ctx.ops:inventory_list()
+  local known = {}
+  for _, n in ipairs(list) do
+    if inv[n] then known[#known + 1] = n end
+  end
+  if #known == 0 then return end
+  out("")
+  print_inventory(ctx, known, inv)
+end
+
 local function show_status(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
-  print_status(ctx, nodes_of(ctx))
+  local list = nodes_of(ctx)
+  print_status(ctx, list)
+  print_known_inventory(ctx, list)
   return true
 end
 
@@ -356,6 +375,7 @@ function print_status(ctx, list)
     out("USB: to %s, %s (USB-A port power %s)", PORTS[r.to] or r.to,
       r.node and ("node" .. r.node .. " selected") or "no node selected", fmt(r.port_power))
   end
+  out("")
   local function usbmode(x) if x == 1 then return "device" elseif x == 0 then return "host" end return "-" end
   local function row(n, power, rail, en, lt, usb, boot, msd)
     local mid = v and string.format("%-5s %-3s %s", rail, en, latch and string.format("%-5s ", lt) or "") or ""
@@ -547,14 +567,14 @@ local inventory = {
   DEFAULT_NODES = true,
 }
 
-local function print_inventory(ctx, list)
-  local inv = ctx.ops:inventory_list()
-  out("%-5s %-6s %-7s %-6s %-17s %-28s %s", "NODE", "TYPE", "CHIP", "RAM", "SERIAL", "DISKS", "COLLECTED")
+function print_inventory(ctx, list, inv)
+  inv = inv or ctx.ops:inventory_list()
+  out("%-5s %-6s %-7s %-6s %-17s %-17s %-28s %s", "NODE", "TYPE", "CHIP", "RAM", "SERIAL", "MAC", "DISKS", "COLLECTED")
   local details = {}
   for _, n in ipairs(list) do
     local x = inv[n] or {}
-    out("%-5s %-6s %-7s %-6s %-17s %-28s %s", "node" .. n, fmt(x.type), fmt(x.chip), fmt(x.ram), fmt(x.serial),
-      fmt(x.disks), fmt(x.inventory))
+    out("%-5s %-6s %-7s %-6s %-17s %-17s %-28s %s", "node" .. n, fmt(x.type), fmt(x.chip), fmt(x.ram), fmt(x.serial),
+      fmt(x.mac), fmt(x.disks), fmt(x.inventory))
     -- details on their own lines, after the table (stderr is unbuffered)
     if x.model or x.flash then
       local d = {}
@@ -586,9 +606,10 @@ function inventory.DEFAULT(argv, i, ctx)
   for _, n in ipairs(nodes_of(ctx)) do
     local inv, saved = ctx.ops:inventory(n)
     if inv then
-      out("node%d: %s%s%s%s, disks %s", n, inv.type or "unknown",
+      out("node%d: %s%s%s%s%s, disks %s", n, inv.type or "unknown",
         inv.chip and (" " .. inv.chip) or "", inv.ram and (", RAM " .. inv.ram) or "",
-        inv.serial and (", serial " .. inv.serial) or "", inv.disks ~= "" and inv.disks or "-")
+        inv.serial and (", serial " .. inv.serial) or "", inv.mac and (", MAC " .. inv.mac) or "",
+        inv.disks ~= "" and inv.disks or "-")
       if inv.model or inv.flash then info(ctx, "node%d: %s", n, inv.model or inv.flash) end
       if inv.warning then io.stderr:write("W: node", n, ": ", inv.warning, "\n") end
       if saved and saved.flush_err then
@@ -635,7 +656,9 @@ function node.DEFAULT(argv, i, ctx)
     end
     j = j + 1
   end
-  print_status(ctx, nodes_of(ctx))
+  local list = nodes_of(ctx)
+  print_status(ctx, list)
+  print_known_inventory(ctx, list)
   return true
 end
 
@@ -653,7 +676,9 @@ function boardcmd.status(argv, i, ctx)
   out("boot: %s%s%s", b.kind == "kexec" and "kexec" or "u-boot (no kexec marker)",
     b.loaded and os.date("!, loaded %Y-%m-%dT%H:%M:%SZ", b.loaded) or "",
     b.uptime_s and string.format(", up %ds", b.uptime_s) or "")
-  print_status(ctx, nodes_of(ctx))
+  local list = nodes_of(ctx)
+  print_status(ctx, list)
+  print_known_inventory(ctx, list)
   return true
 end
 boardcmd.DEFAULT = boardcmd.status
@@ -735,7 +760,7 @@ M.commands = {
   help = help,
   DEFAULT = function(argv, i, ctx)
     if argv[i] then return err("unknown object '" .. argv[i] .. "', try 'help'") end
-    return help(nil, nil, ctx)
+    return boardcmd.status(argv, i, ctx)
   end,
 }
 
@@ -819,7 +844,7 @@ function M.main(argv, prog)
     if #rest == 0 and (a == "-n" or a == "--dry-run") then ctx.dry = true
     elseif #rest == 0 and (a == "-v" or a == "--verbose") then ctx.verbose = true
     elseif #rest == 0 and (a == "-t" or a == "--timing") then ctx.timing = true
-    elseif #rest == 0 and (a == "-h" or a == "--help") then rest[#rest + 1] = "help"
+    elseif #rest == 0 and (a == "-h" or a == "--help" or a == "-") then rest[#rest + 1] = "help"
     elseif #rest == 0 and a:find("^%-") then return nil, { errmsg = "unknown option '" .. a .. "'", exitcode = 1 }
     else rest[#rest + 1] = a end
   end
@@ -838,7 +863,8 @@ function M.main(argv, prog)
   if sub then
     table.insert(rest, 1, sub)
   elseif #rest == 0 then
-    return help(nil, nil, ctx)
+    -- bmcli alone: the board status
+    rest[1] = "board"
   end
 
   -- HAL (how the board is reached) and board (which revision): the
