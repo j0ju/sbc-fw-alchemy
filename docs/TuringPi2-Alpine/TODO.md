@@ -27,6 +27,7 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
       steps left to right (`pwr off 3 on 3`), modes on, off, reset,
       shutdown; tests in `bmcli/tests/run.sh`
     * `msd`: `tpi advanced -n N msd` -> `bmcli node msd start N`
+    * `intusb N` (`tpi usb -n N -b device`) -> `bmcli node usb route bmc N`
     * `extusb`, `intusb`, `otg` (`tpi usb -n N device|host [-b]`: node as
       USB device to the USB-A port or to the BMC, node as host): bmcli has
       no command for the USB routing alone yet: the options per revision

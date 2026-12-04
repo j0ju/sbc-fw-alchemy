@@ -1052,8 +1052,8 @@ complete() {
   if [ "$got" = "$want" ]; then ok; else fail "got '$got', expected '$want'"; fi
 }
 complete "board help node " bmcli
-complete "help inventory msd power status 1 2 3 4 all " bmcli node
-complete "help inventory msd power status 1 2 3 4 all " bmcli -v node
+complete "help inventory msd power status usb 1 2 3 4 all " bmcli node
+complete "help inventory msd power status usb 1 2 3 4 all " bmcli -v node
 complete "off on reset shutdown status " bmcli node power
 complete "off on reset shutdown status " bmcli n p
 complete "delay 1 2 3 4 all " bmcli node power reset
@@ -1070,7 +1070,7 @@ complete "flush restore save status sync " bmcli board
 complete "stagger " bmcli board restore
 complete "" bmcli help
 complete "" bmcli frob
-complete "help inventory msd power status 1 2 3 4 all " Node
+complete "help inventory msd power status usb 1 2 3 4 all " Node
 complete "off on reset shutdown status " Node power
 complete "start status stop 1 2 3 4 all " Node msd
 # the completion script itself, in bash if there is one
@@ -1471,6 +1471,77 @@ expect "bmcli board save"
 expect_not "board flush"
 bmc_stop "BMC_MODE=restore BMC_SAVE_ON_STOP=no"
 expect "bmcli board flush"
+
+#--- node usb: route bmc (both revisions), release (v2.4 only)
+for BMCLI_BOARD in v2_4 v2_5; do
+  export BMCLI_BOARD
+  fresh "$BMCLI_BOARD"
+  run 0 board sync
+  run 0 node power on 3
+  run 1 node usb route 3
+  expect "usb route: give the target: bmc"
+  run 1 node usb route bmc
+  expect "usb route: give the nodes"
+  if [ "$BMCLI_BOARD" = v2_4 ]; then
+    run 0 node usb route bmc 3
+    expect "node3: usb to bmc (usb to bmc, usb mux node3"
+    run 0 node 3
+    expect "USB: to the BMC, node3 selected (USB-A port power disabled)"
+    expect "node3 on       device 0"
+    mock clear
+    run 0 node usb route bmc 3
+    expect "node3: usb to bmc (unchanged)"
+    expect_changes 0
+    run 1 node usb route bmc 1,3
+    expect "routes one node at a time (USB mux), give one node"
+    run 0 node usb release 1
+    expect "node1: not routed, node3 is (unchanged)"
+    mock clear
+    run 0 node usb release 3
+    expect "node3: usb released (mux off)"
+    expect_changes 2
+    run 0 node usb
+    expect "USB: to the BMC, no node selected"
+    run 0 node usb release 3
+    expect "node3: not routed (unchanged)"
+    # dry run: nothing switched
+    mock clear
+    run 0 -n node usb route bmc 2
+    expect "would:"
+    expect_changes 0
+    # a node in msd: no other node routed, no release of it
+    run 0 node msd 1
+    run 2 node usb route bmc 3
+    expect "node1 is in msd"
+    run 2 node usb release 1
+    expect "node1 is in msd: bmcli node msd stop 1"
+    run 0 node usb route bmc 1
+    expect "node1: usb to bmc (unchanged)"
+    run 0 node msd stop 1
+    # power untouched
+    run 0 node 3
+    expect "node3 on"
+  else
+    run 0 node usb route bmc 3
+    expect "node3: usb to bmc (the hub: nodes 1-4)"
+    run 0 node usb route bmc 3
+    expect "node3: usb to bmc (the hub: nodes 1-4) (unchanged)"
+    run 0 node usb
+    expect "USB: hub 2-1 to the BMC, node 1 on the hub"
+    # node 1 on its USB-A port: back to the hub; several nodes at once
+    mock line gpiochip0:192 1
+    mock line gpiochip0:193 1
+    run 0 node usb route bmc 1,3
+    expect "node1: usb to bmc (the hub: nodes 1-4) (usb to bmc, node1 usb to the hub)"
+    expect "node3: usb to bmc (the hub: nodes 1-4) (unchanged)"
+    run 2 node usb release 3
+    expect "usb release: not available on Turing Pi 2 (v2.5) yet"
+    run 1 node usb route bmc 3 usb-a
+    expect "unexpected 'usb-a'"
+  fi
+  run 0 node power off 3
+done
+export BMCLI_BOARD=v2_5
 
 #--- helper scripts on, off, pwr (273_seed_config.sh.d/usr/local/bin, one
 # multicall script) on top of bmcli

@@ -144,6 +144,28 @@ What can be connected:
   keep or restore the routing (msd sets what it needs, `msd stop` only
   powers the node off and releases the boot pin).
 
+## Implemented: `bmcli node usb route bmc`, `release` (12/2026)
+
+A first step of option B below, per node, nodes last as in every bmcli
+command:
+
+* `bmcli node usb [status] [NODES]`: the status view (routing header).
+* `bmcli node usb route bmc NODES`: the node's USB to the BMC as USB
+  device, the BMC host; power and boot pin untouched (msd adds those).
+  v2.4: the switch to the BMC, USB-A port power off, the mux to the node,
+  every node's role device (`usbotg-dev` 1); one node, refused while
+  another node is in msd. v2.5: the hub's upstream to the BMC (all four
+  nodes move), node 1 from its USB-A port to the hub when it is named.
+  Idempotent ("unchanged"), `-n` dry run. This is `intusb N` / bmcd
+  `Bmc(N)`.
+* `bmcli node usb release NODES`: v2.4: the mux off (OE1 = OE2 = 1, no node
+  has a link; bmcd never does this), the USB-A port power off; only the
+  node in the mux ("not routed, nodeM is"), refused for a node in msd
+  (`msd stop`). v2.5: "not available yet" (the hub keeps every node; back
+  to USB-C or undriven is not decided).
+
+msd shares the routing code (`ops:route_bmc_lines`).
+
 ## Proposals: `bmcli board usb ...`
 
 Today the routing shows as the first line of every status view (`USB: to

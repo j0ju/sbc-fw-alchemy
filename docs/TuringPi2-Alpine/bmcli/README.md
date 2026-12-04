@@ -37,6 +37,8 @@ bmcli node power shutdown timeout 90 1
 bmcli node msd                  # = node status
 bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 1)
 bmcli node msd stop 1
+bmcli node usb route bmc 3      # node 3's USB to the BMC (node device), power untouched
+bmcli node usb release 3        # v2.4: its USB link off again (mux off)
 bmcli node inventory 1 3        # what is in the slots: boots them into msd
 bmcli node inventory            # the stored inventory
 bmcli board                     # board, boot (kexec or u-boot), node status

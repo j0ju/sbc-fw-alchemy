@@ -55,6 +55,15 @@ local USAGE_NODE = [[
                               after the other, RK1s without their gadget
                               (usbplug) one at a time (rkdeveloptool)
   @@@@ msd stop NODES         nodes off, USB boot released
+  @@@@ usb [status] [NODES]   same as status
+  @@@@ usb route bmc NODES    the node's USB to the BMC as USB device (its
+                              running OS may offer a gadget), the BMC host;
+                              power and boot pin untouched. v2.4: one node
+                              (USB mux), refused while another is in msd;
+                              v2.5: the hub to the BMC, all nodes move
+  @@@@ usb release NODES      v2.4: the node's USB link off (mux off, USB-A
+                              port power off), refused for a node in msd
+                              (msd stop); v2.5: not available yet
   @@@@ inventory [show] [NODES]
                               the stored inventory: type, chip, RAM, serial,
                               disks of the modules (state, /run/cache/bmcli)
@@ -477,6 +486,57 @@ function msd.stop(argv, i, ctx)
   return true
 end
 
+local usb = {
+  PRIORITY = { "status" },
+  ARGS = { route = { "bmc" } },
+  VALUES = {},
+  NODES = true,
+}
+usb.status = show_status
+usb.DEFAULT = show_status
+
+-- one node after the other, stops at the first error
+local function usb_switch(ctx, list, fn, say)
+  for _, n in ipairs(list) do
+    local r, e = fn(n)
+    if not r then return nil, e end
+    out("%s%s", say(r), ctx.dry and r.changed and " (dry run)" or "")
+  end
+  return true
+end
+
+function usb.route(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { flags = { "bmc" }, table = usb, action = "route" })
+  if not opts then return nil, e end
+  if not opts.bmc then return err("usb route: give the target: bmc") end
+  local list, le = nodes_given(ctx, "usb route")
+  if not list then return nil, le end
+  local u = ctx.ops.p.usb
+  if u and u.mux and #list > 1 then
+    return err(string.format("usb route: %s routes one node at a time (USB mux), give one node",
+      ctx.ops.p.model))
+  end
+  return usb_switch(ctx, list, function(n) return ctx.ops:usb_route(n, "bmc") end, function(r)
+    local what = r.hub and " (the hub: nodes 1-4)" or ""
+    if not r.changed then return string.format("node%d: usb to bmc%s (unchanged)", r.node, what) end
+    return string.format("node%d: usb to bmc%s (%s)", r.node, what, table.concat(r.actions, ", "))
+  end)
+end
+
+function usb.release(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { table = usb, action = "release" })
+  if not opts then return nil, e end
+  local list, le = nodes_given(ctx, "usb release")
+  if not list then return nil, le end
+  return usb_switch(ctx, list, function(n) return ctx.ops:usb_release(n) end, function(r)
+    if r.changed then
+      return string.format("node%d: usb released (%s)", r.node, table.concat(r.actions, ", "))
+    end
+    if r.other then return string.format("node%d: not routed, node%d is (unchanged)", r.node, r.other) end
+    return string.format("node%d: not routed (unchanged)", r.node)
+  end)
+end
+
 local inventory = {
   PRIORITY = { "show" },
   ARGS = {},
@@ -543,12 +603,13 @@ function inventory.DEFAULT(argv, i, ctx)
 end
 
 local node = {
-  PRIORITY = { "status", "power", "msd", "inventory" },
+  PRIORITY = { "status", "power", "msd", "inventory", "usb" },
   NODES = true,
   DEFAULT_NODES = true,
   power = power,
   msd = msd,
   inventory = inventory,
+  usb = usb,
 }
 node.status = show_status
 

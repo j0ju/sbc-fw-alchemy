@@ -760,6 +760,108 @@ function ops:msd_status(n)
   return nil, routing
 end
 
+-- the lines that link node n's USB to the BMC (node device, BMC host):
+-- the switch to the BMC (v2.5: the hub's upstream, all nodes), USB-A port
+-- power off (v2.4), the mux to n (v2.4), node 1 from its USB-A port to the
+-- hub (v2.5, n = 1); step(desc, ok, err) raises on an error
+function ops:route_bmc_lines(n, step)
+  local u = self.p.usb
+  step(nil, self.hal.gpio_set_lines(u.route.chip, { { u.route.line, u.route.bmc } }))
+  if u.port_power then
+    step("usb to bmc", self.hal.write(u.port_power, "disabled"))
+  else
+    step("usb to bmc", true)
+  end
+  if u.mux then
+    local mux = {}
+    for i, l in ipairs(u.mux.lines) do mux[i] = { l, u.mux.nodes[n][i] } end
+    step(string.format("usb mux node%d", n), self.hal.gpio_set_lines(u.mux.chip, mux))
+  end
+  local src = u.node1_source
+  if src and src.node == n then
+    local t = {}
+    for i, l in ipairs(src.lines) do t[i] = { l, src.hub[i] } end
+    step(string.format("node%d usb to the hub", n), self.hal.gpio_set_lines(src.chip, t))
+  end
+end
+
+local function usb_unsupported(self, what)
+  return nil, { errmsg = string.format("%s: not available on %s%s", what, self.p.model,
+    self.p.usb and " yet" or ""), exitcode = 2 }
+end
+
+-- node n's USB to the BMC, the node as USB device (its running OS can offer
+-- a gadget: network, serial, storage), the BMC as host; power and boot pin
+-- untouched. v2.4: the mux to n, every node's role device (one link at a
+-- time: refused while another node is in msd); v2.5: the hub to the BMC,
+-- which moves all four nodes. Returns { node, changed, actions, hub } |
+-- nil, err
+function ops:usb_route(n, target)
+  local u = self.p.usb
+  if not u or target ~= "bmc" then return usb_unsupported(self, "usb route " .. tostring(target)) end
+  local all, routing = self:msd_all()
+  if not routing then return nil, { errmsg = "USB routing: cannot read the lines", exitcode = 2 } end
+  local other, oerr = self:msd_other(n, all)
+  if other then return nil, oerr end
+  local r = { node = n, actions = {}, hub = u.hub and true or nil }
+  -- what is already as wanted
+  local done = routing.to == "bmc"
+  if u.port_power then done = done and routing.port_power == "disabled" end
+  if u.mux then done = done and routing.node == n end
+  if u.node1_source and u.node1_source.node == n then done = done and routing.node1 == "hub" end
+  local roles = {}
+  if u.device_line then
+    for m = 1, self.p.nodes do
+      if routing.nodes[m].device ~= 1 then roles[#roles + 1] = { u.device_line:format(m), 1 } end
+    end
+  end
+  if done and #roles == 0 then return r end
+  local ok, perr = pcall(function()
+    local function step(desc, sok, serr)
+      if not sok then error(serr) end
+      if desc then r.actions[#r.actions + 1] = desc end
+    end
+    self:route_bmc_lines(n, step)
+    if #roles > 0 then step("role device", self.hal.gpio_set_lines(nil, roles)) end
+  end)
+  if not ok then
+    return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
+  end
+  r.changed = true
+  return r
+end
+
+-- v2.4: node n's USB link released: the mux off (no node has a link), the
+-- USB-A port power off; only if n is the node in the mux, not for a node
+-- in msd (msd stop). v2.5: not available (the hub keeps every node).
+-- Returns { node, changed, actions, other = m (another node is routed) }
+function ops:usb_release(n)
+  local u = self.p.usb
+  if not (u and u.mux and u.mux.release) then return usb_unsupported(self, "usb release") end
+  local all, routing = self:msd_all()
+  if not routing then return nil, { errmsg = "USB routing: cannot read the lines", exitcode = 2 } end
+  if all[n] then
+    return nil, { errmsg = string.format("node%d is in msd: bmcli node msd stop %d", n, n), exitcode = 2 }
+  end
+  local r = { node = n, actions = {} }
+  if routing.node ~= n then
+    r.other = routing.node
+    return r
+  end
+  local lines = {}
+  for i, v in pairs(u.mux.release) do lines[#lines + 1] = { u.mux.lines[i], v } end
+  local ok, e = self.hal.gpio_set_lines(u.mux.chip, lines)
+  if not ok then return nil, e end
+  r.actions[#r.actions + 1] = "mux off"
+  if u.port_power and routing.port_power ~= "disabled" then
+    ok, e = self.hal.write(u.port_power, "disabled")
+    if not ok then return nil, e end
+    r.actions[#r.actions + 1] = "port power off"
+  end
+  r.changed = true
+  return r
+end
+
 -- node n into USB boot towards the BMC, its storage as block devices on
 -- the BMC (/dev/sdX, linked as /dev/nodeN/<name> by the mdev hook).
 -- RK1 (maskrom: RK1 storage gadget or usbplug, rockusb) and CM4 (rpiboot:
@@ -799,23 +901,7 @@ function ops:msd(n)
     if r.already then return end
     local off, oerr = self:power_set(n, "off")
     step(off and off.changed and "power off" or nil, off, oerr)
-    step(nil, self.hal.gpio_set_lines(u.route.chip, { { u.route.line, u.route.bmc } }))
-    if u.port_power then
-      step("usb to bmc", self.hal.write(u.port_power, "disabled"))
-    else
-      r.actions[#r.actions + 1] = "usb to bmc"
-    end
-    if u.mux then
-      local mux = {}
-      for i, l in ipairs(u.mux.lines) do mux[i] = { l, u.mux.nodes[n][i] } end
-      step(string.format("usb mux node%d", n), self.hal.gpio_set_lines(u.mux.chip, mux))
-    end
-    local src = u.node1_source
-    if src and src.node == n then
-      local t = {}
-      for i, l in ipairs(src.lines) do t[i] = { l, src.hub[i] } end
-      step(string.format("node%d usb to the hub", n), self.hal.gpio_set_lines(src.chip, t))
-    end
+    self:route_bmc_lines(n, step)
     -- v2.4: every node a device, only node n with the boot pin (one goes
     -- through the mux); on a hub only node n, the others may be in msd
     local lines = {}
