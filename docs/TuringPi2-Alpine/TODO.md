@@ -29,8 +29,9 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
     * `msd`: `tpi advanced -n N msd` -> `bmcli node msd start N`
     * `extusb`, `intusb`, `otg` (`tpi usb -n N device|host [-b]`: node as
       USB device to the USB-A port or to the BMC, node as host): bmcli has
-      no command for the USB routing alone yet, see the ideas `bmcli board
-      usb` and commands per revision in [bmcli/CLAUDE.md](bmcli/CLAUDE.md).
+      no command for the USB routing alone yet: the options per revision
+      and CLI proposals for `bmcli board usb` are in
+      [TuringPi2-USB-Routing.md](TuringPi2-USB-Routing.md).
       v2.4: one node via the mux, its role by `nodeN-usbotg-dev`; v2.5:
       every node on the hub to the BMC or the USB-C port, only node 1 to
       its USB-A port, no role line (but node 1's)

@@ -348,7 +348,10 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 - `bmcli board usb` (user idea, 12/2026): the USB routing alone (today the
   first line of every status view): v2.4 switch, mux, port power, the
-  usbotg-dev lines; v2.5 hub route, node 1 source, the hub's ports.
+  usbotg-dev lines; v2.5 hub route, node 1 source, the hub's ports. What
+  each revision can connect and three CLI options (recommended: links
+  declared by the board profile, `board usb link ...`):
+  `docs/TuringPi2-Alpine/TuringPi2-USB-Routing.md`.
 - Commands for one revision only (user idea, 12/2026), eg. v2.4: node USB
   to the USB-A port, node as USB host; v2.5: node 1 to its USB-A port, the
   hub to the USB-C port. The user wants them abstracted via the HAL later;

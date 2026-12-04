@@ -2,7 +2,8 @@
 
 An Alpine based BMC Linux for the Turing Machines Turing Pi 2 (v2.4, v2.5).
 Built from `images/turingpi2-alpine.Dockerfile.d/`; open items in
-[TODO.md](TODO.md).
+[TODO.md](TODO.md). USB of the nodes per board revision:
+[TuringPi2-USB-Routing.md](TuringPi2-USB-Routing.md).
 
 ## Features
 
