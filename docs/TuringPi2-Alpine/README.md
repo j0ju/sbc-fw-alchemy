@@ -1,5 +1,29 @@
 # TuringPi2 - Alpine
 
+An Alpine based BMC Linux for the Turing Machines Turing Pi 2 (v2.4, v2.5).
+Built from `images/turingpi2-alpine.Dockerfile.d/`; open items in
+[TODO.md](TODO.md).
+
+## Features
+
+ * It runs from the SD card (NAND: see `NAND` below).
+ * Credentials are the same as for the original firmware.
+ * Node control with `bmcli` (power, USB boot/storage of RK1 and CM4,
+   state over BMC reboots) instead of bmcd/tpi, which are no longer in the
+   image: see [bmcli/README.md](bmcli/README.md).
+ * Network
+   * VLANs and bonding are supported, VLANs tested
+   * VLANs with proper isolation, tagged and untagged on ge0/1 and
+     node1/2/3/4
+   * if DHCPv4 does not work, access per default via the link local
+     addresses fe80::bc and 169.254.23.14
+   * the config below `/etc/network/interfaces.d` is structured so that
+     external programs (like a BMC daemon) can modify it easily
+ * Logging: busybox sysklogd and klogd locally; a rsyslog config for remote
+   logging is prepared (this cascade gives a properly formatted syslog with
+   hostname fields), see Logging below.
+ * The config in `/etc` is maintained via etckeeper.
+
 ## Quickstart / Making of
 
  * It compiles the kernel via buildroot from official sources with a slighly different config.
@@ -23,17 +47,23 @@ minicom 1
 ```
 The same would haben with node2,n3,4 for the other nodes.
 
-Note: output and input of the serial is not garbled as per default the serial API in bmcd is wrapped/disabled so it does not interfere.
+Note: nothing else reads the node UARTs (no bmcd), so input and output are
+not garbled; the `bmc` service only sets their line settings at boot.
 Idea: The otherway around it would allow eg gotty or similar to be used as web terminal server.
 
 ### `pwr`, `on`, `off`, `msd`
 
-These handy wrappers allow doing some node operations, wrapping tpi functionality, but quicker accessible.
+Short wrappers for node operations. `pwr`, `on`, `off` call `bmcli node
+power` (one multicall script); `bmcli` (or `Node`, the same as `bmcli
+node`) does all of it and more, see [bmcli/README.md](bmcli/README.md).
 
- * `pwr - Display current node status
- * `on NODE` - where node is [1234] eg. `on 1`
- * `off NODE`
- * `msd NODE` - pwrs the node on, an puts it into USB Boot/USB Storage mode
+ * `pwr` - display the current node status
+ * `on NODES` - NODES 1..4, lists, ranges or all, eg. `on 1`, `on 1,3`
+ * `off NODES`
+ * `pwr MODE NODES [MODE NODES ...]` - MODE on, off, reset, shutdown;
+   left to right, eg. `pwr off 3 on 3` power cycles node 3
+ * `msd NODE` - still calls tpi (gone), use `bmcli node msd start NODE`:
+   the node's storage as block devices on the BMC (`/dev/nodeN/...`)
 
 ### `flash`
 `flash` flashes an image file to a node.
@@ -52,7 +82,7 @@ so that rootfs can be something different than ext4 (eg f2fs, btrfs, ...).
 
 This uses alpine openrc, with per default
  * ssh
- * bmcd
+ * bmc (`bmcli board sync` at boot, see [bmcli/README.md](bmcli/README.md))
  * avahi
 enabled.
 
@@ -138,7 +168,6 @@ More VLANs are possible.
 
 ### Logging
 
- * bmcd logs to /tmp/bmcd.DATE.log and rotates itself(?), ramdisk?
  * syslog and kernel log goes to busybox log ringbuffer of 256k.
  * central logging can be enabled via rsyslog.
 
@@ -186,4 +215,5 @@ I prefer to put my images and content below:
 
 ## Known Issues
 
- * BMC OTA for now will not work or migh even break the system. Don't use it.
+ * The OTA update of the original firmware (bmcd web UI, tpi) is not
+   available; update with `OS update` or `MMC update` (see `MMC`).

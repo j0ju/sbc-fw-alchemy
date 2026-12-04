@@ -1,3 +1,8 @@
+# TuringPi2 - Alpine: TODO
+
+Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
+(/) done, (-) dropped.
+
 * (/) default netconfig
     * (/) split config for easier modification by tools (was: bmcd; now
       bmcli, if it ever configures the switch)
@@ -8,7 +13,7 @@
     * dhcpv6 ?
     * VLANs on the switch ports: `interfaces.d/ge0`, `ge1` say "adopted by
       bmcd"; bmcd is gone. Who sets them now (by hand, bmcli)? See also the
-      rescue boot idea (isolated VLAN) in `docs/TuringPi2-Alpine/bmcli/CLAUDE.md`
+      rescue boot idea (isolated VLAN) in [bmcli/CLAUDE.md](bmcli/CLAUDE.md)
 * logging
     * (/) local logging
     * if remote logging is wanted start rsyslogd with templated config
@@ -25,7 +30,7 @@
     * `extusb`, `intusb`, `otg` (`tpi usb -n N device|host [-b]`: node as
       USB device to the USB-A port or to the BMC, node as host): bmcli has
       no command for the USB routing alone yet, see the ideas `bmcli board
-      usb` and commands per revision in `docs/TuringPi2-Alpine/bmcli/CLAUDE.md`.
+      usb` and commands per revision in [bmcli/CLAUDE.md](bmcli/CLAUDE.md).
       v2.4: one node via the mux, its role by `nodeN-usbotg-dev`; v2.5:
       every node on the hub to the BMC or the USB-C port, only node 1 to
       its USB-A port, no role line (but node 1's)
@@ -37,12 +42,14 @@
     * `RK1-Boot-from-eMMC`: only calls `on`, works; check that U-Boot's
       `autoboot:` prompt still reaches the console in time
     * `SN`: no change
-  * bmcd leftovers to remove or reword: `README.md` (bmcd, tpi, WebIF),
-    `Dockerfile.seed` (commented bmcd tarball), `273_seed_config.sh`
+  * bmcd leftovers to remove or reword: `Dockerfile.seed` (commented bmcd tarball), `273_seed_config.sh`
     (commented `rc-update add bmcd`), `100_install_rpiboot.sh` and
     `100_install_rkdevloptool.sh` ("install bmcd" comment), `Makefile.ext`
     (bmcd tarball target, `build_bmcd.sh`); `interfaces.d/ge0`, `ge1` see
     VLANs above
+* [README.md](README.md): `flash IMG NODE` is documented, the image has
+  `FlashNode` (other options); `PatchNode`, `BootToRam` still "TBD"; check
+  `MMC` against `OS` (both in the overlay recipe)
 * (/) chrony
   * start with no ressource and add them dynamically via chronyc ?
 * add basic firewall (iptables is installed, no rules: all ACCEPT)
@@ -66,4 +73,4 @@
 * bmcli: next steps (shorter msd waits: done; TuringPi2 v2.5: done, tested
   on v2.4 and v2.5.1 boards) and ideas (big image with the gadget blobs,
   remote API client, rescue boot) are in
-  `docs/TuringPi2-Alpine/bmcli/CLAUDE.md`, "Next" and "Ideas, not done"
+  [bmcli/CLAUDE.md](bmcli/CLAUDE.md), "Next" and "Ideas, not done"
