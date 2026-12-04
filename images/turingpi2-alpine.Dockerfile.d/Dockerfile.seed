@@ -25,3 +25,4 @@ RECIPE alpine/sshd
 RECIPE alpine/chronyd
 RECIPE alpine/SBC+kexec
 RECIPE alpine/cleanup.unlink-overloaded-busybox-applets
+RECIPE alpine/bird
