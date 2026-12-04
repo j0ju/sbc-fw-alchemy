@@ -85,7 +85,9 @@ umask 022
   RKBIN_REPO="${RKBIN_REPO:-https://github.com/rockchip-linux/rkbin.git}"
   RKBIN_DDR="${RKBIN_DDR:-rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin}"
   RKBIN_BL31="${RKBIN_BL31:-rk3588_bl31_v1.56.elf}"
-  BOOTARGS="${BOOTARGS:-earlycon quiet maxcpus=4 ums.devices=auto ums.ro=0 ums.settle=1}"
+  # usb_storage.delay_use=0: a USB disk on the node is scanned at once, not
+  # 1 s after it was found
+  BOOTARGS="${BOOTARGS:-earlycon quiet maxcpus=4 ums.devices=auto ums.ro=0 ums.settle=1 usb_storage.delay_use=0}"
 
   # DRAM layout, see above
   KERNEL_FIT_ADDR=0x00200000
