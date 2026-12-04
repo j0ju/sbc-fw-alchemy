@@ -289,17 +289,22 @@ disk:
 ```
 # bmcli node msd
 USB: to the BMC, node3 selected (USB-A port power disabled)
+
 NODE  POWER    USB    BOOT MSD
 node1 off      device 0    -
 node2 off      device 0    -
 node3 on       device 0    rpiboot 0a5c:0104, 2 disks
 node4 off      device 0    -
 
-node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000…, config ACM+MSD;rev=d03141;mem=…;model=…
-NODE  DEV       NAME       SIZE      USB ID     LINK                 MODEL
-node3 /dev/sda  mmcblk0    63.9 GB   0a5c:0104  /dev/node3/mmcblk0   mmcblk0
-node3 /dev/sdb  sda        500.1 GB  0a5c:0104  /dev/node3/sda       sda
+node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000…, config ACM+MSD;rev=d03141;mem=…;mac=…;model=…
+NODE  DEV       NAME       BUS  SIZE      USB ID     LINK                 MODEL
+node3 /dev/sda  mmcblk0    mmc  63.9 GB   0a5c:0104  /dev/node3/mmcblk0   mmcblk0
+node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  /dev/node3/sda       sda
 ```
+
+* `BUS` the bus of the disk on the node: `mmc` (eMMC, SD card), `sata`,
+  `nvme`, `usb` (a USB disk on the node); only from a storage gadget, `-`
+  else.
 
 * `USB:` the USB switch (`USB_SWITCH`: to the BMC or the USB-A port), the
   node selected in the mux (`USB_SEL`/`USB_OE` lines), the USB-A port power.
@@ -334,8 +339,8 @@ have one, after the status table:
 ```
 # bmcli node inventory
 NODE  TYPE   CHIP    RAM    SERIAL            MAC               DISKS                        COLLECTED
-node1 RK1    RK3588  32GB   ef596deff4327bc0  0a:0d:e6:38:df:54 mmcblk0:31.3GB               2026-12-03T15:20:36Z
-node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB,sda:500.1GB   2026-12-03T14:33:56Z
+node1 RK1    RK3588  32GB   ef596deff4327bc0  0a:0d:e6:38:df:54 mmcblk0:31.3GB:mmc           2026-12-03T15:20:36Z
+node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB:mmc,sda:500.1GB:sata 2026-12-03T14:33:56Z
 ```
 
 | key | CM4 (storage gadget) | RK1 (storage gadget) | RK1 (usbplug) |
@@ -346,7 +351,7 @@ node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB,s
 | `mac` | `mac=` of the configuration string: `local-mac-address` of the device tree's `ethernet0` (set by the firmware from the OTP) | same (set by U-Boot, locally administered); both the MAC the node's own OS uses (tested: CM4 DHCP lease, RK1 learned by the switch) | not available |
 | `model`, `revision` | `/proc/cpuinfo` of the gadget | `model=` (device tree), - | - |
 | `flash` | - | - | `rkdeveloptool rfi` (eg. `eMMC SAMSUNG 29820 MB`) |
-| `disks` | `<name>:<size>` of every disk | same | same |
+| `disks` | `<name>:<size>:<bus>` of every disk; bus `mmc`, `sata`, `nvme` or `usb`, from the inquiry revision of the gadget's disk (the disk's sysfs path on the node; an older gadget has `msd` there: no bus) | same | `<name>:<size>` |
 | `inventory` | UTC time of collection | same | same |
 
 With the usbplug loader `rkdeveloptool` only works while the `rockusb`

@@ -705,14 +705,14 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect "USB: hub 2-1 to the BMC, node 1 on the hub"
     expect "node1 on       -      0    rockusb 1d6b:0104, 1 disk"
     expect "node3 on       -      0    rpiboot 0a5c:0104, 2 disks"
-    expect "node1 /dev/sda  mmcblk0    31.3 GB   1d6b:0104"
-    expect "node3 /dev/sdf  sda        500.1 GB  0a5c:0104"
+    expect "node1 /dev/sda  mmcblk0    mmc  31.3 GB   1d6b:0104"
+    expect "node3 /dev/sdf  sda        sata 500.1 GB  0a5c:0104"
     run 0 node msd status 3
     expect "node3 /dev/sde  mmcblk0"
     expect_not "/dev/sda "
     # inventory of a node while another is in msd: no refusal
     run 0 node inventory 3
-    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:63.9GB,sda:500.1GB"
+    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:63.9GB:mmc,sda:500.1GB:sata"
     run 0 node msd 3
     expect "node3: msd already, /dev/sde mmcblk0 63.9 GB, /dev/sdf sda 500.1 GB (rpiboot)"
     run 0 node msd stop 1,3
@@ -778,8 +778,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect "node3 on       device 0    rpiboot 0a5c:0104, 2 disks"
     expect "node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000a1b2c3d4, config ACM+MSD;rev=d03141"
     expect "node1 off      device 0    -"
-    expect "node3 /dev/sda  mmcblk0    63.9 GB   0a5c:0104  -                    mmcblk0"
-    expect "node3 /dev/sdb  sda        500.1 GB  0a5c:0104  -                    sda"
+    expect "node3 /dev/sda  mmcblk0    mmc  63.9 GB   0a5c:0104  -                    mmcblk0"
+    expect "node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  -                    sda"
     run 0 -v node
     expect "node3 on       on    1   device 0    rpiboot"
     run 0 node msd status 3
@@ -799,7 +799,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     run 0 node msd status 1
     expect "node1 on       device 0    rockusb 2207:350b, 1 disk"
     expect "node1: USB 2207:350b, RockChip / USB-MSC, serial rockchip"
-    expect "node1 /dev/sda  mmcblk0    31.3 GB   2207:350b  -                    Rockusb device"
+    expect "node1 /dev/sda  mmcblk0    -    31.3 GB   2207:350b  -                    Rockusb device"
     run 0 node msd stop 1
   fi
   #--- msd NODE: start; inventory
@@ -829,7 +829,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     : > "$tmp/msg64.bin"
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node msd 3
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory 3
-    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:63.9GB,sda:500.1GB"
+    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:63.9GB:mmc,sda:500.1GB:sata"
     run 0 -v node 3
     expect "node3 on       on    1   device 0    rpiboot"
     run 2 node inventory 1
@@ -838,7 +838,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     mock sata 3 0
     run 0 -v node inventory
     expect "node1 RK1    RK3588  -      -                 -                 mmcblk0:31.3GB"
-    expect "node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB,sda:500.1GB"
+    expect "node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0:63.9GB:mmc,sda:500.1GB:sata"
     expect_file "$BMCLI_STATE_CACHE" "node3_mac=e4:5f:01:a1:b2:c3"
     expect "node2 -      -       -      -                 -"
     run 0 -v node inventory
@@ -875,7 +875,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     mock sata 1 1
     mock clear
     BMCLI_RK1_GADGET="$tmp/RK1.mass-storage-gadget64.bin" run 0 -v node inventory 1
-    expect "node1: RK1 RK3588, RAM 16GB, serial 8f3c2a1b5d6e7f80, disks mmcblk0:31.3GB,nvme0n1:2000.4GB"
+    expect "node1: RK1 RK3588, RAM 16GB, serial 8f3c2a1b5d6e7f80, disks mmcblk0:31.3GB:mmc,nvme0n1:2000.4GB"
     expect "I: node1: Turing Machines RK1, RK3588"
     if mock log | grep -q "rkdeveloptool db $tmp/RK1.mass-storage-gadget64.bin"; then ok; else
       current="inventory: RK1 gadget loaded"; fail "$(mock log | grep rkdeveloptool)"; fi

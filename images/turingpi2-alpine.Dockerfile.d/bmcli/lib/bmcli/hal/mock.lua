@@ -184,6 +184,7 @@ local function usb_remove(w, n)
     w.files[k .. "/size"] = nil
     w.files[k .. "/device/vendor"] = nil
     w.files[k .. "/device/model"] = nil
+    w.files[k .. "/device/rev"] = nil
     if w.realpaths then w.realpaths[k] = nil end
   end
   w.usb[n] = nil
@@ -357,7 +358,8 @@ local function add_intf(w, n, i, class)
   w.files[d .. "/bInterfaceClass"] = class .. "\n"
 end
 
-local function add_disk(w, n, vendor, model, sectors, lun)
+-- rev: the inquiry revision (storage gadgets: the bus)
+local function add_disk(w, n, vendor, model, sectors, lun, rev)
   lun = lun or 0
   local disk = disk_path(w, n, lun)
   w.realpaths = w.realpaths or {}
@@ -369,6 +371,7 @@ local function add_disk(w, n, vendor, model, sectors, lun)
   w.files[disk .. "/size"] = sectors .. "\n"
   w.files[disk .. "/device/vendor"] = vendor .. "\n"
   w.files[disk .. "/device/model"] = model .. "\n"
+  w.files[disk .. "/device/rev"] = (rev or "msd ") .. "\n"
 end
 
 -- the nodes whose USB boot device is a Rockusb one (maskrom, usbplug)
@@ -413,9 +416,9 @@ function hal.exec(argv)
         w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
         usb_strings(w, n, "msg64")
         add_intf(w, n, 2, "02") -- ACM, not a disk
-        add_disk(w, n, "mmcblk0 ", "                ", 124735488)
+        add_disk(w, n, "mmcblk0 ", "                ", 124735488, 0, "mmc ")
         -- a SATA disk on the node (the CM4 slot with the SATA controller)
-        if w.sata and w.sata[n] then add_disk(w, n, "sda     ", "                ", 976773168, 1) end
+        if w.sata and w.sata[n] then add_disk(w, n, "sda     ", "                ", 976773168, 1, "sata") end
       else
         w.files[devdir(w, n) .. "/idProduct"] = "0001\n"
         usb_strings(w, n, "msd")
@@ -454,7 +457,8 @@ function hal.exec(argv)
       w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
       usb_strings(w, n, "rk1gadget")
       add_intf(w, n, 2, "02") -- ACM, not a disk
-      add_disk(w, n, "mmcblk0 ", "                ", 61071360)
+      add_disk(w, n, "mmcblk0 ", "                ", 61071360, 0, "mmc ")
+      -- an older gadget: "msd" in the revision, no bus
       if w.sata and w.sata[n] then add_disk(w, n, "nvme0n1 ", "                ", 3907029168, 1) end
       save()
       return 0, "Downloading bootloader succeeded.\n"

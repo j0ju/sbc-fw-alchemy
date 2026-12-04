@@ -413,12 +413,12 @@ function print_status(ctx, list)
       if #m.disks == 0 then
         out("node%d: no disk yet", m.node)
       else
-        out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "NODE", "DEV", "NAME", "SIZE", "USB ID", "LINK", "MODEL")
+        out("%-5s %-9s %-10s %-4s %-9s %-10s %-20s %s", "NODE", "DEV", "NAME", "BUS", "SIZE", "USB ID", "LINK", "MODEL")
         for _, d in ipairs(m.disks) do
           local link = d.node_name and string.format("/dev/node%d/%s", m.node, d.node_name)
           if link and not ctx.ops.hal.exists(link) then link = nil end
-          out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
-            human(d.size), d.id, fmt(link), fmt(d.model))
+          out("%-5s %-9s %-10s %-4s %-9s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
+            fmt(d.bus), human(d.size), d.id, fmt(link), fmt(d.model))
         end
       end
     end

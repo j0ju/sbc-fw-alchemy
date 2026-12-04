@@ -493,10 +493,13 @@ function ops:usbboot_device(n)
 end
 
 -- the block devices of a USB boot driver, by the USB ids they hang off,
--- sorted by name: { name, dev, size (bytes), model, id, node_name }
+-- sorted by name: { name, dev, size (bytes), model, id, node_name, bus }
+-- bus: usb, sata, nvme, mmc from a storage gadget (its inquiry revision),
+-- else nil
 -- node_name: what the node calls it (the gadget's inquiry name, sanitised
 -- as the mdev hook does, else the driver's node_name)
 -- n: only those on the node's hub port (v2.5)
+local BUSES = { usb = true, sata = true, nvme = true, mmc = true }
 function ops:usbboot_disks(drv, n)
   local base = self.p.block
   local port = self:node_port(n)
@@ -508,13 +511,16 @@ function ops:usbboot_disks(drv, n)
       local vendor = self.hal.read(base .. "/" .. b .. "/device/vendor") or ""
       local model = self.hal.read(base .. "/" .. b .. "/device/model") or ""
       local node_name = drv.node_name
+      local bus
       if has(drv.named, id) then
+        bus = trim(self.hal.read(base .. "/" .. b .. "/device/rev") or "")
+        bus = BUSES[bus] and bus or nil
         -- the gadget's name: vendor (8 bytes) + product, padding removed
         model = vendor:gsub("\n$", "") .. model:gsub("\n$", "")
         node_name = nonempty((trim(model) or ""):gsub("[^%w_.-]", "_"))
       end
       list[#list + 1] = { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512, id = id,
-        model = nonempty(trim(model)) or nonempty(trim(vendor)), node_name = node_name }
+        model = nonempty(trim(model)) or nonempty(trim(vendor)), node_name = node_name, bus = bus }
     end
   end
   table.sort(list, function(x, y) return x.name < y.name end)
@@ -1292,7 +1298,8 @@ function ops:inventory(n)
   end
   local d = {}
   for _, x in ipairs(m.disks) do
-    d[#d + 1] = string.format("%s:%s", x.node_name or x.name, x.size and string.format("%.1fGB", x.size / 1e9) or "?")
+    d[#d + 1] = string.format("%s:%s%s", x.node_name or x.name, x.size and string.format("%.1fGB", x.size / 1e9) or "?",
+      x.bus and (":" .. x.bus) or "")
   end
   inv.disks = table.concat(d, ",")
   inv.inventory = os.date("!%Y-%m-%dT%H:%M:%SZ")
