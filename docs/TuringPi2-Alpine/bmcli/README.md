@@ -39,7 +39,7 @@ bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 
 bmcli node msd stop 1
 bmcli node inventory 1 3        # what is in the slots: boots them into msd
 bmcli node inventory            # the stored inventory
-bmcli board                     # board and node status
+bmcli board                     # board, boot (kexec or u-boot), node status
 bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
 bmcli board restore             # apply saved state, see below
@@ -130,12 +130,70 @@ other. Only a node whose rail is on is cycled (on or partial); a node that
 is off stays off (`unchanged`). Not clean: the module loses power at once,
 use `power shutdown` first if it still reacts.
 
+### How the BMC was started: kexec or U-Boot
+
+The kexec-load hook writes `/chosen/bmc-kexec` (the epoch second it loaded
+the kernel) into the DT it hands over; U-Boot's DT never has it. `bmcli
+board` prints `boot: kexec, loaded ...` or `boot: u-boot (no kexec
+marker)`, `hw-poc.sh snapshot` a `### boot` line and `after` both.
+
+Checked on a v2.5.1 board with a kexec reboot (BMC back on SSH after
+52 s): latch shadow, regulators, en lines and the status were the same;
+the RK1 OS in node 4 and the CM4 storage gadget in node 3 kept running
+(their uptimes, the gadget's read over its ACM console, went on). The
+same with nodes 3 and 4 both in msd, read on their serial consoles
+(`hw-poc.sh before "3=msd 4=msd"`). The gadgets even stayed enumerated;
+the mdev hook links their disks again from the hub port.
+
+### v2.5: rails inherited through the latch, USB boot lines
+
+On v2.5 the rails and en lines go through a latch that keeps its state over
+a BMC reset. The kernel then reads such a rail as `disabled` although the
+node has power (`preserve-boot-state`), and writing `disabled` would do
+nothing. bmcli reads the rail from the latch shadow word as well
+(`/sys/bus/platform/devices/gpio-latch/shadow`, the bit of the line the
+regulator `slotN` holds): `-v` shows `on*` in `RAIL`, `board sync` (run by
+the `bmc` service at boot) enables the regulator ("adopted", no physical
+change), `power on|off` does the same first. A node with rail on and en 0
+is `partial`; `power shutdown` of a partial node whose switch port link is
+up (an RK1 running after a BMC reset) releases en and presses it, instead
+of cutting the rail.
+
+The USB boot lines (`nodeN-rpiboot`) are inputs after a BMC boot and read
+asserted on v2.5 (a CM4 would then boot from USB): `board sync` and
+`power on` drive an undriven one to 0, as bmcd does when it starts.
+
+### Config: HAL and board
+
+`/etc/bmcli/bmcli.conf` (`BMCLI_CONF` for another file), `key=value`:
+`hal=linux|mock` (how bmcli reaches the board), `board=v2_4|v2_5` (instead
+of detecting the revision from the device tree). The environment wins
+(`BMCLI_HAL`, `BMCLI_BOARD`); without either, `linux` and the detected
+board. `bmcli -v board` names both.
+
 ### Node storage on the BMC: `msd`
 
 Like `tpi advanced msd` (bmcd). `bmcli node msd 3` (= `msd start 3`) puts
 node 3 into msd, `bmcli node msd` (= `msd status`) shows it. One node at a
-time (the USB mux): `msd` fails while another node is in msd; the same node
-again only adds what is missing. For an RK1 or a CM4 on a v2.4 board:
+time on v2.4: its USB mux routes one node to the BMC. So `msd` takes one
+node (`msd 1 3`, `msd all` fail before anything is switched), and fails
+while another node is in msd or still starting it (`/run/bmcli/msd`, written
+first, names a node that is on); the same node again only adds what is
+missing. `inventory` of several nodes does them one after the other.
+
+v2.5 (tested 12/2026 on a v2.5.1 board: CM4 and RK1 in msd at once,
+`msd 3` 18.9 s, `msd 4` 14.3 s): every node is a USB device on its port of
+the hub (GL850G `05e3:0608`, node N on port N, eg. `2-1.3`), the hub goes to
+the BMC or the USB-C port (`USB_SWITCH_V2_5`, PG2), node 1 to the hub or its
+own USB-A port (PG0, PG1). Several nodes can be in msd at once:
+`msd start 1,3` does them one after the other, `msd stop all` stops them.
+`rpiboot -p <port>` boots only the node's CM4. `rkdeveloptool` talks to one
+Rockusb device at a time: an RK1 in msd with the usbplug loader (no storage
+gadget) blocks the next RK1 (`msd` fails, naming the node to stop); with the
+RK1 storage gadget there is no Rockusb device left, so the next one loads.
+
+For an RK1 or a CM4 on a v2.4 board (v2.5: no mux, no USB-A port power,
+only the node's own boot pin):
 
 1. node off, its USB routed to the BMC (USB mux, `USB_SWITCH`, USB-A port
    power off), USB device mode and the boot pin (`nodeN-rpiboot`) set,
@@ -156,8 +214,8 @@ again only adds what is missing. For an RK1 or a CM4 on a v2.4 board:
      (`rk1-mass-storage-gadget64.build.sh` in `images/turingpi2-alpine.Dockerfile.d`:
      Armbian's kernel sources if an Armbian RK1 build left them in `input/`,
      else a pinned kernel.org release, cross compiled), about 11 MB, copy it
-     to `/mmc/RK1/`; `db` 2.5 s, power on to disks about 16 s, `msd 1`
-     about 20 s in all (v2.4, RK1 without NVMe; 37 MB/s read).
+     to `/mmc/RK1/`; `db` 2.5 s, power on to disks about 14 s, `msd 1`
+     about 16 s in all (v2.4, RK1 without NVMe; 37 MB/s read).
    * RK1 otherwise: `rkdeveloptool db` loads the RK3588 SPL loader
      (usbplug, the one bmcd uses, `/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin`),
      the `rockusb` kernel module makes its eMMC a block device (vendor
@@ -178,8 +236,8 @@ again only adds what is missing. For an RK1 or a CM4 on a v2.4 board:
      (`cm4-mass-storage-gadget64.build.sh` and its `.d/init`: usbboot and
      busybox pinned; `pcie_aspm=off` in `cmdline.txt`: without it the
      ASM1061 SATA controller of node 3 panics the CM4 kernel in about 1 of
-     4 boots). Not in the image (11.7 MB), copy it to `/mmc/CM4/`; power on
-     to disks about 22 s (usbboot's own: 30 MB, 25 s; legacy msd: 15 s).
+     4 boots). Not in the image (11.7 MB), copy it to `/mmc/CM4/`; `msd 3` about
+     20 s with eMMC and SATA (usbboot's own: 30 MB, 25 s; legacy msd: 15 s).
      `/init` takes `ums.devices=`, `ums.ro=1`, `ums.wait=`, `ums.settle=`
      on the kernel command line.
    * CM4 otherwise: `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
@@ -196,7 +254,7 @@ bmcli: the code was not tested on hardware and was removed (12/2026, see
 
 ```
 # bmcli -t node msd 1
-node1: msd /dev/sda mmcblk0 31.3 GB (rockusb) 20250ms
+node1: msd /dev/sda mmcblk0 31.3 GB (rockusb) 14920ms
 # bmcli node msd stop 1
 node1: msd stopped (power off)
 # bmcli node msd 3
@@ -208,7 +266,12 @@ by the mdev hook `/etc/mdev.d/node-storage` (rule `sd[a-z][0-9]*` in
 `/etc/mdev.conf`, both from `350_bmcli_add_files.sh`), matched by the USB
 ids of the device the disk hangs off (`2207:350b` RK1, `0a5c:0001` CM4,
 `0a5c:0104` CM4 gadget and `1d6b:0104` RK1 gadget: named by their inquiry
-string, `p` before the partition number only after a digit):
+string, `p` before the partition number only after a digit). The node comes
+from the port of the node hub the disk hangs off (v2.5: port N is node N,
+from sysfs only, so also after a BMC reboot with nodes still in msd), else
+from `/run/bmcli/msd` (v2.4: `nodeN`, written by `msd start`, emptied by
+`msd stop`), else from `bmcli node`; `msd` returns once the links of the
+whole disks exist:
 
 ```
 /dev/node1/mmcblk0   -> ../sda
@@ -237,6 +300,10 @@ node3 /dev/sdb  sda        500.1 GB  0a5c:0104  /dev/node3/sda       sda
 
 * `USB:` the USB switch (`USB_SWITCH`: to the BMC or the USB-A port), the
   node selected in the mux (`USB_SEL`/`USB_OE` lines), the USB-A port power.
+  v2.5: `USB: hub 2-1 to the BMC, node 1 on the hub` (the hub shows only
+  while it is routed to the BMC; node 1 `on its USB-A port`), `USB` is `-`
+  (no `usbotg-dev` lines but node 1's, left alone as bmcd does), every node
+  in msd gets its own device and disk block.
 * per node: `USB` the `nodeN-usbotg-dev` line (`device` = the node's USB is a
   device, `host`), `BOOT` the `nodeN-rpiboot` line (USB boot pin), `MSD` the
   USB boot device of the node in msd (driver, USB id), its disks;
@@ -247,9 +314,8 @@ node3 /dev/sdb  sda        500.1 GB  0a5c:0104  /dev/node3/sda       sda
   those rows; the disks only if the
   node in msd is among them.
 
-`msd stop` switches the node off and releases the boot pin;
-`power on` then boots it from its eMMC again. Not yet: v2.5 (USB hub, other
-lines). A
+`msd stop NODES` switches the nodes off and releases the boot pin;
+`power on` then boots it from its eMMC again. A
 module that does not show up as a USB boot device within 15 s is left on in
 USB boot mode: `msd stop`.
 
@@ -418,8 +484,14 @@ Run it on each board revision.
    then `reboot`, then `tests/hw-poc.sh after`.
    * Keep the bmc service in `BMC_MODE=sync` for this test, so you see what the
      hardware keeps by itself.
-   * Set `POC_SSH_NODE<n>=root@<node>` for both runs. Then `after` also shows
-     whether a node was power cycled during the reboot, even briefly.
+   * Witnesses: `after` also shows whether a node was power cycled during
+     the reboot, even briefly, from the node's uptime. `N=msd` (instead of
+     `on`) puts node N in msd; its storage gadget has a shell on the node's
+     serial console (`/dev/ttySN`), the uptime is read there. After the
+     reboot the node is just on (msd is not kept, on v2.4 neither the USB
+     route), only the console tells whether the gadget still runs. Or set
+     `POC_UART_NODES="3 4"` (a shell on the console) or
+     `POC_SSH_NODE<n>=root@<node>` for both runs.
 7. Repeat step 6 with a cold boot (ATX off/on).
 8. Repeat step 6 with `BMC_MODE=restore` in `/etc/conf.d/bmc`
    and compare.

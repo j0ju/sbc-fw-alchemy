@@ -60,9 +60,16 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   usbotg-dev and rpiboot lines) and `ops:usbboot_disks()` (all disks of the
   node, `node_name` as the mdev hook names them). The mock has a second LUN
   for node 3 (`mockctl.lua sata 3 1`).
-- `msd NODE` = start, `msd` = status; one node at a time (`ops:msd`
-  refuses when `msd_status()` shows another node). All disks are waited for
-  (`wait_disks`: list stable 1.5 s). No export on the BMC gadget (removed
+- `msd NODE` = start, `msd` = status; v2.4: one node at a time (user,
+  12/2026: the USB mux routes one node to the BMC; v2.5 with its hub should
+  do several). `usb.msd_max = 1` in the v2.4 profile: the cli refuses
+  several nodes for `msd start` before switching anything; `ops:msd_other`
+  (msd, inventory) refuses when `msd_status()` shows another node, or the
+  run file `/run/bmcli/msd` names another node that is on (a start in
+  progress, claimed before anything is switched; a stale entry of a node
+  switched off is ignored). No real lock: two starts within milliseconds
+  could still race. Disks: `wait_disks` (as many as the gadget's storage
+  interfaces, else list stable 1.5 s). No export on the BMC gadget (removed
   12/2026, not tested on hardware; see Ideas).
 - `node inventory NODES` (`ops:inventory`): CM4 and RK1 data from the
   storage gadgets' USB strings (configuration `ACM+MSD;rev=;mem=;model=`
@@ -94,7 +101,28 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   (`serial#` from the OTP → DT `serial-number`). Tested on a v2.4 board, node 1
   (12/2026): serial, 32 GB, eMMC, 37 MB/s read on the BMC; `db` 2.45 s, power on
   to disk 15.8 s (PCIe3 link timeout ~1 s: node 1 has no NVMe now, its
-  Armbian sees none either), `msd 1` 20 s with bmcli's settle times.
+  Armbian sees none either), `msd 1` 20 s with bmcd's waits, 15–17 s since
+  the shorter waits (below).
+
+## Layers: hal, board, config (12/2026)
+
+- hal = how bmcli reaches the hardware (`hal/linux.lua` local sysfs and
+  GPIO, `hal/mock.lua` tests, `hal/dryrun.lua` wraps one; later
+  `hal/remote.lua` for an own API). board = which revision, as data:
+  `board/common.lua` (shared, the `profile`/`usb` helpers), `board/v2_4.lua`,
+  `board/v2_5.lua`; `board.lua` loads and detects them. Decided against a
+  hal per revision (user question, 12/2026): the two are independent axes,
+  a hal per revision would need linux-v2.4, linux-v2.5, remote-v2.4, ...
+  ops.lua branches only on profile data (`u.mux`, `u.hub`, `p.latch`).
+- Selection (`config.lua`): environment (`BMCLI_HAL`, `BMCLI_BOARD`), else
+  `/etc/bmcli/bmcli.conf` (`BMCLI_CONF`; `hal=`, `board=`, shipped all
+  commented out), else `linux` and the device tree model.
+- Power on/off is the same on both revisions (bmcd `set_power_node`: rail
+  `nodeN-power/state`, 100 ms, en line of the "nodes" aggregator); on v2.5
+  both go through the gpio-latch. Our kernel has bmc-firmware's
+  `patches/linux/tp2/power` (preserve-boot-state, latch shadow in SoC SRAM
+  across warm resets, `gpio-latch/shadow`, `shadow_valid` in sysfs). The
+  older image on the lab's v2.5.1 board (6.8.12) has neither file.
 
 ## kexec (services kexec-load and kexec, hooks in their conf.d)
 
@@ -197,7 +225,215 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   again in many power-ons since; kexec with no node powered is fine, so if it
   is a brown-out, it is at node power-on.
 
+## Next (12/2026, in this order)
+
+1. DONE (12/2026) msd: shorter waits, replaced by events where possible
+   (`board.lua` usb profile, `ops:msd`): `settle_ms` 2000 → 500 and only
+   if msd switched the node off (0 fails on RK1 and CM4, 250 works);
+   boot pin held until the USB boot device is there (not 1 s); disks: as
+   many as the gadget has mass storage interfaces (`ops:expected_disks`),
+   `disk_settle_ms` only as fallback; usb-storage `delay_use` 0 during msd;
+   the mdev hook takes the node from `/run/bmcli/msd` (written by msd,
+   emptied by msd stop) instead of `bmcli node` (0.5 s per event, in
+   parallel for disk and partitions: ~1.4 s), msd waits for the whole disk
+   links (`link_timeout_ms` 3000). `msd 1` (RK1) 20.2 → 14.9–16.7 s, CM4
+   19–22 s (spread on the node side), from on +0.5 s. Table in RK1-Storage-Gadget-PoC.md.
+   Not changed: `power reset` off time (2 s), shutdown waits.
+2. TuringPi2 v2.5: adapt bmcli. Done (12/2026), tested on a v2.5.1 board
+   (our image 35db43e, the new bmcli from /tmp, the new mdev hook bound
+   over the old one): power on/off/reset/shutdown and idempotence (CM4 in
+   node 3, RK1 in node 4), board sync (adopts, idempotent), msd of node 3
+   (CM4, eMMC + SATA, 18.9 s) and node 4 (RK1 gadget, eMMC + NVMe,
+   14.3 s) at the same time, inventory of both, inventory from off. Open:
+   the `bmc` service and the hook from a new firmware, a kexec reboot on
+   v2.5 (the board has no reset circuit: only with a console), the
+   rkdeveloptool conflict (mock only, one RK1 there). Hardware findings:
+   - Rails inherited through the latch: after a BMC reset the latch keeps
+     the rails (seen: debugfs `out hi` on slot3/slot4, shadow 0x1e7), the
+     regulators read `disabled` (preserve-boot-state flaw, see Board facts),
+     so `disabled` was a no-op. bmcli: `latch.rail_consumer`, rail from
+     the shadow bit of the line the regulator holds (`hal.gpio_consumers`,
+     gpioinfo; v2.5 slot1..4 = bits 4,2,3,1, v2.5.1 4,3,2,1), `on*`,
+     adopted by sync and power (write `enabled`, no physical change).
+     The kernel fix stays an idea (fixed.c syncing ena_gpio_state).
+   - en after that reset: deasserted for all nodes; the RK1 in node 4,
+     shut down before, came up again (en is its power button), the CM4 was
+     held off (en). `power shutdown` of a partial node with link up now
+     releases en and presses it (else it cut the rail of a running RK1).
+   - USB boot lines PD12..PD15 (active low) are undriven inputs after the
+     BMC boot and read asserted (physically low): power on would boot a
+     CM4 from USB. sync and power on drive undriven ones to 0 (bmcd does
+     `set_usb_boot(0, 0b1111)` at start).
+   - RK1 clean shutdown on v2.5: link down after 16.7-18.6 s (prod OS),
+     power on to SSH 105 s.
+   - kexec reboot on v2.5 (12/2026): node state kept. Witnesses: the RK1
+     OS uptime over SSH, the CM4 storage gadget's uptime over its ACM
+     autologin shell (100 s against the BMC's 68 s after the reboot);
+     shadow 0x187, regulators, en, status identical. The hub route line
+     PG2 stayed at BMC (pinmux untouched by kexec, gpioinfo says input),
+     the gadget stayed enumerated, but the `/dev/nodeN` links were gone,
+     and the old hook in that image (no run files, old bmcli that knows no
+     hub, 5 tries 1 s apart per disk event) probably caused a 57.6 s gap
+     in the boot (dmesg 11 s -> 68.5 s, SSH at 82 s) with two nodes, 10
+     disk events. Now the hook takes the node from the hub port first
+     (sysfs only, no bmcli, no run file; tested on the board without
+     /run files: both nodes linked, node 4's sdc/sdd swapped after the
+     reboot handled), v2.4 keeps `/run/bmcli/msd` + the bmcli fallback;
+     bmcli writes no `msd.nodeN` files any more. Second run: nodes 3 and
+     4 in msd, witnesses on their UARTs (`hw-poc.sh before "3=msd
+     4=msd"`, the gadgets' autologin shells): both kept running (uptime
+     +111 s = the time passed). Open: the same
+     with a U-Boot reboot (`touch /run/nokexec; reboot`): what U-Boot
+     and the latch driver do to the en bits (after the earlier reset the
+     en bits were deasserted). Do it with node 4 off or with the user's
+     OK, a console attached (no reset circuit).
+   - Boot kind: `/chosen/bmc-kexec` (from the kexec-load hook) marks a
+     kexec boot, `bmcli board` prints it (`ops:boot_info`).
+   - Source: bmcd 2.3.7 `hal/pin_controller.rs` (`UsbHub`), v2.5 DTS.
+     `usb` profile in `board.lua` v2_5: route PG2 (`USB_SWITCH_V2_5`, 1 =
+     BMC, else the USB-C "4XNODE USB_OTG" port), hub `05e3:0608` (DTS:
+     ehci1 `hub@1`, `usb5e3,608`), node N on hub port N (`ops:node_port`,
+     sysfs `<hub>.N`), node 1 source PG0/PG1 (0,0 = hub, 1,1 = its USB-A
+     port), no mux, no `usb-port-power`, no `device_line` (only
+     `node1-usbotg-dev` exists; bmcd never touches it on v2.5), `msd_max` 4.
+   - Seen on the v2.5.1 board (bmcd running, read only): the hub is not on
+     the BMC's bus while routed to the USB-C port (only the root hubs), so
+     msd writes the hook's run file with the port again once the node's USB
+     device is there. PG0..PG2 held as outputs by bmcd; debugfs
+     (`/sys/kernel/debug/gpio`) showed PG2 = 0 with bmcd's config
+     "alternativeport, node1" (`tpi usb status`): the hub's upstream on
+     the USB-C port, so the USB-C port is the hub's other upstream (a PC
+     there is the host of all four nodes), switched by PG2 against the
+     BMC's host1 (ehci1/ohci1). Not known: whether the BMC's own OTG
+     controller (musb, peripheral, UDC `musb-hdrc.2.auto`) reaches that
+     connector, and USB-C VBUS/CC (no regulator for it in the v2.5 DTS,
+     unlike v2.4's `usb-port-power`).
+   - Node 1, USB-C (via the hub) and USB-A at once? Hypothesis from the
+     ASCII diagram in bmcd `pin_controller.rs` (not a schematic, not
+     tested): USB-A - switch A - switch B - node 1 line Y; switch A's other
+     side a second node 1 line X, switch B's other side the hub. bmcd sets
+     PG0/PG1 only together: 0,0 = Y on the hub, then USB-A probably on
+     line X (a module with a second USB 2.0 port there, eg. RK1, would use
+     both at once; a CM4 has one USB); 1,1 = Y on USB-A ("alternative
+     port", X unconnected); 1,0 / 0,1 unused, unknown. Test: stick in
+     USB-A at 0,0, check on node 1 (lsusb, dmesg) while a PC on the USB-C
+     port sees node 1 behind the hub; then the mixed states. Also matters
+     for the "USB-A port in msd" idea below. No `shadow`/
+     `shadow_valid` in `gpio-latch` with its 6.8.12 kernel (LATCH column
+     empty).
+   - msd per node: `ops:msd_all` (each hub port), `msd_status(n)`,
+     `usbboot_device(n)`, disks filtered by the port they hang off
+     (`block_usb_dev`); `rpiboot -p <port>`; `rkdeveloptool` refuses with
+     more than one Rockusb device ("Found too many rockusb devices"): msd
+     fails naming the other nodes, inventory skips rci/rfi then
+     (`ops:rockusb_others`). No run files on v2.5: the mdev hook takes
+     the node from the hub port (`hub_node`, NODE_HUB_ID). cli: `msd start
+     NODES` one after the other (v2.4 still one node), `msd stop NODES`.
+   - Not done: parallel starts (one after the other now; two shells in
+     parallel work, but `delay_use` is restored by the first to finish),
+     the en/latch side is unchanged (as before, from the DTS and bmcd).
+   - UARTs: the DTS aliases are the same on v2.4 and v2.5 (serial1..4 =
+     uart2, uart1, uart4, uart5), so `/dev/ttyS1..4` = nodes 1..4 on both;
+     bmcd's swapped list is for an older DTS where ttyS3 was uart3.
+   - To test on hardware: msd/inventory per node, two at once, node 1 with
+     its source switch, the hub's enumeration time after the route switch,
+     the timings.
+
 ## Ideas, not done
+
+- `bmcli board usb` (user idea, 12/2026): the USB routing alone (today the
+  first line of every status view): v2.4 switch, mux, port power, the
+  usbotg-dev lines; v2.5 hub route, node 1 source, the hub's ports.
+- Commands for one revision only (user idea, 12/2026), eg. v2.4: node USB
+  to the USB-A port, node as USB host; v2.5: node 1 to its USB-A port, the
+  hub to the USB-C port. The user wants them abstracted via the HAL later;
+  suggestion: the board profile says what the board supports (as now
+  `u.mux`, `u.hub`, `msd_max`), the cli offers and refuses by that, and a
+  remote HAL only carries the calls, so it needs no revision of its own.
+- v2.4 USB (user question, 12/2026): point to point, one node at a time
+  (mux), routed to the BMC or the USB-A port; the node's usbotg-dev line
+  picks node as device (msd, flashing: BMC is host) or as host. The BMC
+  as USB device to a node (its OTG port as gadget) is not tested.
+
+- msd for a Jetson Orin (user idea, 12/2026; the lab's v2.5.1 board has
+  one in node 1, not to be touched yet): if the node's boot line
+  (`nodeN-rpiboot`) reaches the Jetson's FORCE_RECOVERY pin, as it reaches
+  the RK1's maskrom and the CM4's nRPIBOOT (the Turing Pi docs flash
+  Jetsons with "tpi usb flash", which sets that line), the Orin comes up in
+  USB recovery mode (APX, `0955:7323`/`7423` Orin NX, `7523`/`7623` Orin
+  Nano). NVIDIA's own "initrd flash" (`l4t_initrd_flash.sh`) then RCM
+  boots a kernel + initrd that exports the eMMC/NVMe as USB mass storage,
+  which is what msd needs. Open: the RCM boot tools (`tegrarcm_v2`,
+  `tegraflash.py`, signing) are x86_64 binaries plus L4T blobs, no armv7
+  build for the BMC (qemu-user on 116 MB RAM?, an open source RCM loader
+  for T234?), the blobs' license; meanwhile a PC on the USB-C port
+  (v2.5, route PG2 = 0) can do it with the boot line set by bmcli.
+- Discard/TRIM of a node's disks in msd (user idea, 12/2026). Not through
+  the storage gadgets: `f_mass_storage` (both gadgets, configfs
+  `mass_storage.usbN`) implements no UNMAP and no WRITE SAME (checked in
+  6.18.66 `drivers/usb/gadget/function/f_mass_storage.c`), and on the BMC
+  usb-storage sets `skip_vpd_pages` and `no_write_same` (`scsiglue.c`), so
+  sd never enables discard on `/dev/nodeN/*`. Ways around it:
+  * the gadget's ACM console (ttyGS0 with a getty on the node, `ttyACMx` on
+    the BMC): run `blkdiscard` (whole device or ranges, eg. before writing
+    an image) on the node itself; `fstrim` needs a mount on the node, only
+    while the BMC has nothing of that disk mounted. Check that the gadget's
+    busybox has `blkdiscard`/`fstrim`. Could become `bmcli node msd trim
+    NODES [DISK]` (find the ACM tty by the node's USB port).
+  * `f_tcm` (LIO target gadget, iblock backend with `emulate_tpu`) may pass
+    UNMAP, plus `provisioning_mode` set to `unmap` by hand on the BMC
+    (`/sys/block/sdX/device/scsi_disk/*/provisioning_mode`); untested, more
+    work, other gadget config.
+- `bmcli images|img [list|ls]` (user idea, 12/2026): list the images below
+  `/mmc/<SBC>` (RK1, CM4 for now; the storage gadget blobs left out): name,
+  size, type (rootfs tarball or disk image), compression. Compression by
+  magic (gzip `1f 8b`, xz `fd 37 7a 58 5a`, zstd `28 b5 2f fd`, bzip2 `BZh`,
+  lz4 `04 22 4d 18`), the type from the first blocks after decompressing
+  only those: tar `ustar` at 257, MBR `55 aa` at 510, GPT `EFI PART` at
+  512. A new top level class next to `node` and `board`, with completion.
+  Follow-up: write an image to a node in msd (`/dev/nodeN/mmcblk0`), eg.
+  after a discard.
+- Big image: a firmware variant that ships the storage gadget blobs (CM4
+  and RK1, ~23 MB together) in the image, eg. `turingpi2-alpine-big`, so
+  `msd`/`inventory` work right after flashing, without copying them to
+  `/mmc/CM4/`, `/mmc/RK1/` by hand. bmcli would look in the image after
+  `/mmc` (or the other way round). A smaller RK1 loader helps (drop the
+  unused `FlashData`/`FlashBoot` entries of `rkboot_pack.py`, which double
+  the file).
+- Remote API client: a hal backend (eg. `hal/remote.lua`, next to `linux`
+  and `mock`) that sends the hal calls to a server on the BMC (`BMC_MODE=api`,
+  below), so bmcli runs on another host and drives the board over the
+  network. The ops/cli layers stay as they are, the tests can keep the mock.
+  Open: protocol (line based over SSH as transport is the simplest, no own
+  auth), granularity (hal calls are many small GPIO/sysfs steps: latency;
+  maybe ops level calls instead), locking against a local bmcli.
+- USB-A port in msd/inventory (user idea, 12/2026, not to implement yet):
+  after the node booted via msd, switch the USB routing from the BMC to the
+  USB-A port and detect what is plugged in (eg. a USB stick on node 1: not
+  seen by the RK1 gadget today, its USB0 goes to the BMC, the USB-A port
+  has no power while routed to the BMC). Needs: the gadget's USB0 as host
+  then (dwc3 role switch: `dr_mode` is fixed to peripheral in its DTB, the
+  gadget kernel has USB host off) and a way to report back without the
+  USB link to the BMC (node UART, eg. ttyS1, or switch back and export it
+  as one more LUN). Check how the v2.4 mux routes the USB-A port first.
+- Rescue boot: boot a node into an Alpine based rescue system from RAM,
+  nothing written to the node (like the storage gadgets), with a shell,
+  network and tools for the node's disks.
+  * additionally in an isolated VLAN: the node's port on the board switch
+    (rtl8365mb, DSA on the BMC) in a VLAN with only the BMC, so the rescue
+    system is not on the user's network.
+  * how to get it there, open questions:
+    - over USB as the gadgets: `rkdeveloptool db` (RK1) and `rpiboot` (CM4)
+      can load kernel + initramfs (that is what the gadgets do). Size
+      matters: `db` of the RK1 gadget took 2.45 s for 5.7 MB including the
+      DDR init; a rescue initramfs of tens of MB needs measuring.
+    - netboot: the loader loaded via USB only brings up U-Boot (RK1) or the
+      firmware (CM4), which then boots from the network: U-Boot PXE/TFTP
+      (needs the RK1's Ethernet in U-Boot), iPXE (as an EFI binary from
+      U-Boot), GRUB network boot (also via U-Boot EFI); CM4: its EEPROM
+      network boot (`BOOT_ORDER`), or rpiboot serving only the
+      bootloader. TFTP/HTTP server and DHCP on the BMC, in the isolated
+      VLAN.
 
 - Export the disks of a node in msd on the BMC's own USB gadget (OTG port,
   `g1` of service `otg`, `mass_storage.0` with `lun.0..7`) to a PC, as `tpi
@@ -227,7 +463,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - `bmc` service (default runlevel, replaces the former bmcli service): modes
   `sync` (default: detect, log, `board sync`; tested, no side effects on a
   running RK1 and CM4 over a kexec reboot) and `restore` (restore on start,
-  save on stop). Idea: `BMC_MODE=api`, a daemon serving the bmcli operations.
+  save on stop). Idea: `BMC_MODE=api`, a daemon serving the bmcli operations
+  (server side of the remote API client above).
 - Node console ttys: `/etc/conf.d/bmc` sets `/dev/ttyS1..4` to
   `115200 raw -echo` in `start_post()` (tty defaults give nothing when read).
   Move into the script or bmcli once the UART per node is known for v2.5.

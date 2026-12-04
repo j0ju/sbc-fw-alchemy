@@ -508,14 +508,29 @@ exist on the BMC image (no udev); the `sdX` letters can change between boots.
 
 | Phase | Time |
 |---|---|
-| bmcli: node off, routing, 2 s settle, power on, 1 s boot pin | ~2.5 s |
-| power on → Maskrom device visible | ~0.8 s |
+| bmcli: routing, power on (node was off; 0.5 s settle if msd switches it off) | ~0.2 s |
+| power on → Maskrom device visible (boot pin held until then) | ~0.8 s |
 | `rkdeveloptool db` (5.7 MB transferred) | 2.45 s |
-| `db` → disk on the BMC | ~11 s |
-| bmcli: disk settle 1.5 s, mdev links | ~3 s |
-| **`bmcli node msd 1`** | **20.2 s** |
-| `bmcli node inventory 1` (boot, read, off) | 22 s |
+| `db` → disk on the BMC (usb-storage `delay_use` 0 while msd starts) | ~10 s |
+| mdev links (`/dev/node1/...`), bmcli waits for them | ~0.5 s |
+| **`bmcli node msd 1`**, node off / on | **14.9–16.7 s / 15.5–16.7 s** (bmcd's waits: 20.2 s) |
+| `bmcli node inventory 1` (boot, read, off) | 22 s (before the shorter waits) |
 | read, `dd bs=1M iflag=direct` | 37.2 MB/s |
+
+bmcd's fixed waits, and what bmcli does instead (12/2026):
+
+| bmcd | bmcli |
+|---|---|
+| 2 s off before the USB boot, always | 0.5 s, only if msd switches the node off (measured on v2.4: 0 ms is too short for RK1 and CM4, the cold boot does not read the boot pin; 250 ms works) |
+| boot pin held 1 s after power on | held until the USB boot device is there |
+| 1.5 s: disk list unchanged | a storage gadget has one mass storage interface per disk: wait for that many (the loaders: one disk); the settle only if the count is unknown |
+| usb-storage `delay_use` 1 s before it scans | 0 while msd starts, then restored |
+| mdev hook: `bmcli node` per disk/partition event (0.5 s each, in parallel) | the node from `/run/bmcli/msd`, written by msd; bmcli waits for the whole disk links |
+
+CM4 (node 3, gadget, eMMC + SATA): 19.1–22.3 s, from off and from on alike.
+The spread of ±1 s is on the node side (BMC idle; kernel log: Maskrom →
+SPL ~4.9 s for DDR init and transfer, kernel → gadget bound 5.3 s, the
+gadget sometimes connects twice), not in bmcli's waits.
 
 Power-on to disk 15.8 s vs. 13.4 s in the PoC: node 1 has no NVMe at the
 moment (its installed Armbian sees none either), the PCIe 3 link training
@@ -565,7 +580,8 @@ that also matches your own SSH command line; keep the BMC's `/tmp` (tmpfs) small
   less padding before the kernel FIT (usb472 is padded to 2 MiB, SPL + U-Boot
   FIT use ~1.5 MB); SPL → U-Boot ~1.6 s (TF-A/U-Boot init, not analysed);
   kernel → gadget ~3.8 s (deferred probes, `-517` of the power domain
-  supplies); `CONFIG_EXPERT` to also drop `VT`/`INPUT`; bmcli's own waits.
+  supplies); `CONFIG_EXPERT` to also drop `VT`/`INPUT`. (bmcli's own waits:
+  done 12/2026, see "Measured with bmcli".)
 * Write throughput of the eMMC through the gadget is not measured yet (NVMe:
   34 MB/s in the PoC).
 * `rkboot_pack.py`: drop the unused `FlashData`/`FlashBoot` loader entries, they
