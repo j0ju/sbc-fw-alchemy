@@ -18,6 +18,12 @@ Only the nodes' USB 2.0 (the module's OTG/USB0 port on the CM4/RK1/Jetson
 connector) is routed. Other USB ports of the nodes (eg. USB 3) are not part
 of this.
 
+Node 4's USB 3 ports on the board (seen on v2.5 with an RK1): a VIA VL805
+xHCI (1106:3483) on the RK1's PCIe (`fe180000.pcie`, pcie2x1l1, PCI domain
+1), behind it a VIA hub (2109:3431), not one of the RK1's own USB
+controllers. The RK1 storage gadget drives it (`CONFIG_USB_XHCI_PCI`) and
+exports USB disks there too (bus `usb`).
+
 ## The BMC's USB controllers (T113, both revisions)
 
 ```

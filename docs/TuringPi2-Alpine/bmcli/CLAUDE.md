@@ -27,6 +27,19 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - The upstream `preserve-boot-state` patch (GPIOD_ASIS) is used by the v2.5
   DTS only. Its flaw: the core's `ena_gpio_state` starts at 0, so a rail
   inherited on reads "disabled" and writing "disabled" is a no-op.
+- Node 4's board USB 3 ports: VIA VL805 on the RK1's PCIe (fe180000.pcie),
+  VIA hub 2109:3431 behind it (v2.5, RK1). The RK1 gadget (12/2026) has USB
+  host + PCI xHCI: +404 KiB, msd of tp25 node 4 with a USB stick and an
+  AIC8800 Wi-Fi dongle 14.0 -> 16.0 s (USB disks attach 2.8-3.4 s after
+  kernel start, usb-storage waits 1 s, then the 2 s settle); without USB
+  devices (v2.4 node 1) unchanged, 16.0-16.6 s both. With
+  usb_storage.delay_use=0 (both gadgets' command line): RK1 on v2.5 node 4
+  (dongle only) 16.1 -> 14.9 s, CM4 on v2.4 node 4 (USB stick) 22.0 ->
+  21.0 s. The CM4 gadget's kernel (usbboot's 6.18 -v8) has xhci-pci and
+  usb-storage built in: the VL805 works there unchanged; both gadgets wait
+  for USB disks still pending (usb_pending in init). The AIC8800 (a69c:5721)
+  shows up as a 3.9 MB read-only "AIC flash" disk (its driver CD; Armbian's
+  aic8800 driver mode-switches it) and gets exported.
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 
