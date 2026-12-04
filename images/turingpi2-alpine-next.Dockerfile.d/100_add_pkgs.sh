@@ -43,7 +43,6 @@ PKGS="$PKGS
   linux-tools-gpio
   screen
   keepalived
-  bird2
 "
 
 PKGS="$PKGS
