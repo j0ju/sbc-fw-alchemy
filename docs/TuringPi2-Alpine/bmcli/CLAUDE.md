@@ -40,6 +40,12 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   for USB disks still pending (usb_pending in init). The AIC8800 (a69c:5721)
   shows up as a 3.9 MB read-only "AIC flash" disk (its driver CD; Armbian's
   aic8800 driver mode-switches it) and gets exported.
+- Node 3's SATA (AHCI on the node's PCIe) can sit behind a port multiplier
+  (seen: JMB575 `197b:5755` on `ata2`, v2.4). The RK1 gadget kernel needs
+  `CONFIG_SATA_PMP=y` (12/2026): without it libata retried that port ~60 s
+  before `/init`, the gadget came after bmcli's 30 s disk timeout and
+  `msd`/`inventory` of node 3 failed. With it the gadget is there ~14 s
+  after `db`, inventory 28 s.
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 
