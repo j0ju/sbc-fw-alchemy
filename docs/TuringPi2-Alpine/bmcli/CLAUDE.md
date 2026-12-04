@@ -282,7 +282,12 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
      bmcli writes no `msd.nodeN` files any more. Second run: nodes 3 and
      4 in msd, witnesses on their UARTs (`hw-poc.sh before "3=msd
      4=msd"`, the gadgets' autologin shells): both kept running (uptime
-     +111 s = the time passed). Open: the same
+     +111 s = the time passed). v2.4 (firmware 2026-12-04, kexec):
+     node 3 in msd kept running (gadget uptime 66 -> 131 s) and, unlike
+     expected, its USB route too: the mux and switch pins keep their
+     levels over a kexec (pinmux untouched), the gadget's disks came back
+     and the hook linked them (bmcli fallback, /run/bmcli/msd gone);
+     a U-Boot reset should lose it (SoC pins reset; not tested). Open: the same
      with a U-Boot reboot (`touch /run/nokexec; reboot`): what U-Boot
      and the latch driver do to the en bits (after the earlier reset the
      en bits were deasserted). Do it with node 4 off or with the user's

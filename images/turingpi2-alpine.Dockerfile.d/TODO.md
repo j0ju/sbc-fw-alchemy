@@ -17,10 +17,32 @@
   * (/) otg works (service `otg`, without bmcd)
   * (-) tpi, WebIF (its authentication issue with alpine's /etc/shadow was
     never solved), building bmcd properly: not needed any more
-  * helper scripts in `273_seed_config.sh.d/usr/local/bin` still call `tpi`
-    and fail without bmcd: `on`, `off`, `pwr`, `msd`, `extusb`, `intusb`,
-    `otg`. Port them to bmcli (`Node power on|off`, `Node msd`, ...) or
-    remove them; check `FlashNode`, `PatchNode`, `RK1-Boot-from-eMMC` too
+  * helper scripts in `273_seed_config.sh.d/usr/local/bin` (tpi is gone):
+    * (/) `pwr`, `on`, `off` (one multicall script): on `bmcli node power`,
+      steps left to right (`pwr off 3 on 3`), modes on, off, reset,
+      shutdown; tests in `bmcli/tests/run.sh`
+    * `msd`: `tpi advanced -n N msd` -> `bmcli node msd start N`
+    * `extusb`, `intusb`, `otg` (`tpi usb -n N device|host [-b]`: node as
+      USB device to the USB-A port or to the BMC, node as host): bmcli has
+      no command for the USB routing alone yet, see the ideas `bmcli board
+      usb` and commands per revision in `docs/TuringPi2-Alpine/bmcli/CLAUDE.md`.
+      v2.4: one node via the mux, its role by `nodeN-usbotg-dev`; v2.5:
+      every node on the hub to the BMC or the USB-C port, only node 1 to
+      its USB-A port, no role line (but node 1's)
+    * `FlashNode`, `PatchNode`: call `msd`, then find the disk by its SCSI
+      vendor `Rockchip` / `RPi-MSD-` (the old loaders only); the storage
+      gadgets have the disk name there (`mmcblk0`, `nvme0n1`, `sda`) and
+      several disks per node: take `/dev/nodeN/<disk>` (mdev hook), with an
+      option for the target disk; their `on`/`off` calls work (`pwr`)
+    * `RK1-Boot-from-eMMC`: only calls `on`, works; check that U-Boot's
+      `autoboot:` prompt still reaches the console in time
+    * `SN`: no change
+  * bmcd leftovers to remove or reword: `README.md` (bmcd, tpi, WebIF),
+    `Dockerfile.seed` (commented bmcd tarball), `273_seed_config.sh`
+    (commented `rc-update add bmcd`), `100_install_rpiboot.sh` and
+    `100_install_rkdevloptool.sh` ("install bmcd" comment), `Makefile.ext`
+    (bmcd tarball target, `build_bmcd.sh`); `interfaces.d/ge0`, `ge1` see
+    VLANs above
 * (/) chrony
   * start with no ressource and add them dynamically via chronyc ?
 * add basic firewall (iptables is installed, no rules: all ACCEPT)
@@ -41,7 +63,7 @@
 * (/) stack traces at boot (sunxi-ng `ccu_common.c:155`, "No max_rate,
   ignoring min_rate", kernel 6.8.12): gone, none with 6.18.63 (12/2026)
 
-* bmcli: next steps (shorter msd waits: done; TuringPi2 v2.5: in code and
-  mock, hardware test open) and ideas (big image with the gadget blobs,
+* bmcli: next steps (shorter msd waits: done; TuringPi2 v2.5: done, tested
+  on v2.4 and v2.5.1 boards) and ideas (big image with the gadget blobs,
   remote API client, rescue boot) are in
   `docs/TuringPi2-Alpine/bmcli/CLAUDE.md`, "Next" and "Ideas, not done"

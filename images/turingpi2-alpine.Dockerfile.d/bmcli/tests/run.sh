@@ -1472,6 +1472,60 @@ expect_not "board flush"
 bmc_stop "BMC_MODE=restore BMC_SAVE_ON_STOP=no"
 expect "bmcli board flush"
 
+#--- helper scripts on, off, pwr (273_seed_config.sh.d/usr/local/bin, one
+# multicall script) on top of bmcli
+helpers="$tests_dir/../../273_seed_config.sh.d/usr/local/bin"
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$LUA" "$bmcli" > "$tmp/bmcli-cmd"
+chmod +x "$tmp/bmcli-cmd"
+mkdir -p "$tmp/helpers"
+for h in pwr on off; do ln -sf "$helpers/pwr" "$tmp/helpers/$h"; done
+# helper <expected exit code> <name> ARGS
+helper() {
+  expected_rc="$1"; shift
+  current="helper $*"
+  h="$1"; shift
+  BMCLI="$tmp/bmcli-cmd" sh "$tmp/helpers/$h" "$@" > "$tmp/out" 2>&1
+  rc=$?
+  [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out"; }
+  if [ "$rc" -ne "$expected_rc" ]; then fail "exit code $rc, expected $expected_rc"; else ok; fi
+}
+for BMCLI_BOARD in v2_4 v2_5; do
+  export BMCLI_BOARD
+  mock reboot cold
+  run 0 board sync
+  helper 0 on 1 3
+  expect "node1: off -> on"
+  expect "node3: off -> on"
+  expect "node1 on"
+  expect "node3 on"
+  expect_not "node2"
+  helper 0 on 3
+  expect "node3: on (unchanged)"
+  helper 0 pwr off 3 on 3
+  expect "node3: on -> off"
+  expect "node3: off -> on"
+  helper 0 pwr reset 1
+  expect "node1: on -> on"
+  helper 0 off all
+  expect "node1: on -> off"
+  expect "node2: off (unchanged)"
+  expect "node4 off"
+  helper 0 pwr
+  expect "node1 off"
+  expect "node4 off"
+  helper 2 pwr 3
+  expect "E: no mode (on, off, reset, shutdown) before node '3'"
+  helper 2 off foo
+  expect "E: unknown 'foo'"
+  helper 1 on 7
+  expect "invalid node '7'"
+done
+ln -sf "$helpers/pwr" "$tmp/helpers/SN"
+helper 1 SN
+expect "E: multi-call script"
+export BMCLI_BOARD=v2_5
+if sh -n "$helpers/pwr"; then ok; else current="helper pwr: syntax"; fail "sh -n"; fi
+
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ]
 

@@ -1,60 +1,61 @@
 #!/bin/sh
 # (C) 2023-2026 Joerg Jungermann, GPLv2 see LICENSE
+#
+# on NODES ...     switch nodes on   (bmcli node power on NODES)
+# off NODES ...    switch nodes off  (bmcli node power off NODES)
+# pwr MODE NODES [MODE NODES ...]
+#   MODE: on, off, reset (power cycle), shutdown (clean, RK1); the steps
+#   run left to right, eg. "pwr off 3 on 3" power cycles node 3
+# NODES: 1..4, lists and ranges as bmcli takes them (1,3 2-4), all
+# Without nodes: the status of all nodes. Switching is idempotent, bmcli
+# prints each change (node3: off -> on ...); then the status of the nodes
+# switched. BMCLI: the bmcli to call (default bmcli).
 PS4="${0##*/}: "
+: "${BMCLI:=bmcli}"
+
+usage() {
+  sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 1
+}
+
+# step MODE NODES...: one bmcli call per step
+step() {
+  [ $# -gt 1 ] || return 0
+  $BMCLI node power "$@" || rs=$?
+}
 
 switch() {
-  before="$(tpi power status)"
-  local mode=
+  rs=0 mode= nodes= all=
   for op; do
     case "$op" in
-      [1234] )
+      on | off | reset | shutdown )
+        # shellcheck disable=SC2086
+        step $mode $nodes
+        mode="$op" nodes= ;;
+      all | [1-9]* )
         if [ -z "$mode" ]; then
-          echo "E: no mode was specified, skipping unknown operation on node $op" >&2
-          continue
+          echo "E: no mode (on, off, reset, shutdown) before node '$op'" >&2
+          exit 2
         fi
-        node="$op"
-        echo "I: before: $(echo "$before" | grep "$node") | target mode: $mode"
-        nodes="$nodes $node"
-        nodes="${nodes% }"
-        ( set -ex
-          tpi power -n "$node" "$mode"
-        ) | grep -v ok
-        ;;
-      on | off ) # batch actions from left to right like "off 3 on 3" - Power cycle
-        mode=$op
-        continue
-        ;;
-      all )
-        if [ -z "$mode" ]; then
-          echo "E: no mode was specified, skipping unknown operation on ALL nodes" >&2
-          continue
-        fi
-        switch $mode 1 2 3 4
-        return $?
-        ;;
+        nodes="$nodes $op" all="$all $op" ;;
+      -h | --help ) usage ;;
       * )
-        echo "E: unknown node specifier '$node', ABORT (1,2,3,4,all) or (on, off)." >&2
-        rs=2
-        break
+        echo "E: unknown '$op': want on, off, reset, shutdown, nodes (1..4, 1,3, 2-4, all)" >&2
+        exit 2 ;;
     esac
   done
-  nodes="$(echo -n $nodes | tr ' ' '\n' | sort -u)"
-  status "$nodes"
+  # shellcheck disable=SC2086
+  step $mode $nodes
+  # shellcheck disable=SC2086
+  $BMCLI node status $all || rs=$?
   return $rs
-  }
-  nodes=
+}
 
-status() {
-  nodes="${*:-^}"
-  regex="$(echo -n $nodes | sed 's/ /|/g')"
-  tpi power status | sed -r -n -e "s/^/I: after: /g" -e "/$regex/ p"
-  }
-
-case "$0" in
-  */on | on ) switch on "$@" ;;
-  */off | off ) switch off "$@" ;;
-  */pwr | pwr ) switch "$@" ;;
-  * ) echo "E: multi-call script: apps: on, off, pwr" ;;
-  esac
+case "${0##*/}" in
+  on ) switch on "$@" ;;
+  off ) switch off "$@" ;;
+  pwr ) switch "$@" ;;
+  * ) echo "E: multi-call script: apps: on, off, pwr" >&2; exit 1 ;;
+esac
 
 # vim: ts=2 sw=2 et foldmethod=indent ft=sh
