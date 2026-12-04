@@ -606,6 +606,13 @@ hal.mtime = real.mtime
 
 -- a line read as VALUE but not driven by the BMC (input)
 -- a SATA disk on node n (exported as a second LUN by the CM4 gadget)
+-- any file of the simulated world (eg. /proc/mounts), "" removes it
+function hal.ctl_file(path, content)
+  local w = load()
+  w.files[path] = content ~= "" and content or nil
+  save()
+end
+
 function hal.ctl_sata(n, on)
   local w = load()
   w.sata = w.sata or {}

@@ -489,7 +489,11 @@ Run it on each board revision.
    * Witnesses: `after` also shows whether a node was power cycled during
      the reboot, even briefly, from the node's uptime. `N=msd` (instead of
      `on`) puts node N in msd; its storage gadget has a shell on the node's
-     serial console (`/dev/ttySN`), the uptime is read there. After the
+     serial console (`/dev/ttySN`), the uptime is read there. `N=uart`
+     does the same and then releases the node's USB link (v2.4, `bmcli
+     node usb release`: the node runs on without USB, the state it has
+     after any reboot; v2.5 keeps the link); `before "1=uart 3=uart"`
+     works on v2.4 too, one node after the other. After the
      reboot the node is just on (msd is not kept, on v2.4 neither the USB
      route), only the console tells whether the gadget still runs. Or set
      `POC_UART_NODES="3 4"` (a shell on the console) or

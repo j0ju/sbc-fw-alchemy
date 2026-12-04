@@ -158,11 +158,14 @@ command:
   nodes move), node 1 from its USB-A port to the hub when it is named.
   Idempotent ("unchanged"), `-n` dry run. This is `intusb N` / bmcd
   `Bmc(N)`.
-* `bmcli node usb release NODES`: v2.4: the mux off (OE1 = OE2 = 1, no node
-  has a link; bmcd never does this), the USB-A port power off; only the
-  node in the mux ("not routed, nodeM is"), refused for a node in msd
-  (`msd stop`). v2.5: "not available yet" (the hub keeps every node; back
-  to USB-C or undriven is not decided).
+* `bmcli node usb release NODES`: v2.4: the node is disconnected from USB
+  and stays as it is (on, running): the mux off (OE1 = OE2 = 1, no node has
+  a link; bmcd never does this), the USB-A port power off; only the node
+  in the mux ("not routed, nodeM is"). A node in msd keeps running its
+  storage gadget without USB (the msd mark is cleared, another node can go
+  into msd); refused while one of its disks is mounted on the BMC. v2.5:
+  "not available yet" (the hub keeps every node; back to USB-C or
+  undriven is not decided).
 
 msd shares the routing code (`ops:route_bmc_lines`).
 

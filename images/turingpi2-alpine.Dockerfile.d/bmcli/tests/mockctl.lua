@@ -7,6 +7,7 @@
 --   mockctl.lua log        - changes done since the last clear, one per line
 --   mockctl.lua clear      - clear the change log
 --   mockctl.lua set PATH VALUE | line NAME VALUE  - poke the simulated hardware
+--   mockctl.lua file PATH CONTENT                - any file ("" removes it)
 --   mockctl.lua get PATH   - read a file of the simulated hardware
 --   mockctl.lua undriven NAME VALUE  - line reads VALUE but is an input
 --   mockctl.lua sata N 0|1 - a SATA disk on node N (CM4 gadget: 2nd LUN)
@@ -28,6 +29,8 @@ elseif cmd == "clear" then
 elseif cmd == "set" then
   assert(mock.write(arg[2], arg[3]))
   mock.ctl_clear_log()
+elseif cmd == "file" then
+  mock.ctl_file(arg[2], arg[3] or "")
 elseif cmd == "get" then
   io.write(mock.read(arg[2]) or "")
 elseif cmd == "line" then

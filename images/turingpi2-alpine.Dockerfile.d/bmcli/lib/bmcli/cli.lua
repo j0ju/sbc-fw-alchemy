@@ -62,8 +62,10 @@ local USAGE_NODE = [[
                               (USB mux), refused while another is in msd;
                               v2.5: the hub to the BMC, all nodes move
   @@@@ usb release NODES      v2.4: the node's USB link off (mux off, USB-A
-                              port power off), refused for a node in msd
-                              (msd stop); v2.5: not available yet
+                              port power off), the node stays on; a node in
+                              msd keeps running without USB (refused while
+                              one of its disks is mounted); v2.5: not
+                              available yet
   @@@@ inventory [show] [NODES]
                               the stored inventory: type, chip, RAM, serial,
                               disks of the modules (state, /run/cache/bmcli)

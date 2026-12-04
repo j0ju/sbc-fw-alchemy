@@ -9,8 +9,8 @@
 #   hw-poc.sh preflight              checks, no changes
 #   hw-poc.sh snapshot               prints every state source, no changes
 #   hw-poc.sh timing NODE [ROUNDS]   power cycles NODE (default 3 rounds)
-#   hw-poc.sh before "1=on 2=off 3=msd ..."  sets nodes, saves snapshot,
-#                                    then: reboot
+#   hw-poc.sh before "1=on 2=off 3=msd 4=uart ..."  sets nodes, saves
+#                                    snapshot, then: reboot
 #   hw-poc.sh after                  compares against "before", no changes
 #
 # Nodes are really switched. Only name nodes you can power cycle.
@@ -20,6 +20,9 @@
 #     serial console (/dev/ttySN), the uptime is read there. After the
 #     reboot the node is just on (msd is not kept, nor the v2.4 USB route)
 #     and only the console tells whether the gadget still runs.
+#   N=uart the same, then its USB link released (v2.4, bmcli node usb
+#     release: the node runs on without USB, as after a reboot; v2.5
+#     keeps the link, the hub has no release)
 #   POC_UART_NODES="3 4": other nodes with a shell on their console.
 #   POC_SSH_NODE1="root@node1" ...: a node OS reachable over SSH.
 
@@ -170,10 +173,14 @@ before() {
     n="${kv%%=*}"; st="${kv#*=}"
     case "$n:$st" in
       [1-4]:on|[1-4]:off) $BMCLI node power "$st" "$n" || die "switching node$n $st failed" ;;
-      [1-4]:msd)
+      [1-4]:msd | [1-4]:uart )
         $BMCLI node msd start "$n" || die "msd of node$n failed"
+        if [ "$st" = uart ]; then
+          $BMCLI node usb release "$n" 2> /dev/null ||
+            info "node$n: USB link kept (no usb release on this board)"
+        fi
         echo "$n" >> "$POC_DIR/uart_nodes" ;;
-      *) die "bad item '$kv', want N=on|off|msd" ;;
+      *) die "bad item '$kv', want N=on|off|msd|uart" ;;
     esac
   done
   # only BMC_MODE=restore needs it; the overlay may be read-only (sync mode)
@@ -222,7 +229,7 @@ case "${1:-}" in
   timing )    shift; timing "$@" ;;
   before )    shift; before "$@" ;;
   after )     after ;;
-  * ) sed -n '5,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  * ) sed -n '5,28p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
 
 # vim: ts=2 sw=2 et ft=sh

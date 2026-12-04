@@ -831,19 +831,42 @@ function ops:usb_route(n, target)
   return r
 end
 
+-- the block devices of "disks" (and their partitions) mounted on the BMC
+function ops:mounted(disks)
+  local t = {}
+  local m = self.hal.read("/proc/mounts") or ""
+  for _, d in ipairs(disks or {}) do
+    for line in m:gmatch("[^\n]+") do
+      local dev, dir = line:match("^(%S+)%s+(%S+)")
+      if dev and (dev == d.dev or dev:match("^" .. d.dev:gsub("%p", "%%%0") .. "%d+$")) then
+        t[#t + 1] = dev .. " on " .. dir
+      end
+    end
+  end
+  return t
+end
+
 -- v2.4: node n's USB link released: the mux off (no node has a link), the
--- USB-A port power off; only if n is the node in the mux, not for a node
--- in msd (msd stop). v2.5: not available (the hub keeps every node).
--- Returns { node, changed, actions, other = m (another node is routed) }
+-- USB-A port power off; only if n is the node in the mux. The node stays
+-- as it is: a node in msd keeps running (its storage gadget, eg. as a
+-- witness on its serial console) without USB; refused while one of its
+-- disks is mounted on the BMC. v2.5: not available (the hub keeps every
+-- node). Returns { node, changed, actions, msd, other = m (another node is
+-- routed) }
 function ops:usb_release(n)
   local u = self.p.usb
   if not (u and u.mux and u.mux.release) then return usb_unsupported(self, "usb release") end
   local all, routing = self:msd_all()
   if not routing then return nil, { errmsg = "USB routing: cannot read the lines", exitcode = 2 } end
-  if all[n] then
-    return nil, { errmsg = string.format("node%d is in msd: bmcli node msd stop %d", n, n), exitcode = 2 }
-  end
   local r = { node = n, actions = {} }
+  if all[n] then
+    local busy = self:mounted(all[n].disks)
+    if #busy > 0 then
+      return nil, { errmsg = string.format("node%d: %s mounted on the BMC, unmount first",
+        n, table.concat(busy, ", ")), exitcode = 2 }
+    end
+    r.msd = true
+  end
   if routing.node ~= n then
     r.other = routing.node
     return r
@@ -857,6 +880,10 @@ function ops:usb_release(n)
     ok, e = self.hal.write(u.port_power, "disabled")
     if not ok then return nil, e end
     r.actions[#r.actions + 1] = "port power off"
+  end
+  if r.msd then
+    if not self.hal.name:find("dryrun") then self:msd_mark(n, false) end
+    r.actions[#r.actions + 1] = "msd left, node stays on"
   end
   r.changed = true
   return r

@@ -1513,14 +1513,25 @@ for BMCLI_BOARD in v2_4 v2_5; do
     run 0 node msd 1
     run 2 node usb route bmc 3
     expect "node1 is in msd"
-    run 2 node usb release 1
-    expect "node1 is in msd: bmcli node msd stop 1"
     run 0 node usb route bmc 1
     expect "node1: usb to bmc (unchanged)"
-    run 0 node msd stop 1
-    # power untouched
-    run 0 node 3
-    expect "node3 on"
+    # release of a node in msd: refused while a disk is mounted on the BMC
+    mock file /proc/mounts "/dev/sda1 /mnt ext4 rw 0 0"
+    run 2 node usb release 1
+    expect "node1: /dev/sda1 on /mnt mounted on the BMC, unmount first"
+    mock file /proc/mounts "/dev/sdb1 /mnt ext4 rw 0 0"
+    mock clear
+    run 0 node usb release 1
+    expect "node1: usb released (mux off, msd left, node stays on)"
+    expect_not "power"
+    run 0 node 1
+    expect "USB: to the BMC, no node selected"
+    expect "node1 on       device 0    -"
+    if [ -s "$BMCLI_RUN_DIR/msd" ]; then current="usb release: msd mark"; fail "$(cat "$BMCLI_RUN_DIR/msd")"; else ok; fi
+    # another node may go into msd now
+    run 0 node msd 3
+    run 0 node msd stop 3
+    run 0 node power off 1
   else
     run 0 node usb route bmc 3
     expect "node3: usb to bmc (the hub: nodes 1-4)"
