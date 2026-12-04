@@ -48,7 +48,7 @@ umask 022
 #    not switched by mitigations=off).
 #  * the remaining boot time is boot ROM -> SPL (~2.5 s), SPL -> U-Boot
 #    (~1.6 s), the PCIe link timeout without an NVMe (~1 s), USB enumeration
-#    and bmcli's own waits; tune those, not the CPUs.
+#    (bmcli's own waits are cut down already); tune those, not the CPUs.
 #
 # see docs/TuringPi2-Alpine/RK1-Storage-Gadget-PoC.md (Part 3)
 #

@@ -55,22 +55,30 @@ local function new_world(board)
   end
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"
   w.files["/sys/class/leds/fp::status/brightness"] = "0\n"
+  -- node USB (msd), an RK1 on node 1, a CM4 on node 3
   if board == "v2_4" then
-    -- node USB (msd): mux and route lines on gpiochip0, aggregator lines,
-    -- an RK1 on node 1, a CM4 on node 3
+    -- mux and route lines on gpiochip0, aggregator lines
     w.files["/sys/bus/platform/devices/usb-port-power/state"] = "disabled\n"
     for _, l in ipairs({ 192, 193, 194, 195, 197 }) do w.lines["gpiochip0:" .. l] = 0 end
-    for n = 1, 4 do
-      w.lines[string.format("node%d-usbotg-dev", n)] = 0
-      w.lines[string.format("node%d-rpiboot", n)] = 0
-    end
+    for n = 1, 4 do w.lines[string.format("node%d-usbotg-dev", n)] = 0 end
+  else
+    -- v2.5: route PG2, node 1 source PG0, PG1; the nodes on hub ports
+    -- 1..4 (the hub enumerates while it is routed to the BMC); only node 1
+    -- has a usbotg-dev line
+    w.hub = true
+    for _, l in ipairs({ 192, 193, 194 }) do w.lines["gpiochip0:" .. l] = 0 end
+    w.lines["node1-usbotg-dev"] = 0
+  end
+  do
+    for n = 1, 4 do w.lines[string.format("node%d-rpiboot", n)] = 0 end
     w.modules = { "rk1", "none", "cm4", "none" }
     w.usbboot = {}
-    w.usbplug = false
+    w.usb = {}
     w.links = {}
     w.dirs = {}
     for _, d in ipairs({ "/sys/bus/usb/devices", "/sys/block", "/sys/bus/usb/drivers/rockusb" }) do w.dirs[d] = true end
     w.files["/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin"] = "loader\n"
+    w.files["/sys/module/usb_storage/parameters/delay_use"] = "1\n"
     w.dirs["/opt/rpiboot/share/rpiboot/msd"] = true
   end
   if board == "v2_5" then
@@ -106,7 +114,7 @@ local function update_latch(w)
   local any = 0
   for n = 1, 4 do
     local st = w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)]
-    local on = st:find("^enabled") and 1 or 0
+    local on = (st:find("^enabled") or (w.inherited and w.inherited[n])) and 1 or 0
     if on == 1 then any = 1 end
     w.latch = setbit(w.latch, SLOT_BIT[n], on)
     -- enable line, active low
@@ -126,12 +134,20 @@ local function latch_file(path)
   return nil
 end
 
---- node USB (v2.4 mux): which node reaches the BMC in USB boot mode ---
-local USB_DEV = "/sys/bus/usb/devices/2-1"
-local DISK = "/sys/block/sda"
-local DISK2 = "/sys/block/sdb" -- second LUN of the CM4 gadget: its SATA disk
+--- node USB: v2.4, the mux routes one node to the BMC, its device is
+--- 2-1; v2.5, every node on its port of the hub 2-1 (05e3:0608), 2-1.N.
+--- w.usb[n] = { mod = "rk1"|"cm4", plug (loader loaded), gadget (RK1) }
+local USB = "/sys/bus/usb/devices"
+local HUB = USB .. "/2-1"
 local RKDRV = "/sys/bus/usb/drivers/rockusb"
-local RKINTF = "2-1:1.0"
+local function devname(w, n) return w.hub and ("2-1." .. n) or "2-1" end
+local function devdir(w, n) return USB .. "/" .. devname(w, n) end
+local function rkintf(w, n) return devname(w, n) .. ":1.0" end
+-- the disks: v2.4 sda, sdb (second LUN, eg. the SATA disk of the CM4);
+-- v2.5 two letters per node (node 3: sde, sdf)
+local function disk_path(w, n, lun)
+  return "/sys/block/sd" .. string.char(97 + (w.hub and (n - 1) * 2 or 0) + (lun or 0))
+end
 -- USB strings: manufacturer, product, serial, configuration
 local STRINGS = {
   rk1 = { "RockChip", "USB-MSC", "rockchip", "" },
@@ -142,63 +158,107 @@ local STRINGS = {
   rk1gadget = { "Turing Machines", "RK1 storage gadget", "8f3c2a1b5d6e7f80",
     "ACM+MSD;soc=rk3588;mem=16063212;model=Turing Machines RK1, RK3588" },
 }
-local function usb_strings(w, kind)
+local function usb_strings(w, n, kind)
   local v = STRINGS[kind]
   for i, a in ipairs({ "manufacturer", "product", "serial", "configuration" }) do
-    w.files[USB_DEV .. "/" .. a] = v and (v[i] .. "\n") or nil
+    w.files[devdir(w, n) .. "/" .. a] = v and (v[i] .. "\n") or nil
   end
 end
 local MUX = { { 0, 0, 1, 1 }, { 1, 0, 1, 1 }, { 1, 1, 0, 0 }, { 1, 1, 1, 0 } }
 
+local function usb_remove(w, n)
+  local d = devdir(w, n)
+  w.dirs[d] = nil
+  w.files[d .. "/idVendor"] = nil
+  w.files[d .. "/idProduct"] = nil
+  usb_strings(w, n, nil)
+  w.dirs[RKDRV .. "/" .. rkintf(w, n)] = nil
+  for i = 0, 2 do
+    w.dirs[d .. "/" .. devname(w, n) .. ":1." .. i] = nil
+    w.files[d .. "/" .. devname(w, n) .. ":1." .. i .. "/bInterfaceClass"] = nil
+  end
+  for lun = 0, 1 do
+    local k = disk_path(w, n, lun)
+    w.dirs[k] = nil
+    w.dirs[k .. "/device"] = nil
+    w.files[k .. "/size"] = nil
+    w.files[k .. "/device/vendor"] = nil
+    w.files[k .. "/device/model"] = nil
+    if w.realpaths then w.realpaths[k] = nil end
+  end
+  w.usb[n] = nil
+end
+
+local function powered(w, n)
+  return w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n"
+    and w.lines[string.format("node%d-en", n)] == 1
+    and w.usbboot[n] and (w.modules[n] == "rk1" or w.modules[n] == "cm4")
+end
+
 local function usb_tick(w)
   if not w.dirs then return end
-  local present = nil
-  if w.lines["gpiochip0:197"] == 1
+  local present = {}
+  if w.hub then
+    local on = w.lines["gpiochip0:194"] == 1
+    w.dirs[HUB] = on or nil
+    w.files[HUB .. "/idVendor"] = on and "05e3\n" or nil
+    w.files[HUB .. "/idProduct"] = on and "0608\n" or nil
+    for n = 1, 4 do
+      if on and powered(w, n)
+        and (n ~= 1 or (w.lines["gpiochip0:192"] == 0 and w.lines["gpiochip0:193"] == 0)) then
+        present[n] = w.modules[n]
+      end
+    end
+  elseif w.lines["gpiochip0:197"] == 1
     and w.files["/sys/bus/platform/devices/usb-port-power/state"] == "disabled\n" then
     local sel = { w.lines["gpiochip0:193"], w.lines["gpiochip0:194"], w.lines["gpiochip0:192"], w.lines["gpiochip0:195"] }
     for n = 1, 4 do
       local m = MUX[n]
       if sel[1] == m[1] and sel[2] == m[2] and sel[3] == m[3] and sel[4] == m[4]
-        and w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n"
-        and w.lines[string.format("node%d-en", n)] == 1
-        and w.lines[string.format("node%d-usbotg-dev", n)] == 1
-        and w.usbboot[n] and (w.modules[n] == "rk1" or w.modules[n] == "cm4") then
-        present = w.modules[n]
+        and w.lines[string.format("node%d-usbotg-dev", n)] == 1 and powered(w, n) then
+        present[n] = w.modules[n]
       end
     end
   end
-  if present then
-    -- the boot device appears once; rpiboot then changes its product id
-    if w.usbmod ~= present then
-      w.dirs[USB_DEV] = true
-      w.files[USB_DEV .. "/idVendor"] = present == "rk1" and "2207\n" or "0a5c\n"
-      w.files[USB_DEV .. "/idProduct"] = present == "rk1" and "350b\n" or "2711\n"
-      usb_strings(w, present == "rk1" and "rk1" or "cm4boot")
-    end
-    w.usbmod = present
-  else
-    w.usbmod = nil
-    w.dirs[USB_DEV] = nil
-    w.files[USB_DEV .. "/idVendor"] = nil
-    w.files[USB_DEV .. "/idProduct"] = nil
-    usb_strings(w, nil)
-    w.dirs[RKDRV .. "/" .. RKINTF] = nil
-    w.usbplug = false
-    w.rkgadget = false
-    for _, d in ipairs({ DISK, DISK2 }) do
-      w.dirs[d] = nil
-      w.dirs[d .. "/device"] = nil
-      w.files[d .. "/size"] = nil
-      w.files[d .. "/device/vendor"] = nil
-      w.files[d .. "/device/model"] = nil
+  -- gone first (v2.4: another node in the mux, the same device dir)
+  for n = 1, 4 do
+    if w.usb[n] and w.usb[n].mod ~= present[n] then usb_remove(w, n) end
+  end
+  -- the boot device appears once; rpiboot then changes its product id
+  for n = 1, 4 do
+    if present[n] and not w.usb[n] then
+      w.usb[n] = { mod = present[n] }
+      local d = devdir(w, n)
+      w.dirs[d] = true
+      w.files[d .. "/idVendor"] = present[n] == "rk1" and "2207\n" or "0a5c\n"
+      w.files[d .. "/idProduct"] = present[n] == "rk1" and "350b\n" or "2711\n"
+      usb_strings(w, n, present[n] == "rk1" and "rk1" or "cm4boot")
     end
   end
 end
 
 local function parent(path) return path:match("^(.*)/[^/]+$") end
 
+local LATCH_DIR = "/sys/bus/platform/devices/gpio-latch"
+
+-- the latch's lines and who holds them (v2.5: regulators, the "nodes"
+-- aggregator), as gpioinfo shows them
+function hal.gpio_consumers(chip)
+  local w = load()
+  if not (w.latch and chip == "gpiochip1") then
+    return nil, { errmsg = "gpioinfo " .. chip .. ": not simulated", exitcode = 2 }
+  end
+  local t = { [0] = "regulator-atx-psu" }
+  for n = 1, 4 do
+    t[SLOT_BIT[n]] = "regulator-slot" .. n
+    t[8 - (n - 1)] = "nodes"
+  end
+  return t
+end
+
 function hal.listdir(path)
   local w = load()
+  if path == LATCH_DIR and w.latch then return { "gpiochip1", "shadow", "shadow_valid" } end
   if not (w.dirs and w.dirs[path]) then return real.listdir(path) end
   local seen, t = {}, {}
   local prefix = path .. "/"
@@ -289,10 +349,21 @@ function hal.mkdir_p(dir)
   return true
 end
 
-local function add_disk(w, vendor, model, sectors, disk, lun)
-  disk, lun = disk or DISK, lun or 0
+-- one mass storage interface (class 08) per disk, as the storage gadgets
+-- have it (the loaders: one disk)
+local function add_intf(w, n, i, class)
+  local d = devdir(w, n) .. "/" .. devname(w, n) .. ":1." .. i
+  w.dirs[d] = true
+  w.files[d .. "/bInterfaceClass"] = class .. "\n"
+end
+
+local function add_disk(w, n, vendor, model, sectors, lun)
+  lun = lun or 0
+  local disk = disk_path(w, n, lun)
   w.realpaths = w.realpaths or {}
-  w.realpaths[disk] = string.format("%s/2-1:1.0/host0/target0:0:0/0:0:0:%d/block/%s", USB_DEV, lun, disk:match("[^/]+$"))
+  w.realpaths[disk] = string.format("%s/%s:1.%d/host%d/target%d:0:0/%d:0:0:0/block/%s", devdir(w, n),
+    devname(w, n), lun, lun, lun, lun, disk:match("[^/]+$"))
+  add_intf(w, n, lun, "08")
   w.dirs[disk] = true
   w.dirs[disk .. "/device"] = true
   w.files[disk .. "/size"] = sectors .. "\n"
@@ -300,7 +371,17 @@ local function add_disk(w, vendor, model, sectors, disk, lun)
   w.files[disk .. "/device/model"] = model .. "\n"
 end
 
--- rkdeveloptool against the simulated RK1, rpiboot against the CM4
+-- the nodes whose USB boot device is a Rockusb one (maskrom, usbplug)
+local function rockusb_nodes(w)
+  local t = {}
+  for n = 1, 4 do
+    if w.usb[n] and w.usb[n].mod == "rk1" and not w.usb[n].gadget then t[#t + 1] = n end
+  end
+  return t
+end
+
+-- rkdeveloptool against the simulated RK1s (one Rockusb device at a time,
+-- as the real one), rpiboot against the CM4s (-p PORT: only that one)
 function hal.exec(argv)
   local w = load()
   if argv[1] == "timeout" then
@@ -310,55 +391,80 @@ function hal.exec(argv)
   end
   if argv[1] == "rpiboot" then
     w.log[#w.log + 1] = "rpiboot " .. table.concat(argv, " ", 2)
-    if w.usbmod ~= "cm4" then save() return 124, "Waiting for BCM2835/6/7/2711/2712...\n" end
-    if not w.usbplug then
-      w.usbplug = true
-      if (argv[#argv] or ""):find("mass%-storage%-gadget") or (argv[#argv] or ""):find("msg64") then
+    local dir, port
+    local i = 2
+    while argv[i] do
+      if argv[i] == "-d" then dir = argv[i + 1]; i = i + 1
+      elseif argv[i] == "-p" then port = argv[i + 1]; i = i + 1 end
+      i = i + 1
+    end
+    local n
+    for m = 1, 4 do
+      if not n and w.usb[m] and w.usb[m].mod == "cm4" and (not port or devname(w, m) == port) then n = m end
+    end
+    if not n then save() return 124, "Waiting for BCM2835/6/7/2711/2712...\n" end
+    local u = w.usb[n]
+    if not u.plug then
+      u.plug = true
+      dir = dir or ""
+      if dir:find("mass%-storage%-gadget") or dir:find("msg64") then
         -- usbboot mass-storage-gadget64: Linux, its gadget names the disk
         -- in the vendor field, the model is empty
-        w.files[USB_DEV .. "/idProduct"] = "0104\n"
-        usb_strings(w, "msg64")
-        add_disk(w, "mmcblk0 ", "                ", 124735488)
-        -- node 3 (the CM4 slot with the SATA controller): its SATA disk too
-        if w.sata and w.sata[3] then add_disk(w, "sda     ", "                ", 976773168, DISK2, 1) end
+        w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
+        usb_strings(w, n, "msg64")
+        add_intf(w, n, 2, "02") -- ACM, not a disk
+        add_disk(w, n, "mmcblk0 ", "                ", 124735488)
+        -- a SATA disk on the node (the CM4 slot with the SATA controller)
+        if w.sata and w.sata[n] then add_disk(w, n, "sda     ", "                ", 976773168, 1) end
       else
-        w.files[USB_DEV .. "/idProduct"] = "0001\n"
-        usb_strings(w, "msd")
-        add_disk(w, "RPi-MSD-", "0001            ", 124735488)
+        w.files[devdir(w, n) .. "/idProduct"] = "0001\n"
+        usb_strings(w, n, "msd")
+        add_disk(w, n, "RPi-MSD-", "0001            ", 124735488)
       end
     end
     save()
     return 0, "Second stage boot server done\n"
   end
   if argv[1] ~= "rkdeveloptool" then return 127, argv[1] .. ": not simulated" end
-  local present = w.usbmod == "rk1"
+  local rk = rockusb_nodes(w)
   if argv[2] == "ld" then
-    if not present or w.rkgadget then return 0, "not found any devices!\n" end
-    return 0, "DevNo=1\tVid=0x2207,Pid=0x350b,LocationID=201\t" .. (w.usbplug and "Loader" or "Maskrom") .. "\n"
-  elseif argv[2] == "db" then
-    w.log[#w.log + 1] = "rkdeveloptool db " .. tostring(argv[3])
-    if not present or w.usbplug then save() return 1, "Creating Comm Object failed!\n" end
-    w.usbplug = true
+    if #rk == 0 then return 0, "not found any devices!\n" end
+    local t = {}
+    for i, n in ipairs(rk) do
+      t[i] = string.format("DevNo=%d\tVid=0x2207,Pid=0x350b,LocationID=201\t%s\n", i,
+        w.usb[n].plug and "Loader" or "Maskrom")
+    end
+    return 0, table.concat(t)
+  end
+  if argv[2] == "db" or argv[2] == "rci" or argv[2] == "rfi" then
+    w.log[#w.log + 1] = "rkdeveloptool " .. argv[2] .. (argv[2] == "db" and (" " .. tostring(argv[3])) or "")
+    save()
+    if #rk > 1 then return 1, "Found too many rockusb devices, please plug devices out!\n" end
+  end
+  local n = rk[1]
+  local u = n and w.usb[n]
+  if argv[2] == "db" then
+    if not u or u.plug then save() return 1, "Creating Comm Object failed!\n" end
+    u.plug = true
     if tostring(argv[3]):find("RK1%.mass%-storage%-gadget") or tostring(argv[3]):find("rk1%-gadget") then
       -- the RK1 storage gadget: Linux, its gadget names each disk in the
       -- vendor field; node 1 with "sata 1 1": an NVMe as well
-      w.rkgadget = true
-      w.files[USB_DEV .. "/idVendor"] = "1d6b\n"
-      w.files[USB_DEV .. "/idProduct"] = "0104\n"
-      usb_strings(w, "rk1gadget")
-      add_disk(w, "mmcblk0 ", "                ", 61071360)
-      if w.sata and w.sata[1] then add_disk(w, "nvme0n1 ", "                ", 3907029168, DISK2, 1) end
+      u.gadget = true
+      w.files[devdir(w, n) .. "/idVendor"] = "1d6b\n"
+      w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
+      usb_strings(w, n, "rk1gadget")
+      add_intf(w, n, 2, "02") -- ACM, not a disk
+      add_disk(w, n, "mmcblk0 ", "                ", 61071360)
+      if w.sata and w.sata[n] then add_disk(w, n, "nvme0n1 ", "                ", 3907029168, 1) end
       save()
       return 0, "Downloading bootloader succeeded.\n"
     end
-    add_disk(w, "Rockchip", "Rockusb device  ", 61071360)
-    w.dirs[RKDRV .. "/" .. RKINTF] = true -- the kernel driver binds
+    add_disk(w, n, "Rockchip", "Rockusb device  ", 61071360)
+    w.dirs[RKDRV .. "/" .. rkintf(w, n)] = true -- the kernel driver binds
     save()
     return 0, "Downloading bootloader succeeded.\n"
   elseif argv[2] == "rci" or argv[2] == "rfi" then
-    w.log[#w.log + 1] = "rkdeveloptool " .. argv[2]
-    save()
-    if not present or not w.usbplug or w.dirs[RKDRV .. "/" .. RKINTF] then
+    if not u or not u.plug or w.dirs[RKDRV .. "/" .. rkintf(w, n)] then
       return 1, "Read Chip Info quit, creating comm object failed!\n"
     end
     if argv[2] == "rci" then return 0, "Chip Info:  38 38 35 33 0 0 0 3 0 0 82 20 80 0 0 0 \n" end
@@ -388,14 +494,32 @@ function hal.write(path, value)
   if path == RKDRV .. "/unbind" or path == RKDRV .. "/bind" then
     local intf = tostring(value):gsub("%s+$", "")
     w.log[#w.log + 1] = "write " .. path .. " " .. intf
-    if intf ~= RKINTF or w.usbmod ~= "rk1" then save() return nil, { errmsg = "write " .. path .. ": No such device", exitcode = 2 } end
+    local n
+    for m = 1, 4 do
+      if w.usb[m] and w.usb[m].mod == "rk1" and rkintf(w, m) == intf then n = m end
+    end
+    if not n then save() return nil, { errmsg = "write " .. path .. ": No such device", exitcode = 2 } end
     if path:find("unbind$") then
       w.dirs[RKDRV .. "/" .. intf] = nil
-      for _, k in ipairs({ "", "/device" }) do w.dirs[DISK .. k] = nil end
+      for _, k in ipairs({ "", "/device" }) do w.dirs[disk_path(w, n, 0) .. k] = nil end
     else
       w.dirs[RKDRV .. "/" .. intf] = true
-      add_disk(w, "Rockchip", "Rockusb device  ", 61071360)
+      add_disk(w, n, "Rockchip", "Rockusb device  ", 61071360)
     end
+    save()
+    return true
+  end
+  -- a rail inherited on (v2.5 after a BMC reset, preserve-boot-state):
+  -- the regulator reads disabled, "disabled" changes nothing, "enabled"
+  -- adopts it (no physical change)
+  local rn = tonumber(path:match("^/sys/bus/platform/devices/node(%d)%-power/state$") or "")
+  if rn and w.inherited and w.inherited[rn] then
+    w.log[#w.log + 1] = "write " .. path .. " " .. tostring(value):gsub("\n$", "")
+    if tostring(value):find("^enabled") then
+      w.inherited[rn] = nil
+      w.files[path] = "enabled\n"
+    end
+    update_latch(w)
     save()
     return true
   end
@@ -454,7 +578,8 @@ function hal.gpio_set(line, value)
   end
   local n = tonumber(line:match("^node(%d)%-en$") or "")
   if n and w.lines[line] == 1 and tonumber(value) == 0 and w.files[carrier_path(n)] == "1\n"
-    and w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n" then
+    and (w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n"
+      or (w.inherited and w.inherited[n])) then
     w.shutdown_at[n] = w.clock + RK1_OFF_MS
   end
   w.undriven[line] = nil
@@ -488,6 +613,13 @@ function hal.ctl_sata(n, on)
   save()
 end
 
+-- what is in slot n: rk1, cm4, none
+function hal.ctl_module(n, kind)
+  local w = load()
+  w.modules[n] = kind
+  save()
+end
+
 function hal.ctl_undriven(line, value)
   local w = load()
   w.lines[line] = value
@@ -509,20 +641,27 @@ function hal.ctl_clear_log()
   save()
 end
 
--- warm: BMC reboot, cold: whole board lost power
+-- warm: BMC reboot, kexec: the same plus the hook's DT mark, cold: whole
+-- board lost power
 function hal.ctl_reboot(kind)
   local w = load()
+  w.files["/proc/device-tree/chosen/bmc-kexec"] = kind == "kexec" and "1796384040\0" or nil
+  if kind == "kexec" then kind = "warm" end
   for n = 1, 4 do
     local reg = string.format("/sys/bus/platform/devices/node%d-power/state", n)
     local en = string.format("node%d-en", n)
     if kind == "warm" and w.latch then
-      -- expected v2.5: latch holds, regulators come up from the latch state
-      -- (preserve-boot-state), so the rails stay as they were
-      w.files[reg] = (bit(w.latch, SLOT_BIT[n]) == 1) and "enabled\n" or "disabled\n"
+      -- v2.5: the latch holds, the rails stay as they were; the regulator
+      -- of a rail that is on reads disabled (preserve-boot-state, seen on
+      -- a v2.5.1 board with 6.18.63): inherited until enabled
+      w.inherited = w.inherited or {}
+      w.inherited[n] = bit(w.latch, SLOT_BIT[n]) == 1 or nil
+      w.files[reg] = "disabled\n"
       w.lines[en] = 1 - bit(w.latch, 8 - (n - 1))
     elseif w.latch then
       -- expected v2.5 cold: the SPL clears the latch, rails and ATX off,
       -- the active low enable lines then read as asserted (bmcd comment)
+      if w.inherited then w.inherited[n] = nil end
       w.files[reg] = "disabled\n"
       w.lines[en] = 1
     else
@@ -532,6 +671,13 @@ function hal.ctl_reboot(kind)
     end
     -- after a boot nothing drives the lines, except the latch on v2.5 warm
     if not (kind == "warm" and w.latch) then w.undriven[en] = true end
+    -- the USB boot lines: inputs; v2.5 reads them asserted (seen on a
+    -- v2.5.1 board: active low, physically low), v2.4 not
+    local boot = string.format("node%d-rpiboot", n)
+    if w.lines[boot] ~= nil then
+      w.lines[boot] = w.latch and 1 or 0
+      w.undriven[boot] = true
+    end
     if w.files[carrier_path(n)] and w.files[reg] ~= "enabled\n" then w.files[carrier_path(n)] = "0\n" end
   end
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"

@@ -16,8 +16,33 @@ end
 local function trim(s) return s and (s:gsub("%s+$", "")) end
 local function bit(x, b) return math.floor(x / 2 ^ b) % 2 end
 
+-- v2.5: the latch line of each node's rail, from the consumer names of
+-- the latch's lines (regulator "slotN" holds its line; v2.5 and v2.5.1
+-- wire slot 2 and 3 to other lines): { [n] = offset } | nil
+function ops:latch_rail_bits()
+  if self._rail_bits ~= nil then return self._rail_bits or nil end
+  local l = self.p.latch
+  local t, chip
+  for _, e in ipairs(self.hal.listdir(l.dir)) do
+    if e:match("^gpiochip%d+$") then chip = e end
+  end
+  local cons = chip and self.hal.gpio_consumers and self.hal.gpio_consumers(chip)
+  for off, c in pairs(cons or {}) do
+    local n = tonumber(c:match("^" .. l.rail_consumer:gsub("%%d", "(%%d+)"):gsub("%-", "%%-") .. "$") or "")
+    if n then
+      t = t or {}
+      t[n] = off
+    end
+  end
+  self._rail_bits = t or false
+  return t
+end
+
 -- v2.5 only: which nodes the latch shadow says are powered (as bmcd does)
--- returns { [n] = "on"|"off" } | nil
+-- returns { [n] = "on"|"off", rail = { [n] = "on"|"off" } } | nil;
+-- rail: the slot rail's latch line, which may be on while the kernel's
+-- regulator reads disabled (preserve-boot-state: a rail inherited on, eg.
+-- after a BMC reset, starts as disabled in the regulator core)
 function ops:latch_state()
   local l = self.p.latch
   if not l then return nil end
@@ -31,6 +56,34 @@ function ops:latch_state()
     local on = valid == "1" and bit(word, l.atx_bit) == 1 and bit(word, l.node1_en_bit - (n - 1)) == 0
     t[n] = on and "on" or "off"
   end
+  local bits = self:latch_rail_bits()
+  if bits then
+    t.rail = {}
+    for n = 1, self.p.nodes do
+      local on = valid == "1" and bits[n] and bit(word, l.atx_bit) == 1 and bit(word, bits[n]) == 1
+      t.rail[n] = on and "on" or "off"
+    end
+  end
+  return t
+end
+
+-- the node's USB boot line exists and nobody drives it (input)
+function ops:boot_undriven(n)
+  local u = self.p.usb
+  if not (u and u.boot_line and self.hal.gpio_driven) then return false end
+  return self.hal.gpio_driven(u.boot_line:format(n)) == false
+end
+
+-- how the BMC kernel was started: { kind = "kexec"|"u-boot", loaded = epoch
+-- seconds the kexec was loaded (kexec only), uptime_s }
+function ops:boot_info()
+  local t = { kind = "u-boot" }
+  local m = self.p.kexec_marker and self.hal.read(self.p.kexec_marker)
+  if m then
+    t.kind = "kexec"
+    t.loaded = tonumber((m:gsub("%z", ""):gsub("%s+$", "")))
+  end
+  t.uptime_s = tonumber((self.hal.read("/proc/uptime") or ""):match("^(%d+)") or "")
   return t
 end
 
@@ -39,6 +92,11 @@ function ops:node_status(n, latch)
   local s = { node = n }
   local reg = trim(self.hal.read(self.p.regulator:format(n)))
   if reg == "enabled" then s.rail = "on" elseif reg == "disabled" then s.rail = "off" end
+  -- inherited: the latch drives the rail, the regulator does not know it
+  -- (writing "disabled" would do nothing); power and sync adopt it
+  if s.rail == "off" and latch and latch.rail and latch.rail[n] == "on" then
+    s.rail, s.inherited = "on", true
+  end
   local en, err = self.hal.gpio_get(self.p.en_line:format(n))
   s.en = en
   s.en_err = err and err.errmsg
@@ -74,9 +132,10 @@ function ops:status()
     nodes[n] = self:node_status(n, latch)
   end
   local led = trim(self:led_read("power"))
-  local msd, routing = self:msd_status()
-  if msd then routing = msd.routing end
-  if msd and nodes[msd.node] then nodes[msd.node].msd = msd end
+  local msd, routing = self:msd_all()
+  for n, m in pairs(msd) do
+    if nodes[n] then nodes[n].msd = m end
+  end
   return { board = self.p.name, nodes = nodes, latch = latch, power_led = led, msd = msd, usb = routing }
 end
 
@@ -112,6 +171,13 @@ function ops:power_set(n, want)
     -- high, an RK1 then boots without its console reaching the BMC
     if want == "on" then
       if before.power == "on" and before.en_driven then return end
+      if before.inherited then act("rail adopted", self.hal.write(reg, "enabled")) end
+      -- the USB boot pin, undriven after a BMC boot, reads asserted on v2.5
+      -- (active low input, pulled low): a node would boot from USB; msd
+      -- drives it before, so only an undriven one is released
+      if before.rail ~= "on" and self:boot_undriven(n) then
+        act("boot=0", self.hal.gpio_set(self.p.usb.boot_line:format(n), 0))
+      end
       if before.rail ~= "on" then
         act("rail on", self.hal.write(reg, "enabled"))
         self.hal.sleep_ms(self.p.settle_ms)
@@ -121,6 +187,8 @@ function ops:power_set(n, want)
       end
     else
       if before.rail == "off" and before.en == 0 and before.en_driven then return end
+      -- the regulator has to be enabled to be switched off
+      if before.inherited then act("rail adopted", self.hal.write(reg, "enabled")) end
       if before.rail ~= "off" then
         act("rail off", self.hal.write(reg, "disabled"))
         self.hal.sleep_ms(self.p.settle_ms)
@@ -156,9 +224,30 @@ end
 -- on, as bmcd does: rail off -> en driven 0, rail on and en 1 -> driven 1.
 -- A partial node (rail on, en 0) is left alone, it is reported.
 function ops:sync()
-  local en = {}
+  local en, adopted = {}, {}
+  local latch = self:latch_state()
   for n = 1, self.p.nodes do
-    local s = self:node_status(n)
+    local s = self:node_status(n, latch)
+    -- a rail on by the latch, disabled in the regulator core: enabled
+    -- there too (no physical change), so power off works and reads right
+    if s.inherited then
+      local ok, err = self.hal.write(self.p.regulator:format(n), "enabled")
+      if not ok then return nil, err end
+      adopted[#adopted + 1] = n
+    end
+  end
+  -- USB boot lines nobody drives (after a BMC boot): released, as bmcd
+  -- does on start (v2.5: they read asserted)
+  local boot = {}
+  for n = 1, self.p.nodes do
+    if self:boot_undriven(n) then
+      local ok, err = self.hal.gpio_set(self.p.usb.boot_line:format(n), 0)
+      if not ok then return nil, err end
+      boot[#boot + 1] = n
+    end
+  end
+  for n = 1, self.p.nodes do
+    local s = self:node_status(n, latch)
     local want
     if s.rail == "off" and (s.en ~= 0 or not s.en_driven) then
       want = 0
@@ -176,7 +265,8 @@ function ops:sync()
   for _, s in ipairs(st.nodes) do
     if s.power == "on" then any = true end
   end
-  local r = { power_led = any and "1" or "0", changed = #en > 0, en = en, status = st }
+  local r = { power_led = any and "1" or "0", changed = #en > 0 or #adopted > 0 or #boot > 0, en = en,
+    adopted = adopted, boot = boot, status = st }
   local p = self:led_path("power")
   if not p then
     r.warning = "no power LED found"
@@ -204,19 +294,30 @@ function ops:shutdown(n, opts)
   local settle = opts.settle_ms or d.settle_ms
   local t0 = self.hal.now_ms()
   local before = self:node_status(n, self:latch_state())
-  if before.power ~= "on" then
-    -- nothing to press: off already, or partial (en held 0), plain off
-    local r, err = self:power_set(n, "off")
-    if r then r.want = "shutdown" end
-    return r, err
-  end
   local line = self.p.en_line:format(n)
   local link = self.p.link:format(n)
   local function link_up() return trim(self.hal.read(link)) == "1" end
-  local r = { node = n, want = "shutdown", before = before.power, actions = {} }
   local had_link = link_up()
+  local r = { node = n, want = "shutdown", before = before.power, actions = {} }
+  -- partial (rail on, en held 0) but its link is up: the module runs (an
+  -- RK1, en is its power button, eg. after a BMC reset): release en, then
+  -- press it as for a node that is on
+  local running = before.power == "partial" and had_link
+  if before.power ~= "on" and not running then
+    -- nothing to press: off already, or partial (en held 0), plain off
+    local off, err = self:power_set(n, "off")
+    if off then off.want = "shutdown" end
+    return off, err
+  end
+  local ok, err
+  if running then
+    ok, err = self.hal.gpio_set(line, 1)
+    if not ok then return nil, err end
+    self.hal.sleep_ms(press)
+    r.actions[#r.actions + 1] = "en released (partial, link up)"
+  end
 
-  local ok, err = self.hal.gpio_set(line, 0)
+  ok, err = self.hal.gpio_set(line, 0)
   if not ok then return nil, err end
   self.hal.sleep_ms(press)
   ok, err = self.hal.gpio_set(line, 1)
@@ -334,22 +435,55 @@ function ops:usb_strings(dir)
   return t
 end
 
--- "vendor:product" of the USB device a block device hangs off
-function ops:block_usb_id(name)
+-- "vendor:product" and the name (eg. 2-1.3) of the USB device a block
+-- device hangs off
+function ops:block_usb_dev(name)
   local d = self.hal.realpath(self.p.block .. "/" .. name)
   while d and d ~= "" and d ~= "/" do
     local id = self:usb_id(d)
-    if id then return id end
+    if id then return id, d:match("[^/]+$") end
     d = d:match("^(.*)/[^/]*$")
   end
   return nil
 end
 
--- the USB boot device of a module (one node at a time on the v2.4 mux),
--- waiting for its loader or loaded: its sysfs dir and the usbboot driver
-function ops:usbboot_device()
+function ops:block_usb_id(name)
+  return (self:block_usb_dev(name))
+end
+
+-- the USB port of node n, as sysfs names the device there (eg. 2-1.3):
+-- v2.5, the node on port n of the hub; nil if there is no hub (v2.4: the
+-- mux routes one node, its device is the one there) or it is not found
+function ops:node_port(n)
+  local h = self.p.usb and self.p.usb.hub
+  if not h or not n then return nil end
   local base = self.p.usb_devices
   for _, d in ipairs(self.hal.listdir(base)) do
+    if not d:find(":") and self:usb_id(base .. "/" .. d) == h.id then return d .. "." .. n end
+  end
+  return nil
+end
+
+-- the USB devices to look at for node n: its hub port (v2.5), all (v2.4)
+function ops:usb_candidates(n)
+  local base = self.p.usb_devices
+  if self.p.usb and self.p.usb.hub then
+    local port = self:node_port(n)
+    return port and { port } or {}
+  end
+  local t = {}
+  for _, d in ipairs(self.hal.listdir(base)) do
+    if not d:find(":") then t[#t + 1] = d end
+  end
+  return t
+end
+
+-- the USB boot device of node n (v2.4: of the node the mux routes, n
+-- not needed), waiting for its loader or loaded: its sysfs dir and the
+-- usbboot driver
+function ops:usbboot_device(n)
+  local base = self.p.usb_devices
+  for _, d in ipairs(self:usb_candidates(n)) do
     local id = self:usb_id(base .. "/" .. d)
     for _, drv in ipairs(self.p.usbboot) do
       if id and (has(drv.boot, id) or has(drv.disk, id)) then return base .. "/" .. d, drv end
@@ -362,12 +496,14 @@ end
 -- sorted by name: { name, dev, size (bytes), model, id, node_name }
 -- node_name: what the node calls it (the gadget's inquiry name, sanitised
 -- as the mdev hook does, else the driver's node_name)
-function ops:usbboot_disks(drv)
+-- n: only those on the node's hub port (v2.5)
+function ops:usbboot_disks(drv, n)
   local base = self.p.block
+  local port = self:node_port(n)
   local list = {}
   for _, b in ipairs(self.hal.listdir(base)) do
-    local id = self:block_usb_id(b)
-    if id and has(drv.disk, id) then
+    local id, dev = self:block_usb_dev(b)
+    if id and has(drv.disk, id) and (not port or dev == port) then
       local sectors = tonumber(trim(self.hal.read(base .. "/" .. b .. "/size")) or "")
       local vendor = self.hal.read(base .. "/" .. b .. "/device/vendor") or ""
       local model = self.hal.read(base .. "/" .. b .. "/device/model") or ""
@@ -386,8 +522,8 @@ function ops:usbboot_disks(drv)
 end
 
 -- the first of them
-function ops:usbboot_disk(drv)
-  return self:usbboot_disks(drv)[1]
+function ops:usbboot_disk(drv, n)
+  return self:usbboot_disks(drv, n)[1]
 end
 
 local function names(list)
@@ -396,20 +532,52 @@ local function names(list)
   return table.concat(t, " ")
 end
 
--- waits for the disks of drv: the first one, then until the list is
--- unchanged for disk_settle_ms (one LUN per block device of the CM4 gadget)
-function ops:wait_disks(drv)
+-- how many disks the USB boot device of drv brings, nil if unknown: a
+-- storage gadget (drv.named) has one mass storage interface (class 08) per
+-- disk, all there when it enumerates (its /init binds the UDC after setting
+-- up every LUN); the other loaders bring one disk
+function ops:expected_disks(drv, n)
+  local base = self.p.usb_devices
+  for _, d in ipairs(self:usb_candidates(n)) do
+    local id = self:usb_id(base .. "/" .. d)
+    if id and has(drv.disk, id) then
+      if not has(drv.named, id) then return 1 end
+      local n = 0
+      for _, i in ipairs(self.hal.listdir(base .. "/" .. d)) do
+        if i:find("^" .. d:gsub("%p", "%%%0") .. ":%d+%.%d+$")
+          and trim(self.hal.read(base .. "/" .. d .. "/" .. i .. "/bInterfaceClass")) == "08" then
+          n = n + 1
+        end
+      end
+      return n > 0 and n or nil
+    end
+  end
+  return nil
+end
+
+-- waits for the disks of drv: all it brings (expected_disks), else the
+-- first one, then until the list is unchanged for disk_settle_ms
+function ops:wait_disks(drv, n)
   local u = self.p.usb
+  local want
   local last = self:wait_for(u.disk_timeout_ms, u.poll_ms, function()
-    local l = self:usbboot_disks(drv)
-    return #l > 0 and l or nil
+    local l = self:usbboot_disks(drv, n)
+    if #l == 0 then return nil end
+    want = want or self:expected_disks(drv, n)
+    if want and #l < want then return nil end
+    return l
   end)
-  if not last then return nil end
+  if not last then
+    -- not all of them in time: what is there
+    local l = self:usbboot_disks(drv, n)
+    return #l > 0 and l or nil
+  end
+  if want then return last end
   local t0 = self.hal.now_ms()
   local since = t0
   while self.hal.now_ms() - since < (u.disk_settle_ms or 0) and self.hal.now_ms() - t0 < u.disk_timeout_ms do
     self.hal.sleep_ms(u.poll_ms)
-    local now = self:usbboot_disks(drv)
+    local now = self:usbboot_disks(drv, n)
     if names(now) ~= names(last) then last, since = now, self.hal.now_ms() end
   end
   return last
@@ -446,7 +614,20 @@ function ops:rockusb_loader(drv)
   return drv.loader, "usbplug loaded"
 end
 
-function ops:usbboot_load(drv)
+-- the other nodes whose USB boot device is a Rockusb one (maskrom or the
+-- usbplug loader): rkdeveloptool talks to one such device at a time
+function ops:rockusb_others(n, drv)
+  local t = {}
+  if not (self.p.usb and self.p.usb.hub) then return t end
+  for m = 1, self.p.nodes do
+    local d = m ~= n and self:usbboot_device(m)
+    if d and has(drv.boot, self:usb_id(d)) then t[#t + 1] = m end
+  end
+  return t
+end
+
+-- n, dev: the node and its USB boot device (rpiboot -p <port> on a hub)
+function ops:usbboot_load(drv, n, dev)
   local loader, loaded = os.getenv(drv.env) or drv.loader, nil
   if drv.name == "rpiboot" then loader, loaded = self:rpiboot_dir(drv) end
   if drv.name == "rockusb" then loader, loaded = self:rockusb_loader(drv) end
@@ -455,6 +636,14 @@ function ops:usbboot_load(drv)
   end
   if drv.name == "rockusb" then
     local rc, out = self.hal.exec({ drv.tool, "ld" })
+    local _, count = (rc == 0 and out or ""):gsub("DevNo=", "")
+    if count > 1 then
+      local others = self:rockusb_others(n, drv)
+      local hint = #others > 0 and string.format(": bmcli node msd stop %s", table.concat(others, ","))
+        or ""
+      error({ errmsg = string.format("node%d: %d Rockusb devices, %s loads one at a time (another RK1 in "
+        .. "maskrom or msd with the usbplug loader)%s", n or 0, count, drv.tool, hint), exitcode = 2 })
+    end
     if rc == 0 and out:find("Maskrom") then
       local drc, dout = self.hal.exec({ drv.tool, "db", loader })
       if drc ~= 0 then
@@ -464,7 +653,14 @@ function ops:usbboot_load(drv)
     end
     return nil
   elseif drv.name == "rpiboot" then
-    local rc, out = self.hal.exec({ "timeout", tostring(drv.timeout_s), drv.tool, "-d", loader })
+    local argv = { "timeout", tostring(drv.timeout_s), drv.tool, "-d", loader }
+    -- on a hub only the node's port (several CM4 may wait for rpiboot)
+    local port = self:node_port(n)
+    if port and dev and dev:match("[^/]+$") == port then
+      argv[#argv + 1] = "-p"
+      argv[#argv + 1] = port
+    end
+    local rc, out = self.hal.exec(argv)
     if rc ~= 0 then
       error({ errmsg = drv.tool .. ": " .. out:gsub("%s+$", ""):gsub(".*\n", ""), exitcode = 2 })
     end
@@ -472,22 +668,33 @@ function ops:usbboot_load(drv)
   end
 end
 
--- USB routing of the nodes, read from the lines (v2.4: one node at a time
--- through the mux, to the BMC or the USB-A port):
--- { to = "bmc"|"usb-a", node = n|nil (mux selection), port_power,
---   nodes = { [n] = { device = 0|1|nil, boot = 0|1|nil } } } | nil, err
+-- USB routing of the nodes, read from the lines. v2.4: one node at a
+-- time through the mux, to the BMC or the USB-A port; v2.5: all nodes on
+-- the hub, the hub to the BMC or the USB-C port, node 1 to the hub or its
+-- USB-A port:
+-- { to = "bmc"|"usb-a"|"usb-c", node = n|nil (mux selection),
+--   hub = name|nil (v2.5, eg. "2-1"), node1 = "hub"|"usb-a"|nil (v2.5),
+--   port_power (v2.4), nodes = { [n] = { device = 0|1|nil, boot = 0|1|nil } } }
+-- | nil, err
 function ops:usb_routing()
   local u = self.p.usb
   if not u then
     return nil, { errmsg = "USB routing: not supported on " .. self.p.model .. " yet", exitcode = 2 }
   end
   local r = { nodes = {} }
-  if u.route.chip == u.mux.chip then
-    local lines = { u.route.line }
-    for _, l in ipairs(u.mux.lines) do lines[#lines + 1] = l end
-    local v, err = self.hal.gpio_get_lines(u.route.chip, lines)
-    if not v then return nil, err end
-    r.to = v[u.route.line] == u.route.bmc and "bmc" or "usb-a"
+  -- every line on the route's chip in one read
+  local chip, lines = u.route.chip, { u.route.line }
+  local function add(t)
+    if t and t.chip == chip then
+      for _, l in ipairs(t.lines) do lines[#lines + 1] = l end
+    end
+  end
+  add(u.mux)
+  add(u.node1_source)
+  local v, err = self.hal.gpio_get_lines(chip, lines)
+  if not v then return nil, err end
+  r.to = v[u.route.line] == u.route.bmc and "bmc" or (u.route.alt or "usb-a")
+  if u.mux then
     for n, want in ipairs(u.mux.nodes) do
       local match = true
       for i, l in ipairs(u.mux.lines) do
@@ -496,35 +703,69 @@ function ops:usb_routing()
       if match then r.node = n break end
     end
   end
-  r.port_power = trim(self.hal.read(u.port_power))
+  if u.node1_source then
+    local hub = true
+    for i, l in ipairs(u.node1_source.lines) do
+      if v[l] ~= u.node1_source.hub[i] then hub = false end
+    end
+    r.node1 = hub and "hub" or "usb-a"
+  end
+  if u.hub then r.hub = (self:node_port(1) or ""):match("^(.*)%.%d+$") end
+  if u.port_power then r.port_power = trim(self.hal.read(u.port_power)) end
   for n = 1, self.p.nodes do
     r.nodes[n] = {
-      device = self.hal.gpio_get(u.device_line:format(n)),
+      device = u.device_line and self.hal.gpio_get(u.device_line:format(n)) or nil,
       boot = self.hal.gpio_get(u.boot_line:format(n)),
     }
   end
   return r
 end
 
--- which node is in msd, read from the hardware: its USB routed to the
--- BMC, selected in the mux, a USB boot device present; returns
--- { node, driver, drv, id, usb (strings), disks = { ... }, disk = disks[1],
---   routing } or nil, routing
-function ops:msd_status()
+-- the nodes in msd, read from the hardware: the USB routed to the BMC,
+-- the node selected in the mux (v2.4) resp. on its hub port, node 1 not
+-- switched to its USB-A port (v2.5), its USB boot device present;
+-- returns { [n] = { node, driver, drv, dev, id, usb (strings),
+--   disks = { ... }, disk = disks[1], routing } }, routing
+function ops:msd_all()
+  local t = {}
   local routing = self:usb_routing()
-  if not routing or routing.to ~= "bmc" or not routing.node then return nil, routing end
-  local dev, drv = self:usbboot_device()
-  if not dev then return nil, routing end
-  local disks = self:usbboot_disks(drv)
-  local m = { node = routing.node, driver = drv.name, drv = drv, id = self:usb_id(dev), usb = self:usb_strings(dev),
-    disks = disks, disk = disks[1], routing = routing }
-  return m
+  if not routing or routing.to ~= "bmc" then return t, routing end
+  local cand = {}
+  if self.p.usb.hub then
+    local src = self.p.usb.node1_source
+    for n = 1, self.p.nodes do
+      if not (src and n == src.node and routing.node1 ~= "hub") then cand[#cand + 1] = n end
+    end
+  elseif routing.node then
+    cand[1] = routing.node
+  end
+  for _, n in ipairs(cand) do
+    local dev, drv = self:usbboot_device(n)
+    if dev then
+      local disks = self:usbboot_disks(drv, n)
+      t[n] = { node = n, driver = drv.name, drv = drv, dev = dev, id = self:usb_id(dev),
+        usb = self:usb_strings(dev), disks = disks, disk = disks[1], routing = routing }
+    end
+  end
+  return t, routing
+end
+
+-- msd of node n (nil: the first node in msd), routing
+function ops:msd_status(n)
+  local t, routing = self:msd_all()
+  if n then return t[n], routing end
+  for m = 1, self.p.nodes do
+    if t[m] then return t[m], routing end
+  end
+  return nil, routing
 end
 
 -- node n into USB boot towards the BMC, its storage as block devices on
 -- the BMC (/dev/sdX, linked as /dev/nodeN/<name> by the mdev hook).
 -- RK1 (maskrom: RK1 storage gadget or usbplug, rockusb) and CM4 (rpiboot:
--- storage gadget or msd firmware), v2.4 only (USB mux).
+-- storage gadget or msd firmware). v2.4: one node at a time (USB mux);
+-- v2.5: each node on its hub port, several at once (not tested on
+-- hardware yet).
 function ops:msd(n)
   local u = self.p.usb
   if not u then
@@ -533,18 +774,22 @@ function ops:msd(n)
   local dry = self.hal.name:find("dryrun")
   local t0 = self.hal.now_ms()
   local r = { node = n, actions = {} }
-  -- one node at a time (the mux); the same node again: only what is missing
-  local cur = self:msd_status()
-  if cur and cur.node ~= n then
-    return nil, { errmsg = string.format("node%d is in msd, one node at a time: bmcli node msd stop %d",
-      cur.node, cur.node), exitcode = 2 }
-  end
+  -- v2.4: one node at a time (the mux); the same node again: only what
+  -- is missing
+  local all = self:msd_all()
+  local cur = all[n]
+  local other, oerr = self:msd_other(n, all)
+  if other then return nil, oerr end
+  -- claimed before anything is switched: a second msd (another shell) sees
+  -- it while this node is not on USB yet
+  if not dry then self:msd_mark(n, true) end
   if cur then
     r.already, r.driver = true, cur.driver
-    r.disks = #cur.disks > 0 and cur.disks or (self:wait_disks(cur.drv) or {})
+    r.disks = #cur.disks > 0 and cur.disks or (self:wait_disks(cur.drv, n) or {})
     r.disk = r.disks[1]
     r.actions[#r.actions + 1] = "already in msd"
   end
+  local restore_delay
   local function step(desc, ok, err)
     if not ok then error(err) end
     if desc then r.actions[#r.actions + 1] = desc end
@@ -555,49 +800,131 @@ function ops:msd(n)
     local off, oerr = self:power_set(n, "off")
     step(off and off.changed and "power off" or nil, off, oerr)
     step(nil, self.hal.gpio_set_lines(u.route.chip, { { u.route.line, u.route.bmc } }))
-    step("usb to bmc", self.hal.write(u.port_power, "disabled"))
-    local mux = {}
-    for i, l in ipairs(u.mux.lines) do mux[i] = { l, u.mux.nodes[n][i] } end
-    step(string.format("usb mux node%d", n), self.hal.gpio_set_lines(u.mux.chip, mux))
+    if u.port_power then
+      step("usb to bmc", self.hal.write(u.port_power, "disabled"))
+    else
+      r.actions[#r.actions + 1] = "usb to bmc"
+    end
+    if u.mux then
+      local mux = {}
+      for i, l in ipairs(u.mux.lines) do mux[i] = { l, u.mux.nodes[n][i] } end
+      step(string.format("usb mux node%d", n), self.hal.gpio_set_lines(u.mux.chip, mux))
+    end
+    local src = u.node1_source
+    if src and src.node == n then
+      local t = {}
+      for i, l in ipairs(src.lines) do t[i] = { l, src.hub[i] } end
+      step(string.format("node%d usb to the hub", n), self.hal.gpio_set_lines(src.chip, t))
+    end
+    -- v2.4: every node a device, only node n with the boot pin (one goes
+    -- through the mux); on a hub only node n, the others may be in msd
     local lines = {}
     for m = 1, self.p.nodes do
-      lines[#lines + 1] = { u.device_line:format(m), 1 }
-      lines[#lines + 1] = { u.boot_line:format(m), m == n and 1 or 0 }
+      if u.mux or m == n then
+        if u.device_line then lines[#lines + 1] = { u.device_line:format(m), 1 } end
+        lines[#lines + 1] = { u.boot_line:format(m), m == n and 1 or 0 }
+      end
     end
     step("usb boot", self.hal.gpio_set_lines(nil, lines))
-    self.hal.sleep_ms(u.settle_ms)
+    -- switched off just now: the rails discharge, so the power on is a
+    -- cold boot that reads the boot pin; a node that was off needs no wait
+    if off and off.changed then self.hal.sleep_ms(u.settle_ms) end
+    -- usb-storage scans a new device after delay_use seconds (default 1):
+    -- the gadgets have their LUNs ready when they enumerate
+    if not dry then
+      local du = trim(self.hal.read(u.delay_use or "") or "")
+      if du and du ~= "0" and self.hal.write(u.delay_use, "0") then restore_delay = du end
+    end
     local on, onerr = self:power_set(n, "on")
     step("power on", on, onerr)
-    self.hal.sleep_ms(u.boot_hold_ms)
-    step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
-    if dry then return end
+    if dry then
+      self.hal.sleep_ms(u.boot_hold_ms)
+      step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
+      return
+    end
 
+    -- the boot pin stays set until the USB boot device is there: the boot
+    -- ROM has read it then (released as well when it never comes)
     local drv
     local usbdev = self:wait_for(u.enum_timeout_ms, u.poll_ms, function()
-      local d, dr = self:usbboot_device()
+      local d, dr = self:usbboot_device(n)
       drv = dr
       return d
     end)
+    step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
     if not usbdev then
       error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4) after %ds, "
         .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2 })
     end
     r.driver = drv.name
-    local loaded = self:usbboot_load(drv)
+    local loaded = self:usbboot_load(drv, n, usbdev)
     if loaded then r.actions[#r.actions + 1] = loaded end
-    local disks = self:wait_disks(drv)
+    local disks = self:wait_disks(drv, n)
     if not disks then
       error({ errmsg = string.format("node%d: no block device on %s after %ds (%s)",
         n, table.concat(drv.disk, ", "), u.disk_timeout_ms // 1000, drv.name), exitcode = 2 })
     end
     r.disks, r.disk = disks, disks[1]
+    -- the mdev hook links each disk as /dev/nodeN/<name>, a moment after
+    -- the disk (it asks bmcli which node is in msd): wait for those links
+    if u.link_hook and self.hal.exists(u.link_hook) then
+      self:wait_for(u.link_timeout_ms or 3000, u.poll_ms, function()
+        for _, d in ipairs(disks) do
+          if d.node_name and not self.hal.exists(string.format("/dev/node%d/%s", n, d.node_name)) then return nil end
+        end
+        return true
+      end)
+    end
   end)
+  if restore_delay then self.hal.write(u.delay_use, restore_delay) end
   if not ok then
     return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
   end
 
   r.ms = self.hal.now_ms() - t0
   return r
+end
+
+-- another node in msd or starting it, nil if none: the v2.4 USB mux routes
+-- one node at a time to the BMC (usb.msd_max = 1). In msd: its USB boot
+-- device is there (all, msd_all()); starting: the run file names it and
+-- it is on (msd start claims it before switching; a node switched off
+-- without "msd stop" left a stale entry, ignored)
+function ops:msd_other(n, all)
+  local u = self.p.usb
+  if (u.msd_max or 1) > 1 then return nil end
+  local m
+  for x = 1, self.p.nodes do
+    if all and all[x] and x ~= n then m = x break end
+  end
+  if not m then
+    m = tonumber((trim(self.hal.read(self:msd_file()) or "") or ""):match("^node(%d+)$") or "")
+    if m and (m == n or self:node_status(m).power ~= "on") then m = nil end
+  end
+  if not m or m == n then return nil end
+  return m, { errmsg = string.format("node%d is in msd; %s routes one node at a time to the BMC "
+    .. "(USB mux): bmcli node msd stop %d", m, self.p.model, m), exitcode = 2 }
+end
+
+-- v2.4 (one node, USB mux): the run file of the node in msd, "nodeN" or
+-- empty, for the mdev hook, which then needs no "bmcli node" per disk event
+-- (0.5 s each on the BMC), and for msd_other (a start in progress). Best
+-- effort, the hook falls back to "bmcli node". v2.5 needs none: the hook
+-- takes the node from the hub port the disk hangs off.
+function ops:msd_file()
+  return (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/msd"
+end
+
+-- n in msd (on = true) or no more; v2.4 only
+function ops:msd_mark(n, on)
+  if self.p.usb and self.p.usb.hub then return end
+  local f = self:msd_file()
+  if not self.hal.mkdir_p(f:match("^(.*)/[^/]*$")) then return end
+  if on then
+    self.hal.write(f, string.format("node%d", n))
+  elseif trim(self.hal.read(f) or "") == string.format("node%d", n) then
+    self.hal.write(f, "")
+  end
 end
 
 -- back from msd: node off, USB boot pin released
@@ -612,6 +939,7 @@ function ops:msd_stop(n)
   if off.changed then r.actions[#r.actions + 1] = "power off" end
   local ok, gerr = self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } })
   if not ok then return nil, gerr end
+  if not self.hal.name:find("dryrun") then self:msd_mark(n, false) end
   return r
 end
 
@@ -772,12 +1100,10 @@ function ops:inventory(n)
   if not u then
     return nil, { errmsg = "inventory: not supported on " .. self.p.model .. " yet (needs msd)", exitcode = 2 }
   end
-  local cur = self:msd_status()
-  if cur and cur.node ~= n then
-    return nil, { errmsg = string.format("node%d is in msd, one node at a time: bmcli node msd stop %d",
-      cur.node, cur.node), exitcode = 2 }
-  end
-  local was_msd = cur ~= nil
+  local all = self:msd_all()
+  local other, oerr = self:msd_other(n, all)
+  if other then return nil, oerr end
+  local was_msd = all[n] ~= nil
   if not was_msd then
     local st = self:node_status(n)
     if st.power ~= "off" then
@@ -790,7 +1116,7 @@ function ops:inventory(n)
       return nil, e
     end
   end
-  local m = self:msd_status()
+  local m = self:msd_status(n)
   if not m then
     if not was_msd then self:msd_stop(n) end
     return nil, { errmsg = string.format("node%d: not in msd after the USB boot", n), exitcode = 2 }
@@ -811,14 +1137,22 @@ function ops:inventory(n)
     inv.model = cfg.model
     inv.serial = m.usb.serial
   elseif drv.name == "rockusb" then
-    local dev = self:usbboot_device()
-    local info, ierr = self:rockusb_info(drv, dev)
+    local others = self:rockusb_others(n, drv)
+    local info, ierr
+    if #others > 0 then
+      ierr = { errmsg = string.format("not read, %s talks to one Rockusb device at a time, node%s too",
+        drv.tool, table.concat(others, ",node")) }
+    else
+      info, ierr = self:rockusb_info(drv, m.dev)
+    end
     if info then
       for k, v in pairs(info) do inv[k] = v end
     else
       inv.warning = ierr and ierr.errmsg
     end
-    m.disks = self:wait_disks(drv) or {}
+    -- the type by the driver, if the chip was not read
+    inv.type = inv.type or drv.type
+    m.disks = self:wait_disks(drv, n) or {}
   else
     inv.type = drv.type
     if has(drv.named, m.id) then

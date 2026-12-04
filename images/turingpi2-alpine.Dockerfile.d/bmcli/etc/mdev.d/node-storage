@@ -8,9 +8,15 @@
 #   /dev/sdb  -> /dev/nodeN/nvme0n1   (mass-storage-gadget64, several disks)
 #   /dev/sdc1 -> /dev/nodeN/sda1
 # The disk is matched by the USB vendor and product id of the device it hangs
-# off (NODE_STORAGE_IDS), the node is the one bmcli reports in msd (USB
-# routed to the BMC, selected in the mux, its USB boot device present; one
-# node at a time).
+# off (NODE_STORAGE_IDS). The node:
+#   v2.5: the port of the node hub (NODE_HUB_ID) the disk hangs off, port N
+#         is node N; several nodes, from sysfs only, so it holds after a BMC
+#         reboot too (nodes still in msd, /run gone) and calls no bmcli
+#   v2.4 (no node hub): the one node in msd (USB mux), from the run file
+#         $BMCLI_RUN_DIR/msd ("nodeN", written by bmcli node msd start,
+#         emptied by msd stop), else the one bmcli reports in msd (its
+#         first "nodeN: USB" line; 0.5 s per call on the BMC, one call per
+#         disk and partition).
 # RK1 (rockusb, RK1 storage gadget) and CM4 (rpiboot msd firmware,
 # mass-storage-gadget64).
 # Env from mdev: ACTION (add, remove), MDEV (sda, sda1, ...)
@@ -23,6 +29,7 @@ umask 022
 : "${SYSFS:=/sys}"
 : "${DEVDIR:=/dev}"
 : "${BMCLI:=bmcli}"
+: "${BMCLI_RUN_DIR:=/run/bmcli}"
 # "vendor:product:name" of USB storage of a node in msd, name as the node
 # names that disk, "*": the name the gadget puts in the SCSI inquiry string
 # (vendor + product); partitions get "<N>", "p<N>" after a digit
@@ -33,6 +40,8 @@ umask 022
 #  1d6b:0104  RK1 after rkdeveloptool db of the RK1 storage gadget, each
 #             disk of the RK1
 : "${NODE_STORAGE_IDS:=2207:350b:mmcblk0 0a5c:0001:mmcblk0 0a5c:0104:* 1d6b:0104:*}"
+# the USB hub of the nodes on v2.5 (GL850G), node N on its port N
+: "${NODE_HUB_ID:=05e3:0608}"
 
 # the name in the SCSI inquiry string: vendor (8 bytes, a longer name goes
 # on in the product) + product, without the padding; only [A-Za-z0-9_.-]
@@ -55,6 +64,21 @@ usb_id() {
   return 1
 }
 
+# hub_node DISK: "nodeN", N the port of the node hub the disk hangs off
+hub_node() {
+  d="$(readlink -f "$SYSFS/block/$1")" || return 1
+  while [ -n "$d" ] && [ "$d" != / ]; do
+    p="${d%/*}"
+    if [ -f "$p/idVendor" ] && [ "$(cat "$p/idVendor"):$(cat "$p/idProduct" 2> /dev/null)" = "$NODE_HUB_ID" ]; then
+      b="${d##*/}"
+      case "${b##*.}" in [1-9]) echo "node${b##*.}"; return 0 ;; esac
+      return 1
+    fi
+    d="$p"
+  done
+  return 1
+}
+
 log() { logger -t "${0##*/}" "$*" 2> /dev/null || :; }
 
 disk="$(echo "$MDEV" | sed -n 's/^\(sd[a-z]*\)[0-9]*$/\1/p')"
@@ -73,8 +97,10 @@ case "$ACTION" in
     [ -n "$name" ] || { log "$MDEV ($id): no name in the inquiry string, not linked"; exit 0; }
     # the node in msd; mass-storage-gadget64 reconnects a few times while it
     # starts, so the USB boot device may be gone for a moment: retry
-    node=
+    node="$(hub_node "$disk")" || node="$(cat "$BMCLI_RUN_DIR/msd" 2> /dev/null)"
+    case "$node" in node[1-9] ) ;; * ) node= ;; esac
     for i in 1 2 3 4 5; do
+      [ -z "$node" ] || break
       # only the node in msd gets a "nodeN: USB <id>, ..." line
       node="$($BMCLI node 2> /dev/null | awk '/^node[0-9]+: USB / { sub(":", "", $1); print $1; exit }')"
       [ -z "$node" ] || break

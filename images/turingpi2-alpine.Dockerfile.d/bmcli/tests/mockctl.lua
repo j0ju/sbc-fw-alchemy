@@ -3,12 +3,14 @@
 --
 -- Controls the simulated board of hal/mock.lua (BMCLI_MOCK_FILE)
 --   mockctl.lua reset v2_4|v2_5
---   mockctl.lua reboot warm|cold
+--   mockctl.lua reboot warm|kexec|cold
 --   mockctl.lua log        - changes done since the last clear, one per line
 --   mockctl.lua clear      - clear the change log
 --   mockctl.lua set PATH VALUE | line NAME VALUE  - poke the simulated hardware
+--   mockctl.lua get PATH   - read a file of the simulated hardware
 --   mockctl.lua undriven NAME VALUE  - line reads VALUE but is an input
 --   mockctl.lua sata N 0|1 - a SATA disk on node N (CM4 gadget: 2nd LUN)
+--   mockctl.lua module N rk1|cm4|none - what is in slot N
 
 local dir = (arg[0]:match("^(.*)/[^/]*$") or ".")
 package.path = (os.getenv("BMCLI_LIB") or (dir .. "/../lib")) .. "/?.lua;" .. package.path
@@ -26,6 +28,8 @@ elseif cmd == "clear" then
 elseif cmd == "set" then
   assert(mock.write(arg[2], arg[3]))
   mock.ctl_clear_log()
+elseif cmd == "get" then
+  io.write(mock.read(arg[2]) or "")
 elseif cmd == "line" then
   assert(mock.gpio_set(arg[2], tonumber(arg[3])))
   mock.ctl_clear_log()
@@ -33,8 +37,10 @@ elseif cmd == "undriven" then
   mock.ctl_undriven(arg[2], tonumber(arg[3]))
 elseif cmd == "sata" then
   mock.ctl_sata(tonumber(arg[2]), arg[3] == "1")
+elseif cmd == "module" then
+  mock.ctl_module(tonumber(arg[2]), arg[3])
 else
-  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|line|undriven|sata ...\n")
+  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module ...\n")
   os.exit(1)
 end
 

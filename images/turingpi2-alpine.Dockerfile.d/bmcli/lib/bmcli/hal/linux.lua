@@ -76,6 +76,21 @@ end
 
 -- sets a line and releases it again (-t0): the value has to be kept by the
 -- driver / the latch. Whether it is, is exactly what the PoC measures.
+-- consumers of the lines of a chip, read only (gpioinfo does not request
+-- them): { [offset] = "regulator-slot3", ... }, unused lines left out
+function hal.gpio_consumers(chip)
+  local rc, out = run("gpioinfo -c " .. shquote(chip))
+  if rc ~= 0 then
+    return nil, { errmsg = "gpioinfo " .. chip .. ": " .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  local t = {}
+  for off, rest in out:gmatch("line%s+(%d+):([^\n]*)") do
+    local c = rest:match('consumer="([^"]*)"')
+    if c then t[tonumber(off)] = c end
+  end
+  return t
+end
+
 function hal.gpio_set(line, value)
   local rc, out = run("gpioset --strict -t0 " .. shquote(line .. "=" .. tostring(value)))
   if rc ~= 0 then

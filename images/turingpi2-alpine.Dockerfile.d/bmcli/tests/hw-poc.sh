@@ -9,12 +9,19 @@
 #   hw-poc.sh preflight              checks, no changes
 #   hw-poc.sh snapshot               prints every state source, no changes
 #   hw-poc.sh timing NODE [ROUNDS]   power cycles NODE (default 3 rounds)
-#   hw-poc.sh before "1=on 2=off ..."  sets nodes, saves snapshot, then: reboot
+#   hw-poc.sh before "1=on 2=off 3=msd ..."  sets nodes, saves snapshot,
+#                                    then: reboot
 #   hw-poc.sh after                  compares against "before", no changes
 #
 # Nodes are really switched. Only name nodes you can power cycle.
-# Optional: POC_SSH_NODE1="root@node1" ... to record node uptimes, which
-# shows whether a node was power cycled during the BMC reboot even briefly.
+# Witnesses, node uptimes that show whether a node was power cycled during
+# the BMC reboot even briefly:
+#   N=msd puts node N in msd: its storage gadget has a shell on the node's
+#     serial console (/dev/ttySN), the uptime is read there. After the
+#     reboot the node is just on (msd is not kept, nor the v2.4 USB route)
+#     and only the console tells whether the gadget still runs.
+#   POC_UART_NODES="3 4": other nodes with a shell on their console.
+#   POC_SSH_NODE1="root@node1" ...: a node OS reachable over SSH.
 
 set -u
 PS4="${0##*/}: "
@@ -24,6 +31,7 @@ if [ -z "${BMCLI:-}" ]; then
   if [ -x "$here/../bin/bmcli" ]; then BMCLI="lua5.4 $here/../bin/bmcli"; else BMCLI=bmcli; fi
 fi
 POC_DIR="${POC_DIR:-/var/lib/bmcli/poc}"
+POC_UART_NODES="${POC_UART_NODES:-}"
 LATCH=/sys/bus/platform/devices/gpio-latch
 
 die()  { echo "E: $*" >&2; exit 1; }
@@ -31,6 +39,28 @@ info() { echo "I: $*"; }
 ms()   { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; }
 
 model() { tr -d '\0' 2> /dev/null < /proc/device-tree/model; }
+
+# uart_uptime N: the uptime of the shell on node N's serial console (a
+# storage gadget's autologin shell), "unreachable" if none answers
+uart_uptime() {
+  d="/dev/ttyS$1"
+  f="${TMPDIR:-/tmp}/hw-poc-uart$1.$$"
+  [ -c "$d" ] && stty -F "$d" 115200 raw -echo 2> /dev/null || { echo unreachable; return; }
+  timeout 4 cat "$d" > "$f" 2> /dev/null &
+  p=$!
+  sleep 0.3
+  printf '\r\necho @@POC; cut -d" " -f1 /proc/uptime; echo @@POC\r\n' > "$d"
+  wait "$p"
+  u="$(tr -d '\r' < "$f" | sed -n '/^@@POC$/,/^@@POC$/p' | grep -v '^@@POC$' | head -n1)"
+  rm -f "$f"
+  case "$u" in [0-9]*.[0-9]*) echo "$u" ;; *) echo unreachable ;; esac
+}
+
+# nodes whose uptime is read on the console: POC_UART_NODES and msd ones
+uart_nodes() {
+  # shellcheck disable=SC2046,SC2086
+  echo $POC_UART_NODES $(cat "$POC_DIR/uart_nodes" 2> /dev/null)
+}
 
 preflight() {
   rs=0
@@ -72,6 +102,12 @@ preflight() {
 snapshot() {
   echo "### date $(date -Iseconds 2>/dev/null || date)  uptime $(cut -d' ' -f1 /proc/uptime)s"
   echo "### model $(model)  kernel $(uname -r)"
+  # the kexec-load hook marks the DT it hands over, U-Boot's has no mark
+  if [ -e /proc/device-tree/chosen/bmc-kexec ]; then
+    echo "### boot kexec (loaded $(tr -d '\0' < /proc/device-tree/chosen/bmc-kexec))"
+  else
+    echo "### boot u-boot"
+  fi
   echo "### bmcli -v board"
   $BMCLI -v board 2>&1
   echo "### regulators"
@@ -87,11 +123,15 @@ snapshot() {
   echo "### leds"
   for l in /sys/class/leds/fp*; do echo "${l##*/} $(cat $l/brightness 2>&1)"; done
   echo "### node uptimes"
+  un=" $(uart_nodes) "
   for n in 1 2 3 4; do
+    case "$un" in
+      *" $n "*) echo "node$n-uptime $(uart_uptime "$n") (console)"; continue ;;
+    esac
     eval "dst=\${POC_SSH_NODE$n:-}"
     [ -n "$dst" ] || continue
     up="$(ssh -o ConnectTimeout=3 -o BatchMode=yes "$dst" cut -d' ' -f1 /proc/uptime 2>/dev/null || echo unreachable)"
-    echo "node$n-uptime $up"
+    echo "node$n-uptime $up (ssh)"
   done
 }
 
@@ -122,15 +162,22 @@ timing() {
 before() {
   [ $# -gt 0 ] || die 'before "1=on 2=off ..."'
   preflight || die "fix preflight first"
-  mkdir -p "$POC_DIR"
+  mkdir -p "$POC_DIR" || die "cannot create $POC_DIR"
+  : > "$POC_DIR/uart_nodes" || die "cannot write $POC_DIR"
   # one quoted pattern ("1=on 2=off") or separate words
   # shellcheck disable=SC2048
   for kv in $*; do
     n="${kv%%=*}"; st="${kv#*=}"
-    case "$n:$st" in [1-4]:on|[1-4]:off) ;; *) die "bad item '$kv', want N=on|off" ;; esac
-    $BMCLI node power "$st" "$n" || die "switching node$n $st failed"
+    case "$n:$st" in
+      [1-4]:on|[1-4]:off) $BMCLI node power "$st" "$n" || die "switching node$n $st failed" ;;
+      [1-4]:msd)
+        $BMCLI node msd start "$n" || die "msd of node$n failed"
+        echo "$n" >> "$POC_DIR/uart_nodes" ;;
+      *) die "bad item '$kv', want N=on|off|msd" ;;
+    esac
   done
-  $BMCLI board save || die "saving the state failed, is $POC_DIR read-only? (remount rw or set POC_DIR, BMCLI_STATE)"
+  # only BMC_MODE=restore needs it; the overlay may be read-only (sync mode)
+  $BMCLI board save || echo "W: saving the state failed (read-only?), BMC_MODE=restore would not see it"
   echo "$*" > "$POC_DIR/pattern" || die "cannot write $POC_DIR"
   snapshot > "$POC_DIR/before.txt" || die "cannot write $POC_DIR/before.txt"
   info "snapshot saved to $POC_DIR/before.txt"
@@ -149,6 +196,7 @@ after() {
   snapshot > "$out" || die "cannot write $out"
   pattern="$(cat "$POC_DIR/pattern")"
   echo "# pattern before reboot: $pattern"
+  echo "# $(grep '^### boot ' "$POC_DIR/before.txt" | sed 's/^### //') -> $(grep '^### boot ' "$out" | sed 's/^### //')"
   echo "# NODE   BEFORE   AFTER    VERDICT"
   for n in 1 2 3 4; do
     b="$(awk -v n="node$n" '$1 == n && NF >= 3 { print $2; exit }' "$POC_DIR/before.txt")"
@@ -159,11 +207,13 @@ after() {
     ua="$(awk -v n="node$n-uptime" '$1 == n { print $2 }' "$out")"
     if [ -n "$ub" ] && [ -n "$ua" ] && [ "$ua" != unreachable ] && [ "$ub" != unreachable ]; then
       if awk -v a="$ua" -v b="$ub" 'BEGIN { exit !(a > b) }'; then v="$v, node kept running"; else v="$v, NODE REBOOTED"; fi
+    elif [ -n "$ub" ] && [ "$ub" != unreachable ] && [ "$ua" = unreachable ]; then
+      v="$v, WITNESS GONE (node power cycled?)"
     fi
     printf "node%-4s %-8s %-8s %s\n" "$n" "$b" "$a" "$v"
   done
   echo "# full snapshots: $POC_DIR/before.txt $out"
-  diff "$POC_DIR/before.txt" "$out" | grep -v '^[<>] ### date' || :
+  diff "$POC_DIR/before.txt" "$out" | grep -v '^[<>] ### \(date\|boot\)' || :
 }
 
 case "${1:-}" in
@@ -172,7 +222,7 @@ case "${1:-}" in
   timing )    shift; timing "$@" ;;
   before )    shift; before "$@" ;;
   after )     after ;;
-  * ) sed -n '5,18p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  * ) sed -n '5,25p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
 
 # vim: ts=2 sw=2 et ft=sh

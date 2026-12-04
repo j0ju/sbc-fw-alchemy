@@ -26,9 +26,13 @@ ln -sfn bmcli /target/usr/bin/Node
 # bash completion of both, read by bash-completion at shell start
 install -D -m 0644 "$BMCLI_SRC/etc/bash_completion.d/turingpi2-bmcli.bash" \
   /target/etc/bash_completion.d/turingpi2-bmcli.bash
-mkdir -p /target/usr/lib/bmcli/hal
+mkdir -p /target/usr/lib/bmcli/hal /target/usr/lib/bmcli/board
 for f in "$BMCLI_SRC"/lib/bmcli/*.lua; do
   install -m 0644 "$f" /target/usr/lib/bmcli/
+done
+# the board revisions (board.lua loads them)
+for f in "$BMCLI_SRC"/lib/bmcli/board/*.lua; do
+  install -m 0644 "$f" /target/usr/lib/bmcli/board/
 done
 for f in "$BMCLI_SRC"/lib/bmcli/hal/linux.lua "$BMCLI_SRC"/lib/bmcli/hal/dryrun.lua; do
   install -m 0644 "$f" /target/usr/lib/bmcli/hal/
@@ -39,6 +43,8 @@ done
 install -D -m 0755 "$BMCLI_SRC/etc/init.d/bmc" /target/etc/init.d/bmc
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/bmc" /target/etc/conf.d/bmc
 mkdir -p /target/var/lib/bmcli /target/etc/bmcli
+# config: hal and board, all commented out (linux, detected)
+install -m 0644 "$BMCLI_SRC/etc/bmcli/bmcli.conf" /target/etc/bmcli/bmcli.conf
 
 # kexec reboot keeping the node power: the Turing Pi 2 hook for the generic
 # kexec-load and kexec services of recipes/alpine/SBC+kexec (enable them

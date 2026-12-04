@@ -6,6 +6,7 @@
 
 local CLI = require("bmcli.CLI")
 local board = require("bmcli.board")
+local config = require("bmcli.config")
 local ops_mod = require("bmcli.ops")
 local state = require("bmcli.state")
 
@@ -18,9 +19,11 @@ end
 
 -- "@@@@" stands for the node command: "bmcli node" or, called as Node, "Node"
 local USAGE_NODE = [[
-  @@@@ [status] [NODES]       the nodes: power, USB routing (to the BMC or the
-                              USB-A port, the node selected), per node USB
-                              mode and boot pin, the node in msd with its USB
+  @@@@ [status] [NODES]       the nodes: power, USB routing (v2.4: to the BMC
+                              or the USB-A port, the node selected; v2.5: the
+                              hub to the BMC or the USB-C port, node 1 to the
+                              hub or its USB-A port), per node USB mode and
+                              boot pin, the nodes in msd with their USB
                               device (id, strings) and disks (device, the name
                               the node gives it, size, /dev/nodeN link);
                               -v: rail and enable line (v2.5: latch) too
@@ -38,17 +41,20 @@ local USAGE_NODE = [[
   @@@@ msd                    same as msd status
   @@@@ msd NODE               same as msd start
   @@@@ msd status [NODES]     same as status
-  @@@@ msd start NODE         the node's storage as block devices on the BMC
-                              (RK1, CM4; v2.4): USB to the BMC, boot from USB
+  @@@@ msd start NODES        the node's storage as block devices on the BMC
+                              (RK1, CM4): USB to the BMC, boot from USB
                               the storage gadget if it exists (RK1: /mmc/RK1/
                               turingpi2-alpine.RK1.mass-storage-gadget64.bin,
                               CM4: /mmc/CM4/turingpi2-alpine.CM4.mass-storage-
                               gadget64.bin), else RK1: usbplug + rockusb, CM4:
                               the legacy msd firmware; waits for all its disks
                               (eMMC, NVMe, SATA), each linked as
-                              /dev/nodeN/<name>. Fails if another node is in
-                              msd
-  @@@@ msd stop NODE          node off, USB boot released
+                              /dev/nodeN/<name>. v2.4: one node at a time
+                              (USB mux), fails if another node is in msd or
+                              starting it; v2.5: several nodes (USB hub), one
+                              after the other, RK1s without their gadget
+                              (usbplug) one at a time (rkdeveloptool)
+  @@@@ msd stop NODES         nodes off, USB boot released
   @@@@ inventory [show] [NODES]
                               the stored inventory: type, chip, RAM, serial,
                               disks of the modules (state, /run/cache/bmcli)
@@ -62,7 +68,9 @@ local USAGE_NODE = [[
   NODES: 1..4, all, lists and ranges like 1,3 or 2-4, several words allowed.
   DATA and NODES go in any order after the action. Names can be abbreviated
   if unique, eg. '@@@@ p of 2' for '@@@@ power off 2'.
-  EN column: 1* or 0* = the line reads so, but is not driven (input)]]
+  EN column: 1* or 0* = the line reads so, but is not driven (input)
+  RAIL column: on* = on by the latch, the regulator does not know it yet
+  (v2.5 after a BMC reset; board sync adopts it)]]
 
 local USAGE_BOARD = [[
   board [status]              show board and node state
@@ -85,6 +93,8 @@ local USAGE_ENV = [[
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_STATE, BMCLI_STATE_CACHE, BMCLI_STATE_FLUSH_S,
              BMCLI_STATE_DEFAULT, BMCLI_HAL=linux|mock,
+             BMCLI_CONF (default /etc/bmcli/bmcli.conf: hal=, board=;
+             the environment wins),
              BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files),
              BMCLI_CM4_MSG64 (CM4 storage gadget file, "" = legacy msd),
              BMCLI_RUN_DIR (default /run/bmcli)]]
@@ -313,13 +323,6 @@ function power.shutdown(argv, i, ctx)
 end
 
 
--- exactly one node for msd
-local function one_node(ctx, what)
-  local list = nodes_of(ctx)
-  if not ctx.nodes or #list ~= 1 then return nil, { errmsg = what .. ": give exactly one node", exitcode = 1 } end
-  return list[1]
-end
-
 -- the status of the nodes: the USB routing, per node power, USB mode and
 -- boot pin, the USB boot device of the node in msd, then its USB device and
 -- disks (storage gadgets: one per block device); verbose: rail, enable
@@ -329,12 +332,17 @@ function print_status(ctx, list)
   local r = st.usb
   local v = ctx.verbose
   local latch = st.latch ~= nil
+  local PORTS = { bmc = "the BMC", ["usb-a"] = "the USB-A port", ["usb-c"] = "the USB-C port" }
   if not r then
     out("USB: routing not known on %s", ctx.ops.p.model)
     r = { nodes = {} }
+  elseif r.hub ~= nil or r.node1 then
+    -- v2.5: the hub with all nodes, node 1 maybe on its own USB-A port
+    -- the hub enumerates only while it is routed to the BMC
+    out("USB: hub%s to %s%s", r.hub and (" " .. r.hub) or (r.to == "bmc" and " (not found)" or ""),
+      PORTS[r.to] or r.to, r.node1 and (", node 1 on " .. (r.node1 == "hub" and "the hub" or "its USB-A port")) or "")
   else
-    local where = r.to == "bmc" and "the BMC" or "the USB-A port"
-    out("USB: to %s, %s (USB-A port power %s)", where,
+    out("USB: to %s, %s (USB-A port power %s)", PORTS[r.to] or r.to,
       r.node and ("node" .. r.node .. " selected") or "no node selected", fmt(r.port_power))
   end
   local function usbmode(x) if x == 1 then return "device" elseif x == 0 then return "host" end return "-" end
@@ -342,43 +350,47 @@ function print_status(ctx, list)
     local mid = v and string.format("%-5s %-3s %s", rail, en, latch and string.format("%-5s ", lt) or "") or ""
     return string.format("%-5s %-8s %s%-6s %-4s %s", n, power, mid, usb, boot, msd)
   end
-  local m = st.msd
+  local all = st.msd or {}
   out("%s", (row("NODE", "POWER", "RAIL", "EN", "LATCH", "USB", "BOOT", "MSD"):gsub("%s+$", "")))
   for _, n in ipairs(list) do
     local s = st.nodes[n]
     local u = r.nodes[n] or {}
+    local m = all[n]
     local note = "-"
-    if m and m.node == n then
+    if m then
       note = string.format("%s %s, %d disk%s", m.driver, fmt(m.id), #m.disks, #m.disks == 1 and "" or "s")
     elseif r.node == n and r.to == "bmc" then
       note = "routed, no USB boot device"
     end
     if s.mismatch then note = note .. "  ! " .. s.mismatch end
     local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
-    out("%s", row("node" .. n, s.power, fmt(s.rail), en, fmt(s.latch), usbmode(u.device), fmt(u.boot), note))
+    local rail = fmt(s.rail) .. (s.inherited and "*" or "")
+    out("%s", row("node" .. n, s.power, rail, en, fmt(s.latch), usbmode(u.device), fmt(u.boot), note))
     if s.en_err and v then io.stderr:write("W: node", n, ": ", s.en_err, "\n") end
   end
   if v then
     info(ctx, "board %s, hal %s, power LED %s", st.board, ctx.ops.hal.name, fmt(st.power_led and st.power_led:gsub("%s+$", "")))
     if st.latch then info(ctx, "latch shadow %s valid %s", st.latch.shadow, st.latch.valid) end
   end
-  local show = false
-  for _, n in ipairs(list) do show = show or (m and m.node == n) end
-  if not show then return st end
-  out("")
-  local us = m.usb or {}
-  out("node%d: USB %s, %s / %s%s%s", m.node, fmt(m.id), us.manufacturer or "?", us.product or "?",
-    us.serial and (", serial " .. us.serial) or "", us.configuration and (", config " .. us.configuration) or "")
-  if #m.disks == 0 then
-    out("node%d: no disk yet", m.node)
-    return st
-  end
-  out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "NODE", "DEV", "NAME", "SIZE", "USB ID", "LINK", "MODEL")
-  for _, d in ipairs(m.disks) do
-    local link = d.node_name and string.format("/dev/node%d/%s", m.node, d.node_name)
-    if link and not ctx.ops.hal.exists(link) then link = nil end
-    out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
-      human(d.size), d.id, fmt(link), fmt(d.model))
+  for _, n in ipairs(list) do
+    local m = all[n]
+    if m then
+      out("")
+      local us = m.usb or {}
+      out("node%d: USB %s, %s / %s%s%s", m.node, fmt(m.id), us.manufacturer or "?", us.product or "?",
+        us.serial and (", serial " .. us.serial) or "", us.configuration and (", config " .. us.configuration) or "")
+      if #m.disks == 0 then
+        out("node%d: no disk yet", m.node)
+      else
+        out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "NODE", "DEV", "NAME", "SIZE", "USB ID", "LINK", "MODEL")
+        for _, d in ipairs(m.disks) do
+          local link = d.node_name and string.format("/dev/node%d/%s", m.node, d.node_name)
+          if link and not ctx.ops.hal.exists(link) then link = nil end
+          out("%-5s %-9s %-10s %-9s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
+            human(d.size), d.id, fmt(link), fmt(d.model))
+        end
+      end
+    end
   end
   return st
 end
@@ -402,21 +414,30 @@ local function disk_list(disks)
 end
 
 local function msd_start(argv, i, ctx)
-  local n, ne = one_node(ctx, "msd start")
-  if not n then return nil, ne end
-  local r, me = ctx.ops:msd(n)
-  if not r then
-    if not ctx.dry then ctx.ops:sync() end
-    return nil, me
+  -- several nodes: not on a board whose USB mux routes one node at a time
+  -- to the BMC (v2.4, usb.msd_max = 1); on a hub one after the other
+  local u = ctx.ops.p.usb
+  local list = nodes_of(ctx)
+  if not ctx.nodes or #list == 0 then return nil, { errmsg = "msd start: give the nodes", exitcode = 1 } end
+  if u and (u.msd_max or 1) == 1 and #list > 1 then
+    return nil, { errmsg = string.format("msd start: %s routes one node at a time to the BMC (USB mux), "
+      .. "give one node", ctx.ops.p.model), exitcode = 1 }
   end
-  if ctx.dry then
-    out("node%d: msd (dry run)", n)
-  else
-    local line = string.format("node%d: msd %s%s (%s)", n, r.already and "already, " or "", disk_list(r.disks), r.driver)
-    if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
-    out("%s", line)
+  for _, n in ipairs(list) do
+    local r, me = ctx.ops:msd(n)
+    if not r then
+      if not ctx.dry then ctx.ops:sync() end
+      return nil, me
+    end
+    if ctx.dry then
+      out("node%d: msd (dry run)", n)
+    else
+      local line = string.format("node%d: msd %s%s (%s)", n, r.already and "already, " or "", disk_list(r.disks), r.driver)
+      if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+      out("%s", line)
+    end
+    info(ctx, "node%d: %s", n, table.concat(r.actions, ", "))
   end
-  info(ctx, "%s", table.concat(r.actions, ", "))
   if not ctx.dry then
     local s, se = ctx.ops:sync()
     if not s then return nil, se end
@@ -442,11 +463,13 @@ end
 function msd.stop(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = msd, action = "stop" })
   if not opts then return nil, e end
-  local n, ne = one_node(ctx, "msd stop")
-  if not n then return nil, ne end
-  local r, se = ctx.ops:msd_stop(n)
-  if not r then return nil, se end
-  out("node%d: msd stopped%s", n, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
+  local list = nodes_of(ctx)
+  if not ctx.nodes or #list == 0 then return nil, { errmsg = "msd stop: give the nodes", exitcode = 1 } end
+  for _, n in ipairs(list) do
+    local r, se = ctx.ops:msd_stop(n)
+    if not r then return nil, se end
+    out("node%d: msd stopped%s", n, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
+  end
   if not ctx.dry then
     local s, ye = ctx.ops:sync()
     if not s then return nil, ye end
@@ -563,6 +586,10 @@ local boardcmd = {}
 function boardcmd.status(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
   out("board: %s (%s)", ctx.ops.p.name, ctx.ops.p.model)
+  local b = ctx.ops:boot_info()
+  out("boot: %s%s%s", b.kind == "kexec" and "kexec" or "u-boot (no kexec marker)",
+    b.loaded and os.date("!, loaded %Y-%m-%dT%H:%M:%SZ", b.loaded) or "",
+    b.uptime_s and string.format(", up %ds", b.uptime_s) or "")
   print_status(ctx, nodes_of(ctx))
   return true
 end
@@ -615,7 +642,9 @@ function boardcmd.sync(argv, i, ctx)
   local r, e = ctx.ops:sync()
   if not r then return nil, e end
   if r.warning then io.stderr:write("W: ", r.warning, "\n") end
+  for _, n in ipairs(r.adopted or {}) do out("node%d: rail on by the latch, regulator enabled (adopted)", n) end
   for _, x in ipairs(r.en) do out("node%d: en=%d (driven)", x.node, x.en) end
+  for _, n in ipairs(r.boot or {}) do out("node%d: boot=0 (driven, was undriven)", n) end
   out("power LED %s%s", r.power_led, r.led_changed and " (set)" or " (unchanged)")
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
@@ -749,8 +778,20 @@ function M.main(argv, prog)
     return help(nil, nil, ctx)
   end
 
-  local hal = require("bmcli.hal." .. (os.getenv("BMCLI_HAL") or "linux"))
-  local profile, perr = board.detect(hal)
+  -- HAL (how the board is reached) and board (which revision): the
+  -- environment, else the config file, else linux and detected
+  local conf, cerr = config.load()
+  if not conf then return nil, cerr end
+  local hal_name, hal_src = config.get(conf, "hal", "BMCLI_HAL", "linux")
+  if not hal_name:match("^[%w_]+$") or hal_name == "dryrun" then
+    return nil, { errmsg = string.format("unknown hal '%s' (%s), use linux or mock", hal_name, hal_src), exitcode = 2 }
+  end
+  local hok, hal = pcall(require, "bmcli.hal." .. hal_name)
+  if not hok then
+    return nil, { errmsg = string.format("unknown hal '%s' (%s), use linux or mock", hal_name, hal_src), exitcode = 2 }
+  end
+  local forced, bsrc = config.get(conf, "board", "BMCLI_BOARD", nil)
+  local profile, perr = board.detect(hal, forced or "", bsrc)
   if not profile then return nil, perr end
   if ctx.dry then hal = require("bmcli.hal.dryrun")(hal) end
   ctx.ops = ops_mod.new(hal, profile)
