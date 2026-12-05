@@ -20,6 +20,7 @@ err_unknown_config() {
   elif ROMFS=$(findmnt /rom -o FSTYPE -n); then
     case "$ROMFS" in
       ext[234] | f2fs | btrfs ) mount -o bind /rom/boot /boot ;;
+      squashfs | erofs ) mount -o bind /rom/boot /boot ;; # the image is root (NAND: ubiblock)
       * ) err_unknown_config ;;
     esac
   else
