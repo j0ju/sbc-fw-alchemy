@@ -98,7 +98,7 @@ cleanup() {
   local rs=$?
   local d
   cd /
-  for m in /mnt.data /mnt/part* /mnt; do
+  for m in /mnt.rofs /mnt.data /mnt/part* /mnt; do
     ! grep -q " $m " /proc/mounts || \
       df -h "$m" | sed -nr -e 's|/dev[^1234567890]+|USAGE /dev/disk|' -e 's|/mnt\.data$|/mmc| p' -e 's|/mnt/?$|/| p'
     umount "$m" 2> /dev/null || :
@@ -168,15 +168,35 @@ ln -s init /mnt/sbin/preinit
 chmod 755 /mnt/sbin/init /mnt/sbin/busybox
 ln -s CURRENT/boot /mnt/boot
 
-# version: $IMAGENAME.<date>-<git rev>[+dirty], eg.
+ROFS="${SRC%.rootfs.tar.zst}.$ROFSTYPE"
+case "$ROFSTYPE" in
+  sqfs | erofs ) ;;
+  * )
+    echo "E: unknown ROFSTYPE='$ROFSTYPE'" >&2
+    exit 1
+  ;;
+esac
+
+# version: /boot/build.meta of ROFS (lib/img-mangler/gen-sqfs.sh), so
+# CURRENT is named as OS update names it (it finds the running ROOTFS by
+# /rom/boot/build.meta), else $IMAGENAME.<date>-<git rev>[+dirty], eg.
 # turingpi2-alpine.2026-12-04-20.39-4ded58b; IMAGENAME defaults to the
 # name of ROOTFS (output/turingpi2-alpine.rootfs.tar.zst: turingpi2-alpine)
-IMAGENAME="${IMAGENAME:-$( basename "$SRC" .rootfs.tar.zst )}"
-GITREV="$( cd /src ; git log HEAD^..HEAD --oneline | awk '$0=$1' )"
-DATE="$( date +%Y-%m-%d-%H.%M )"
-VERSION=$IMAGENAME.$DATE-$GITREV+dirty
-( cd /src; git status --short ) | grep -q ^ || \
-  VERSION="${VERSION%+dirty}"
+VERSION=
+mkdir -p /mnt.rofs
+if mount -o loop,ro "$ROFS" /mnt.rofs 2> /dev/null; then
+  VERSION="$( cat /mnt.rofs/boot/build.meta 2> /dev/null || : )"
+  umount /mnt.rofs
+fi
+VERSION="${VERSION##*/}"
+if [ -z "$VERSION" ]; then
+  IMAGENAME="${IMAGENAME:-$( basename "$SRC" .rootfs.tar.zst )}"
+  GITREV="$( cd /src ; git log HEAD^..HEAD --oneline | awk '$0=$1' )"
+  DATE="$( date +%Y-%m-%d-%H.%M )"
+  VERSION=$IMAGENAME.$DATE-$GITREV+dirty
+  ( cd /src; git status --short ) | grep -q ^ || \
+    VERSION="${VERSION%+dirty}"
+fi
 
 ROOTDIR="ROOTFS.$VERSION"
 mkdir -p "/mnt/$ROOTDIR"
@@ -203,18 +223,11 @@ ln -s "$ROOTDIR" /mnt/CURRENT
   #git commit -m "${0} finish"
 
 # use sqfs and extract /boot
-case "$ROFSTYPE" in
-  sqfs | erofs )
-    echo "COPY $IMAGE <- $SRC::/boot"
-    tar xf "$SRC" -C /mnt/CURRENT --atime-preserve --acls --xattrs ./boot
-    echo "COPY $IMAGE <- ${SRC%.rootfs.tar.zst}.$ROFSTYPE"
-    cp "${SRC%.rootfs.tar.zst}.$ROFSTYPE" "/mnt/CURRENT/root.$ROFSTYPE"
-  ;;
-  * )
-    echo "E: unknown ROFSTYPE='$ROFSTYPE'" >&2
-    exit 1
-  ;;
-esac
+echo "COPY $IMAGE <- $SRC::/boot"
+tar xf "$SRC" -C /mnt/CURRENT --atime-preserve --acls --xattrs ./boot
+echo "$VERSION" > /mnt/CURRENT/boot/build.meta
+echo "COPY $IMAGE <- $ROFS"
+cp "$ROFS" "/mnt/CURRENT/root.$ROFSTYPE"
 
 if [ -n "$TARBALL" ]; then
   P2="$(echo $DEVS | grep -E -o "[^ ]+p2")"
