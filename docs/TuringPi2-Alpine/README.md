@@ -121,19 +121,61 @@ If you install packages or change configs with `apk` it will commit changes befo
 
 Is a tool to help flashing current booted Firmware to NAND.
 
-USAGE: `NAND <command>`
+The BMC has two flash devices: `/dev/mtd0` holds the bootloader (u-boot),
+`/dev/mtd1` is the NAND, managed by UBI. The system on NAND is a read-only
+erofs image (UBI volume `rootfs`) with the config in a ubifs overlay (UBI
+volume `overlay`); volume 0 is `uboot-env`.
 
-Possible commands are
+USAGE: `NAND <command>`, without a command it shows the help and the status.
 
- * `flash` - flashes current system to NAND NOTE: deletes config(overlay) in NAND
+Possible commands are (short form in brackets)
 
- * `unlock` or `lock` - (un)lock bootloader /dev/mtd0
- * `status` - status of bootloader /dev/mtd0
- * `attach` - attach NAND UBI
- * `detach` - detach NAND UBI
+ * `flash` (`fl`) - flashes current system to NAND NOTE: deletes config(overlay) in NAND
+   * only if booted from SD/MMC, else it aborts with exit code 2
+   * builds the NAND root in `/overlay/nand` and the image
+     `/overlay/nand.erofs` from the SD root, rebuilds it only on changes
+   * the NAND gets the unmodified `boot.scr.uimg`, so the NAND system always
+     boots with the bootloader locked
+   * updates u-boot in `/dev/mtd0` if it differs, but only if unlocked,
+     else it prints a warning and skips it
+   * attaches UBI and formats the NAND if needed (also if volume 0 is not
+     `uboot-env`), rewrites `rootfs` only if it differs from the image
+
+ * `unlock` (`u`) or `lock` (`l`) - (un)lock bootloader /dev/mtd0
+   * only if booted from SD/MMC: edits `/boot/boot.scr` (`boot_unlocked`)
+     and rebuilds `boot.scr.uimg`
+   * takes effect after the next reboot
+ * `status` (`stat`, `st`) - status of bootloader /dev/mtd0
+   * `NEXT BOOT` (from `boot.scr.uimg`) and `CURRENT` (an empty write to
+     `/dev/mtd0`), if they differ a reboot is needed
+   * lists the UBI volumes with sizes, if the NAND is attached
+   * exit code 0 if `/dev/mtd0` is unlocked, 69 if locked
+ * `attach` (`a`) - attach NAND UBI
+ * `detach` (`d`) - detach NAND UBI
 
  * `sync` - will sync MMC overlay to NAND
+   * creates the UBI volume `overlay` on all free space, if missing
+   * empties the NAND overlay, then copies `/overlay/upper` without
+     `.git`, `.etckeeper` and `*-` files
  * `backup` - will backup overlay to `/mmc`
+   * as `/mmc/overlay.nand.<date>` and `/mmc/overlay.nand.<date>.tar.zst`
+
+An unknown command exits with code 1.
+
+Flashing the running SD system to NAND:
+
+```
+NAND unlock   # only needed to update u-boot in /dev/mtd0
+reboot
+NAND flash
+NAND sync     # copy the config, flash removed the NAND overlay
+NAND lock
+reboot        # then boot from NAND, eg. without SD card
+```
+
+Note: `flash` removes `rootfs` and `overlay` before it writes the new
+`rootfs`; if this fails, boot from SD and run it again. To boot from NAND by
+hand in u-boot see [uboot.md](uboot.md).
 
 ### `BootToRam`
 
