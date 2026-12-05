@@ -8,6 +8,19 @@ PS4="$PS4_BASE "
 WORKDIR=/run/live
 SQFS="$WORKDIR/rom.sqfs /overlay/rescue.sqfs /rom/mnt/CURRENT/root.sqfs /overlay/rom.sqfs"
 
+#- settings, /etc/conf.d/BootToRam can change them (read in every stage)
+# yes: the network stays configured as it is, the DHCP clients are killed
+#      and not restarted, the networking service does nothing in RAM
+# no:  the network is taken down before the switch and set up again in RAM
+KEEP_NETWORK=yes
+# copied from /overlay/upper into the RAM overlay
+RAM_COPY="etc home root usr/local"
+# stopped before that copy, eg. to write their state to /overlay first
+RAM_STOP=""
+# removed from all runlevels in RAM, eg. mmc: the boot medium stays unmounted
+RAM_DISABLE="mmc"
+[ ! -r /etc/conf.d/BootToRam ] || . /etc/conf.d/BootToRam
+
 stage0() { # stage0 - prepare SQFS and TMPFS and "switch" to "myself" running as init
   PS4="$PS4_BASE:stage0: "
   set -x
@@ -68,11 +81,26 @@ stage0() { # stage0 - prepare SQFS and TMPFS and "switch" to "myself" running as
     modprobe squashfs 2> /dev/null || :
   fi
 
+  #- stop services, eg. to write their state to /overlay before the copy;
+  # cleanup_stage0 starts them again if the switch fails
+  for s in $RAM_STOP; do
+    [ -x "/etc/init.d/$s" ] || continue
+    rc-service -q "$s" status || continue
+    rc-service "$s" stop || :
+    STOPPED="${STOPPED:-} $s"
+  done
+
   # copy over base config and authorized_keys if any
   ( cd /overlay/upper || busybox mount -o bind /tmp/overlay /overlay
     cd /overlay/upper
-    tar cf - --xattrs --exclude=.git $(ls -d etc home root usr/local 2> /dev/null || :)
+    tar cf - --xattrs --exclude=.git $(ls -d $RAM_COPY 2> /dev/null || :)
   ) | tar xf - --xattrs -C "$WORKDIR/overlay/upper"
+
+  # the resolver config in use, a symlink (eg. to /run) stays one
+  if [ -e /etc/resolv.conf ] || [ -L /etc/resolv.conf ]; then
+    mkdir -p "$WORKDIR/overlay/upper/etc"
+    cp -a /etc/resolv.conf "$WORKDIR/overlay/upper/etc/resolv.conf"
+  fi
 
   #- prepare read-write rootfs backed from RAM
   ( cd "$WORKDIR"
@@ -104,6 +132,9 @@ cleanup_stage0() { # cleanup handler for stage0
     while umount $m 2>/dev/null; do :; done
   done
   kill -HUP 1
+  for s in ${STOPPED:-}; do
+    rc-service "$s" start || :
+  done
   case "$SQFS" in
     $WORKDIR* ) ;;
     * )         rm -rf "$WORKDIR" ;;
@@ -126,6 +157,12 @@ pid1stage1() { # running as PID 1 after re-exec from init
   PS4="$PS4_BASE "
   #set -x
 
+  #- DHCP clients killed with KILL: on TERM udhcpc -R (ifupdown-ng) releases
+  # the lease and its deconfig flushes every IPv4 address of the interface
+  if [ "$KEEP_NETWORK" = yes ]; then
+    killall -9 udhcpc 2> /dev/null || :
+  fi
+
   #- shutdown all processes except init/PID1
   for sig in 15 15 15 9; do
     for ps in /proc/[1-9]*/exe; do
@@ -139,16 +176,19 @@ pid1stage1() { # running as PID 1 after re-exec from init
     done 2> /dev/null
   done
 
-  #- kill network
-  rm -f /run/ifstate* /var/run/udhcpc.*.pid
-  ifdown -af || :
-  ( cd /sys/class/net
-    for dev in *; do
-      [ -d "$dev" ] || continue
-      ip link set down dev $dev
-      ip link del dev $dev 2> /dev/null || :
-    done
-  )
+  #- network: kept as is (ifupdown-ng state in /run stays valid), or killed
+  rm -f /var/run/udhcpc.*.pid
+  if [ "$KEEP_NETWORK" != yes ]; then
+    rm -f /run/ifstate*
+    ifdown -af || :
+    ( cd /sys/class/net
+      for dev in *; do
+        [ -d "$dev" ] || continue
+        ip link set down dev $dev
+        ip link del dev $dev 2> /dev/null || :
+      done
+    )
+  fi
 
   #- pivot root
   cd "$WORKDIR"
@@ -187,9 +227,28 @@ preinit() { # running from rootfs if RAM/squashfs, applying fixes
   rmdir "$WORKDIR"/* 2> /dev/null || :
   ln -s "$WORKDIR/rom.sqfs" /overlay/rom.sqfs
 
-  #- unmount mmc and that should stay that way, in case of file system maintenances
-  rc-update del mmc default || :
-  rc-update del mmc sysinit || :
+  #- services not started in RAM, eg. mmc: the boot medium stays unmounted,
+  # in case of file system maintenances
+  for s in $RAM_DISABLE; do
+    for rl in sysinit boot default; do
+      rc-update del "$s" "$rl" 2> /dev/null || :
+    done
+  done
+
+  #- network kept: the networking service does nothing in RAM
+  if [ "$KEEP_NETWORK" = yes ]; then
+    mkdir -p /etc/conf.d
+    if ! grep -qs "^# BootToRam:" /etc/conf.d/networking; then
+      cat >> /etc/conf.d/networking << EOF
+
+# BootToRam: the network was kept as configured before the switch to RAM,
+# start and stop do nothing (exit before start or stop runs)
+start_pre() { rm -f /etc/conf.d/networking; exit 0; }
+stop_pre() { rm -f /etc/conf.d/networking; exit 0; }
+EOF
+    fi
+  fi
+
   rm -rf \
     /boot/cloud-init \
     /run/*.pid \
@@ -224,7 +283,9 @@ mksqfs() { # creates for the current overlay a rom.sqfs from /rom
   SQFS="${SQFS##* }"
   if [ -f "$SQFS" ] && [ -s "$SQFS" ]; then :
   else
-    mksquashfs /rom "$SQFS" -comp zstd -b 1024k
+    # only the root image: not what is mounted below /rom (eg. /rom/mnt,
+    # the boot medium with its ROOTFS.* images)
+    mksquashfs /rom "$SQFS" -comp zstd -b 1024k -one-file-system
   fi
 }
 
