@@ -175,7 +175,7 @@ Possible commands are (short form in brackets)
      * `/etc/hostname` and `/etc/hosts` with `-NAND` appended to the hostname
      * the bmcli state, `/run/cache/bmcli/state` (else
        `/var/lib/bmcli/state`) as `/var/lib/bmcli/state`
-     * the storage gadgets `/mmc/TP2/*.storage-gadget.usbboot` as
+     * the storage gadgets `/mmc/TP2/*.storage-gadget.usbboot.bin` as
        `/opt/bmcli/lib/*`, if they exist; one that does not fit is skipped
        with a warning
 
@@ -318,7 +318,7 @@ I prefer to put my images and content below:
  * `/mmc/RK1` - images and patches for RK1
  * `/mmc/CM4` - images and patches for CM4
  * `/mmc/TP2` - scripts and development, the storage gadgets for `bmcli node msd`
-   (`<type>.storage-gadget.usbboot`, `make output/turingpi2-alpine.usbboot.tar`)
+   (`<type>.storage-gadget.usbboot.bin`, `make output/turingpi2-alpine.usbboot.tar`)
 
  * `/mmc/overlay` - a symlink to `overlay.CURRENTRUNNINGSCNAPSHOT`
  * `/mmc/overlay.YOUNAMEIT` - overlay directories or snapshots. On dump or copy, copy ACL or XATTRS.

@@ -359,7 +359,7 @@ overlay_seed() {
     break
   done
 
-  for g in /mmc/TP2/*.storage-gadget.usbboot; do
+  for g in /mmc/TP2/*.storage-gadget.usbboot.bin; do
     [ -f "$g" ] || continue
     dst="$u/opt/bmcli/lib/${g##*/}"
     if same "$g" "$dst"; then

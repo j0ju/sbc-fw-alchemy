@@ -78,9 +78,11 @@ local common = {
   },
   -- the storage gadgets (make output/turingpi2-alpine.usbboot.tar), by
   -- type (RK1, CM4, CM5): the first dir that has gadget_name, the user's
-  -- copy on the eMMC before the image's
+  -- copy on the eMMC before the image's; ".bin": rkdeveloptool db takes a
+  -- file as a loader only with ".bin" in its name, else it parses it as an
+  -- RKFW update image ("Opening loader failed")
   gadget_dirs = { "/mmc/TP2", "/opt/bmcli/lib" },
-  gadget_name = "%s.storage-gadget.usbboot",
+  gadget_name = "%s.storage-gadget.usbboot.bin",
   run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   -- written by the kexec-load hook (etc/conf.d/kexec-load) into the DT it
   -- hands over: the epoch second the kexec was loaded; U-Boot's DT never

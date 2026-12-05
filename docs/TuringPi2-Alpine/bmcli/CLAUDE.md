@@ -146,7 +146,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   gadgets nor on the BMC (A76 at 24 MHz without cpufreq; work is in-kernel
   and USB 2.0 bound; BMC A7 not affected). Reasons in the header of
   `rk1-mass-storage-gadget64.build.sh`. bmcli
-  prefers `RK1.storage-gadget.usbboot` in `/mmc/TP2`, else `/opt/bmcli/lib`
+  prefers `RK1.storage-gadget.usbboot.bin` in `/mmc/TP2`, else `/opt/bmcli/lib`
   (`BMCLI_RK1_GADGET`, "" = usbplug). The serial comes from U-Boot
   (`serial#` from the OTP → DT `serial-number`). Tested on a v2.4 board, node 1
   (12/2026): serial, 32 GB, eMMC, 37 MB/s read on the BMC; `db` 2.45 s, power on

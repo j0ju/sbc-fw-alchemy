@@ -45,7 +45,7 @@ local USAGE_NODE = [[
   @@@@ msd start NODES        the node's storage as block devices on the BMC
                               (RK1, CM4, CM5): USB to the BMC, boot from USB
                               the storage gadget if it exists (/mmc/TP2/
-                              TYPE.storage-gadget.usbboot, else in
+                              TYPE.storage-gadget.usbboot.bin, else in
                               /opt/bmcli/lib; TYPE RK1, CM4, CM5), else RK1: usbplug + rockusb,
                               CM4: the legacy msd firmware, CM5: fails; waits
                               for all its disks (eMMC, NVMe, SATA), each
