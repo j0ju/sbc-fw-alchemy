@@ -85,6 +85,26 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   `msd [status]`, `board` all use `print_status` (cli.lua, the former msd
   status); `-v` adds RAIL, EN (LATCH). The old POWER/RAIL/EN table is gone.
   The mdev hook finds the node in msd by its `nodeN: USB ...` line.
+- Progress (12/2026, user): ops calls `ops:event(...)` for a change
+  (prefix `power:`, `usb:`, `usbboot:`; power from `power_set` itself) and
+  `ops:note(...)` for a wait or step (no prefix, "timeout Ns"). The cli's
+  `ops.on_note(msg, event)` prints both as "I: ..." on stderr when stdout
+  is a tty (`test -t 1`) or `BMCLI_PROGRESS=1`, and sends the events to
+  syslog (`syslog.lua`: luaposix datagram to `/dev/log`, ident `prog[pid]`,
+  `local0.info`; `syslog=`, `syslog_socket=`, `syslog_facility=` in
+  bmcli.conf, default on with hal linux; luaposix missing then: every
+  command refused at start, user decision). A new wait gets a note, a new
+  switch an event. Tests: `tests/syslogd.lua` receiver. Tested on a v2.4
+  board (dcb819b, 12/2026): power, `inventory refresh` and `msd start|stop`
+  of a CM5 with NVMe (boot device 0.9 s, gadget kernel up 15.2-15.8 s,
+  refresh 19.5 s in all), the events in busybox `logread` as
+  `bmcli[PID]`, no "I:" without a tty.
+- Overlay trap (12/2026): files in `/overlay/upper` shadow the image's, eg.
+  an old `opt/bmcli/lib/bmcli/ops.lua` (hand copy) made a new image run the
+  old code. After flashing, check `/overlay/upper/opt/bmcli` and
+  `/overlay/upper/etc/mdev.d`. Removing needs `mount -o remount,rw /overlay`;
+  remounting it ro again fails while the overlay is mounted ("busy"), the
+  next boot makes it ro again (`RO=yes`).
 - `msd status`: `ops:usb_routing()` (switch, mux, port power, per node
   usbotg-dev and rpiboot lines) and `ops:usbboot_disks()` (all disks of the
   node, `node_name` as the mdev hook names them). The mock has a second LUN
@@ -100,7 +120,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   could still race. Disks: `wait_disks` (as many as the gadget's storage
   interfaces, else list stable 1.5 s). No export on the BMC gadget (removed
   12/2026, not tested on hardware; see Ideas).
-- `node inventory NODES` (`ops:inventory`): CM4 and RK1 data from the
+- `node inventory refresh|up NODES` (`ops:inventory`; `inventory NODES` is
+  show, user 12/2026): CM4 and RK1 data from the
   storage gadgets' USB strings (configuration `ACM+MSD;rev=;mem=;model=`
   resp. `ACM+MSD;soc=;mem=;model=`, serial); RK1 without its gadget
   (usbplug): `rkdeveloptool rci/rfi` fail with "creating comm object
@@ -187,8 +208,9 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   holds for one kexec boot only (user decision, 12/2026); NAND has no
   boot.scr editing anymore (user: "kexec it is"), a reset is always locked.
   `NAND kexec --yes` (12/2026): NAND checks the flashed NAND system, then
-  `/run/kexec-nand/` (turing-pi2.itb of the NAND rootfs, `cmdline` with the
-  root arguments) makes the hook (`kx_nand`) boot it. `/memreserve/` (PSCI code) becomes a
+  `/run/kexec-root/` (turing-pi2.itb of the NAND rootfs, `cmdline` with the
+  root arguments) makes the hook (`kx_root`) boot it; `NAND kexec mmc --yes` the
+  same back to the SD/MMC system (`root=PARTUUID=`). `/memreserve/` (PSCI code) becomes a
   `/reserved-memory/memreserve@ADDR` node, fdtput cannot write memreserve;
   on the next kexec those nodes are carried over too. Without that the
   reservation was lost after the 2nd kexec in a row, the kernel used the

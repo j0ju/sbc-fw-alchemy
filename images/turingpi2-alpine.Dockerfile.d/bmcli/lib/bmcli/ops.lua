@@ -13,6 +13,17 @@ function ops.new(hal, profile)
   return setmetatable({ hal = hal, p = profile }, ops)
 end
 
+-- what a long operation is doing, as it goes: ops.on_note(msg, event) if
+-- the caller set it (the CLI prints it on a terminal, events also to
+-- syslog), else nothing. note: a wait or a step, no prefix; event: a
+-- change, "power: ...", "usb: ...", "usbboot: ..." (not in a dry run)
+function ops:note(fmt, ...)
+  if self.on_note then self.on_note(string.format(fmt, ...), false) end
+end
+function ops:event(fmt, ...)
+  if self.on_note then self.on_note(string.format(fmt, ...), not self.hal.name:find("dryrun")) end
+end
+
 local function trim(s) return s and (s:gsub("%s+$", "")) end
 local function bit(x, b) return math.floor(x / 2 ^ b) % 2 end
 
@@ -203,6 +214,9 @@ function ops:power_set(n, want)
   end
 
   r.changed = #r.actions > 0
+  if r.changed then
+    self:event("power: node%d %s -> %s (%s)", n, before.power, want, table.concat(r.actions, ", "))
+  end
   if self.hal.name:find("dryrun") then
     r.after = r.changed and want or before.power
   else
@@ -317,6 +331,7 @@ function ops:shutdown(n, opts)
     r.actions[#r.actions + 1] = "en released (partial, link up)"
   end
 
+  self:event("power: node%d button (en) pressed %dms", n, press)
   ok, err = self.hal.gpio_set(line, 0)
   if not ok then return nil, err end
   self.hal.sleep_ms(press)
@@ -329,6 +344,11 @@ function ops:shutdown(n, opts)
   if self.hal.name:find("dryrun") then
     went_off = true
   else
+    if had_link then
+      self:note("node%d: waiting for its link to drop (timeout %ds)", n, timeout // 1000)
+    else
+      self:note("node%d: no link to watch, waiting %ds", n, timeout // 1000)
+    end
     while self.hal.now_ms() - tw < timeout do
       if had_link and not link_up() then went_off = true break end
       self.hal.sleep_ms(d.poll_ms)
@@ -336,6 +356,7 @@ function ops:shutdown(n, opts)
   end
   local waited = self.hal.now_ms() - tw
   if went_off then
+    self:note("node%d: link down after %.1fs", n, waited / 1000)
     r.actions[#r.actions + 1] = string.format("link down after %.1fs", waited / 1000)
     self.hal.sleep_ms(settle)
   elseif had_link then
@@ -373,6 +394,7 @@ function ops:reset(n, opts)
   local off, err = self:power_set(n, "off")
   if not off then return nil, err end
   for _, a in ipairs(off.actions) do r.actions[#r.actions + 1] = a end
+  self:note("node%d: waiting %.1fs before power on", n, off_ms / 1000)
   self.hal.sleep_ms(off_ms)
   r.actions[#r.actions + 1] = string.format("off %.1fs", off_ms / 1000)
   if self.hal.name:find("dryrun") then
@@ -857,6 +879,7 @@ function ops:usb_route(n, target)
   if not ok then
     return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
   end
+  self:event("usb: node%d to the BMC (%s)", n, table.concat(r.actions, ", "))
   r.changed = true
   return r
 end
@@ -915,6 +938,7 @@ function ops:usb_release(n)
     if not self.hal.name:find("dryrun") then self:msd_mark(n, false) end
     r.actions[#r.actions + 1] = "msd left, node stays on"
   end
+  self:event("usb: node%d released (%s)", n, table.concat(r.actions, ", "))
   r.changed = true
   return r
 end
@@ -944,6 +968,7 @@ function ops:msd(n)
   if not dry then self:msd_mark(n, true) end
   if cur then
     r.already, r.driver = true, cur.driver
+    if #cur.disks == 0 then self:note("node%d: already in msd, waiting for its disks", n) end
     r.disks = #cur.disks > 0 and cur.disks or (self:wait_disks(cur.drv, n) or {})
     r.disk = r.disks[1]
     r.actions[#r.actions + 1] = "already in msd"
@@ -969,6 +994,7 @@ function ops:msd(n)
       end
     end
     step("usb boot", self.hal.gpio_set_lines(nil, lines))
+    self:event("usb: node%d to the BMC, boot pin set", n)
     -- switched off just now: the rails discharge, so the power on is a
     -- cold boot that reads the boot pin; a node that was off needs no wait
     if off and off.changed then self.hal.sleep_ms(u.settle_ms) end
@@ -980,6 +1006,7 @@ function ops:msd(n)
     end
     local on, onerr = self:power_set(n, "on")
     step("power on", on, onerr)
+    local t_on = self.hal.now_ms()
     if dry then
       self.hal.sleep_ms(u.boot_hold_ms)
       step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
@@ -989,20 +1016,25 @@ function ops:msd(n)
     -- the boot pin stays set until the USB boot device is there: the boot
     -- ROM has read it then (released as well when it never comes)
     local drv
+    self:note("node%d: waiting for its USB boot device (timeout %ds)", n, u.enum_timeout_ms // 1000)
     local usbdev = self:wait_for(u.enum_timeout_ms, u.poll_ms, function()
       local d, dr = self:usbboot_device(n)
       drv = dr
       return d
     end)
     step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
+    self:event("usb: node%d boot pin released", n)
     if not usbdev then
       error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4, CM5) after %ds, "
         .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2,
         gone = "module" })
     end
     r.driver = drv.name
+    self:event("usbboot: node%d %s %s after %.1fs, loading", n, drv.name, self:usb_id(usbdev) or "?",
+      (self.hal.now_ms() - t_on) / 1000)
     local loaded = self:usbboot_load(drv, n, usbdev)
     if loaded then r.actions[#r.actions + 1] = loaded end
+    self:note("node%d: waiting for its disks (timeout %ds)", n, u.disk_timeout_ms // 1000)
     local disks = self:wait_disks(drv, n)
     if not disks then
       error({ errmsg = string.format("node%d: no block device on %s after %ds (%s)",
@@ -1010,9 +1042,16 @@ function ops:msd(n)
         gone = "disks" })
     end
     r.disks, r.disk = disks, disks[1]
+    -- what came up: a storage gadget's kernel, else the loader itself
+    -- (usbplug, msd firmware); since power on
+    local what = loaded and loaded:gsub(" loaded$", "") or drv.name
+    if what:find("gadget") then what = "kernel" end
+    self:event("usbboot: node%d %s up, %.1f seconds, %d disk%s", n, what, (self.hal.now_ms() - t_on) / 1000,
+      #disks, #disks == 1 and "" or "s")
     -- the mdev hook links each disk as /dev/nodeN/<name>, a moment after
     -- the disk (it asks bmcli which node is in msd): wait for those links
     if u.link_hook and self.hal.exists(u.link_hook) then
+      self:note("node%d: waiting for the /dev/node%d links", n, n)
       self:wait_for(u.link_timeout_ms or 3000, u.poll_ms, function()
         for _, d in ipairs(disks) do
           if d.node_name and not self.hal.exists(string.format("/dev/node%d/%s", n, d.node_name)) then return nil end
@@ -1085,6 +1124,7 @@ function ops:msd_stop(n)
   local ok, gerr = self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } })
   if not ok then return nil, gerr end
   if not self.hal.name:find("dryrun") then self:msd_mark(n, false) end
+  if off.changed then self:event("usb: node%d out of msd, boot pin released", n) end
   return r
 end
 
@@ -1151,7 +1191,10 @@ function ops:restore(opts)
     if want == "on" or want == "off" then
       if want == "on" and switched_on > 0 and opts.stagger and opts.stagger > 0 then
         local cur = self:node_status(n).power
-        if cur ~= "on" then self.hal.sleep_ms(opts.stagger) end
+        if cur ~= "on" then
+          self:note("node%d: waiting %dms before switching it on (stagger)", n, opts.stagger)
+          self.hal.sleep_ms(opts.stagger)
+        end
       end
       local res, err = self:power_set(n, want)
       if not res then return nil, err end
@@ -1263,6 +1306,7 @@ function ops:inventory(n)
       return nil, { errmsg = string.format("node%d is %s: inventory boots it into msd, switch it off first "
         .. "(bmcli node power off %d)", n, st.power, n), exitcode = 2 }
     end
+    self:note("node%d: off, booting it into msd to read the module", n)
     local r, e = self:msd(n)
     if not r then
       self:msd_stop(n)
@@ -1281,6 +1325,7 @@ function ops:inventory(n)
     if not was_msd then self:msd_stop(n) end
     return nil, { errmsg = string.format("node%d: not in msd after the USB boot", n), exitcode = 2 }
   end
+  self:note("node%d: reading the module (%s)", n, m.driver)
   local inv = { node = n, driver = m.driver, id = m.id, usb = m.usb }
   local drv = m.drv
   if drv.name == "rockusb" and has(drv.named, m.id) then

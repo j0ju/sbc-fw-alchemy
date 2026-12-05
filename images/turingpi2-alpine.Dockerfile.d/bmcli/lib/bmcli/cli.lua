@@ -9,6 +9,7 @@ local board = require("bmcli.board")
 local config = require("bmcli.config")
 local ops_mod = require("bmcli.ops")
 local state = require("bmcli.state")
+local syslog = require("bmcli.syslog")
 
 local M = {}
 
@@ -65,10 +66,16 @@ local USAGE_NODE = [[
                               msd keeps running without USB (refused while
                               one of its disks is mounted); v2.5: not
                               available yet
-  @@@@ inventory [show] [NODES]
-                              the stored inventory: type, chip, RAM, serial,
-                              disks of the modules (state, /run/cache/bmcli)
-  @@@@ inventory NODES        collect it: boots each node that is off into
+  @@@@ inventory [status] [NODES]
+                              the stored inventory, a table: type, RAM, disks
+                              of the modules (state, /run/cache/bmcli)
+  @@@@ inventory list [NODES] same as inventory status
+  @@@@ inventory show NODES   all of a node's stored inventory, one line per
+                              key: type, chip, model, revision, RAM, serial,
+                              MAC, flash, each disk, time of collection
+  @@@@ inventory NODES        same as inventory show
+  @@@@ inventory refresh|up NODES
+                              collect it: boots each node that is off into
                               msd, reads the module (its storage gadget's
                               USB strings; RK1 without the gadget:
                               rkdeveloptool, no RAM, serial), switches it off
@@ -110,7 +117,14 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files),
              BMCLI_CM4_MSG64 (CM4 storage gadget file, "" = legacy msd),
              BMCLI_CM5_MSG64 (CM5 storage gadget file),
-             BMCLI_RUN_DIR (default /run/bmcli)]]
+             BMCLI_RUN_DIR (default /run/bmcli),
+             BMCLI_PROGRESS=1|0 (what bmcli is doing, "I: ..." on stderr:
+             the changes, "power:", "usb:", "usbboot:", and the waits;
+             default: on if stdout is a terminal),
+             BMCLI_SYSLOG=yes|no (the changes to syslog; default yes with
+             the linux hal), BMCLI_SYSLOG_SOCKET (default /dev/log),
+             BMCLI_SYSLOG_FACILITY (default local0.info); in the config
+             file: syslog=, syslog_socket=, syslog_facility=]]
 
 local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing]"
 
@@ -560,71 +574,124 @@ function usb.release(argv, i, ctx)
 end
 
 local inventory = {
-  PRIORITY = { "show" },
+  -- "s" is status, never show
+  PRIORITY = { "status" },
   ARGS = {},
   VALUES = {},
   NODES = true,
   DEFAULT_NODES = true,
 }
 
+-- the disks of an inventory: { { name, kind, size } }, "-" for a part not
+-- known. A disk is "name:size[:kind]" in the state
+local function inv_disks(x)
+  local disks = {}
+  for d in (x.disks or ""):gmatch("[^,]+") do
+    local name, size, kind = d:match("^([^:]*):?([^:]*):?([^:]*)")
+    disks[#disks + 1] = { name, kind ~= "" and kind or "-", size ~= "" and size or "-" }
+  end
+  return disks
+end
+
 -- one line per disk: the first with all columns, the next ones "-" but the
--- node and the disk; CHIP, SERIAL and MAC only with -v. A disk is
--- "name:size[:kind]" in the state, its columns DISK, KIND, SIZE here
+-- node and the disk, its columns DISK, KIND, SIZE; all keys: inventory show
 function print_inventory(ctx, list, inv)
   inv = inv or ctx.ops:inventory_list()
-  local v = ctx.verbose
-  local function row(node, typ, chip, ram, serial, mac, disk, kind, size, collected)
-    local c = { string.format("%-5s %-6s", node, typ) }
-    if v then c[#c + 1] = string.format("%-7s", chip) end
-    c[#c + 1] = string.format("%-6s", ram)
-    if v then c[#c + 1] = string.format("%-17s %-17s", serial, mac) end
-    c[#c + 1] = string.format("%-8s %-4s %-8s %s", disk, kind, size, collected)
-    out("%s", table.concat(c, " "))
+  local function row(node, typ, ram, disk, kind, size, collected)
+    out("%-5s %-6s %-6s %-8s %-4s %-8s %s", node, typ, ram, disk, kind, size, collected)
   end
-  row("NODE", "TYPE", "CHIP", "RAM", "SERIAL", "MAC", "DISK", "KIND", "SIZE", "COLLECTED")
-  local details = {}
+  row("NODE", "TYPE", "RAM", "DISK", "KIND", "SIZE", "COLLECTED")
   for _, n in ipairs(list) do
     local x = inv[n] or {}
-    local disks = {}
-    for d in (x.disks or ""):gmatch("[^,]+") do
-      local name, size, kind = d:match("^([^:]*):?([^:]*):?([^:]*)")
-      disks[#disks + 1] = { name, kind ~= "" and kind or "-", size ~= "" and size or "-" }
-    end
+    local disks = inv_disks(x)
     local d1 = disks[1] or { "-", "-", "-" }
-    row("node" .. n, fmt(x.type), fmt(x.chip), fmt(x.ram), fmt(x.serial), fmt(x.mac), d1[1], d1[2], d1[3],
-      fmt(x.inventory))
+    row("node" .. n, fmt(x.type), fmt(x.ram), d1[1], d1[2], d1[3], fmt(x.inventory))
     for k = 2, #disks do
-      row("node" .. n, "-", "-", "-", "-", "-", disks[k][1], disks[k][2], disks[k][3], "-")
+      row("node" .. n, "-", "-", disks[k][1], disks[k][2], disks[k][3], "-")
     end
-    -- details on their own lines, after the table (stderr is unbuffered)
-    if x.model or x.flash then
-      local d = {}
-      if x.model then d[#d + 1] = x.model end
-      if x.flash then d[#d + 1] = x.flash end
-      details[#details + 1] = string.format("node%d: %s", n, table.concat(d, ", "))
-    end
-  end
-  if ctx.verbose then
-    io.stdout:flush()
-    for _, d in ipairs(details) do info(ctx, "%s", d) end
   end
   return true
 end
 
-function inventory.show(argv, i, ctx)
+local function inventory_status(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
   return print_inventory(ctx, nodes_of(ctx))
 end
+inventory.status = inventory_status
+inventory.list = inventory_status
 
--- "inventory": the stored one; "inventory NODES": collect, node by node
+-- the order of "inventory show", every disk on a line; the key "inventory"
+-- (the time of collection) goes into the headline
+local SHOW_KEYS = { "type", "chip", "model", "revision", "ram", "serial", "mac", "flash", "disks" }
+
+-- all of a node's stored inventory: "nodeN:" and the time of collection,
+-- then one key per line,
+-- indented; several nodes one block each, a blank line between them
+function inventory.show(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx)
+  if not opts then return nil, e end
+  local list, le = nodes_given(ctx, "inventory show")
+  if not list then return nil, le end
+  local inv = ctx.ops:inventory_list()
+  local shown, missing = 0, {}
+  for _, n in ipairs(list) do
+    local x = inv[n]
+    if not x then
+      missing[#missing + 1] = n
+    else
+      if shown > 0 then out("") end
+      shown = shown + 1
+      local function row(k, v) out("    %-10s %s", k:upper(), v) end
+      -- the time of collection after the node, aligned to the DATA column
+      local head = string.format("node%d:", n)
+      if x.inventory then head = string.format("%-15s# -- updated last: %s --", head, x.inventory) end
+      out("%s", head)
+      for _, k in ipairs(SHOW_KEYS) do
+        if k == "disks" then
+          local disks = inv_disks(x)
+          if #disks == 0 then row("disk", "-") end
+          -- shortest name first (same length: as stored); name, size right
+          -- aligned to the node's widest, kind
+          for k, d in ipairs(disks) do d.k = k end
+          table.sort(disks, function(a, b)
+            if #a[1] ~= #b[1] then return #a[1] < #b[1] end
+            return a.k < b.k
+          end)
+          local w = 0
+          for _, d in ipairs(disks) do w = math.max(w, #d[3]) end
+          for _, d in ipairs(disks) do row("disk", string.format("%-8s %" .. w .. "s %s", d[1], d[3], d[2])) end
+        else
+          row(k, fmt(x[k]))
+        end
+      end
+    end
+  end
+  io.stdout:flush()
+  for _, n in ipairs(missing) do
+    io.stderr:write(string.format("W: node%d: no inventory stored ('inventory refresh %d' collects it)\n", n, n))
+  end
+  if shown == 0 then return err("inventory show: nothing stored for the nodes given") end
+  return true
+end
+
+-- "inventory": status; "inventory NODES": show
 function inventory.DEFAULT(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
   if not ctx.nodes or #ctx.nodes == 0 then return print_inventory(ctx, nodes_of(ctx)) end
-  if ctx.dry then return err("inventory: no dry run, it boots the nodes") end
+  return inventory.show({}, 1, ctx)
+end
+
+-- "inventory refresh|up NODES": collect, node by node
+function inventory.refresh(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx, { table = inventory, action = "refresh" })
+  if not opts then return nil, e end
+  local list, le = nodes_given(ctx, "inventory refresh")
+  if not list then return nil, le end
+  if ctx.dry then return err("inventory refresh: no dry run, it boots the nodes") end
   local first_err
-  for _, n in ipairs(nodes_of(ctx)) do
+  for _, n in ipairs(list) do
     local inv, saved = ctx.ops:inventory(n)
     if inv then
       out("node%d: %s%s%s%s%s, disks %s", n, inv.type or "unknown",
@@ -648,6 +715,7 @@ function inventory.DEFAULT(argv, i, ctx)
   if first_err then return nil, { errmsg = "inventory incomplete", exitcode = first_err.exitcode } end
   return true
 end
+inventory.up = inventory.refresh
 
 local node = {
   PRIORITY = { "status", "power", "msd", "inventory", "usb" },
@@ -908,6 +976,46 @@ function M.main(argv, prog)
   if not profile then return nil, perr end
   if ctx.dry then hal = require("bmcli.hal.dryrun")(hal) end
   ctx.ops = ops_mod.new(hal, profile)
+  -- on a terminal: what a long operation is doing, as it goes ("I: ..." on
+  -- stderr), else nothing there (the changes go to syslog only);
+  -- BMCLI_PROGRESS=1|0 forces it on or off
+  local progress = os.getenv("BMCLI_PROGRESS")
+  local show = progress == "1" or (progress ~= "0" and os.execute("test -t 1"))
+  -- the changes among them (power:, usb:, usbboot:) also to syslog: on by
+  -- default with the linux hal; opened at the first one
+  local use_syslog = config.get(conf, "syslog", "BMCLI_SYSLOG", hal_name == "linux" and "yes" or "no")
+  local log
+  if use_syslog == "yes" then
+    local pri, perr = syslog.priority(config.get(conf, "syslog_facility", "BMCLI_SYSLOG_FACILITY", "local0.info"))
+    if not pri then return nil, perr end
+    local path = config.get(conf, "syslog_socket", "BMCLI_SYSLOG_SOCKET", "/dev/log")
+    -- without luaposix nothing could be logged: refuse before anything is
+    -- done; no syslogd listening is one warning per run
+    local av, aerr = syslog.available()
+    if not av then return nil, aerr end
+    local send, failed
+    log = function(msg)
+      if failed then return end
+      local ok, e
+      if not send then send, e = syslog.open({ path = path, priority = pri, ident = prog }) end
+      if send then ok, e = send(msg) end
+      if not ok then
+        failed = true
+        io.stderr:write("W: ", e and e.errmsg or "syslog failed", "\n")
+      end
+    end
+  elseif use_syslog ~= "no" then
+    return nil, { errmsg = string.format("syslog=%s, expected yes or no", use_syslog), exitcode = 2 }
+  end
+  if show or log then
+    ctx.ops.on_note = function(msg, event)
+      if show then
+        io.stdout:flush()
+        io.stderr:write("I: ", msg, "\n")
+      end
+      if event and log then log(msg) end
+    end
+  end
   return CLI.action(M.commands, rest, 1, ctx)
 end
 

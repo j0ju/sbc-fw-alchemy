@@ -40,8 +40,9 @@ bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 
 bmcli node msd stop 1
 bmcli node usb route bmc 3      # node 3's USB to the BMC (node device), power untouched
 bmcli node usb release 3        # v2.4: its USB link off again (mux off)
-bmcli node inventory 1 3        # what is in the slots: boots them into msd
-bmcli node inventory            # the stored inventory
+bmcli node inventory up 1 3     # what is in the slots: boots them into msd (= refresh)
+bmcli node inventory            # the stored inventory (inventory status, list)
+bmcli node inventory show 3     # all of node 3's inventory, key by key (or: inventory 3)
 bmcli board                     # board, boot (kexec or u-boot), node status
 bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
@@ -62,6 +63,43 @@ Bash completion for both: `/etc/bash_completion.d/turingpi2-bmcli.bash`. The
 candidates come from bmcli itself (`bmcli __complete WORDS...`, one per
 line, no hardware access), so completion follows the command tables and
 understands abbreviations typed before.
+
+On a terminal (stdout a tty) bmcli says what it is doing as it goes, on
+stderr: the changes it makes, prefixed `power:`, `usb:` or `usbboot:`, and
+the waits (no prefix, with their timeout), eg.
+
+```
+# bmcli node inventory refresh 3
+I: node3: off, booting it into msd to read the module
+I: usb: node3 to the BMC, boot pin set
+I: power: node3 off -> on (rail on, en=1)
+I: node3: waiting for its USB boot device (timeout 15s)
+I: usb: node3 boot pin released
+I: usbboot: node3 rpiboot 0a5c:2711 after 1.2s, loading
+I: node3: waiting for its disks (timeout 30s)
+I: usbboot: node3 kernel up, 18.4 seconds, 2 disks
+I: node3: reading the module (rpiboot)
+I: power: node3 on -> off (rail off, en=0)
+I: usb: node3 out of msd, boot pin released
+node3: CM4 BCM2711, RAM 8GB, ...
+```
+
+`usbboot: ... up` is the time from power on until the disks are there:
+`kernel` for a storage gadget, else the loader (`usbplug`, `msd firmware`).
+`BMCLI_PROGRESS=1` shows the lines also into a pipe, `BMCLI_PROGRESS=0`
+never.
+
+The changes (the prefixed lines, not the waits) also go to syslog, as
+`bmcli[PID]` (or `Node[PID]`), facility `local0.info`, over `/dev/log`;
+by default with the linux hal, also without a terminal. In
+`/etc/bmcli/bmcli.conf`: `syslog=yes|no`, `syslog_socket=/dev/log`,
+`syslog_facility=local0.info` (environment: `BMCLI_SYSLOG`,
+`BMCLI_SYSLOG_SOCKET`, `BMCLI_SYSLOG_FACILITY`). Needs luaposix
+(`lua5.4-posix`, in the image): with syslog on and luaposix missing bmcli
+refuses every command (`E: syslog is on, but luaposix is missing ...`)
+before it does anything. If the socket cannot be reached (no syslogd) it
+warns once and goes on. Without a terminal nothing of this is printed,
+the changes only go to syslog.
 
 Exit codes: 0 ok, 1 usage error, 2 hardware or state file error. After a
 node was switched, a state that cannot be saved (eg. read-only overlay) is
@@ -339,15 +377,15 @@ USB boot mode: `msd stop`.
 
 ### What is in a slot: `inventory`
 
-`bmcli node inventory 1 3` boots each node into msd (only a node that is off;
+`bmcli node inventory refresh 1 3` (or `inventory up 1 3`) boots each node into msd (only a node that is off;
 one in msd is used as it is and stays there), reads the module and switches
 it off again. The result goes into the state (cache `/run/cache/bmcli/state`,
-see State) as `nodeN_<key>`, `bmcli node inventory [show] [NODES]` shows it;
-`bmcli node`, `node status` and `bmcli board` show it too, for the nodes that
-have one, after the status table. One line per disk: the first one of a
-node has all its columns, the next ones `-` but the node and the disk. CHIP,
-SERIAL and MAC only with `-v`. DISK, KIND and SIZE are the parts of the
-`disks` key (KIND is the bus, `-` if not known):
+see State) as `nodeN_<key>`. `bmcli node inventory [status] [NODES]` (or
+`inventory list`) shows it as a table; `bmcli node`, `node status` and
+`bmcli board` show that table too, for the nodes that have one, after the
+status table. One line per disk: the first one of a node has all its
+columns, the next ones `-` but the node and the disk. DISK, KIND and SIZE are
+the parts of the `disks` key (KIND is the bus, `-` if not known):
 
 ```
 # bmcli node inventory
@@ -355,11 +393,25 @@ NODE  TYPE   RAM    DISK     KIND SIZE     COLLECTED
 node1 RK1    32GB   mmcblk0  mmc  31.3GB   2026-12-03T15:20:36Z
 node3 CM4    8GB    mmcblk0  mmc  63.9GB   2026-12-03T14:33:56Z
 node3 -      -      sda      sata 500.1GB  -
-# bmcli -v node inventory
-NODE  TYPE   CHIP    RAM    SERIAL            MAC               DISK     KIND SIZE     COLLECTED
-node1 RK1    RK3588  32GB   ef596deff4327bc0  0a:0d:e6:38:df:54 mmcblk0  mmc  31.3GB   2026-12-03T15:20:36Z
-node3 CM4    BCM2711 8GB    10000000a1b2c3d4  e4:5f:01:a1:b2:c3 mmcblk0  mmc  63.9GB   2026-12-03T14:33:56Z
-node3 -      -       -      -                 -                 sda      sata 500.1GB  -
+```
+
+`bmcli node inventory show NODES` (or `inventory NODES`) shows all keys of
+a node, one per line below a headline with the node and the time of
+collection (a block per node; a node without an inventory is a warning):
+
+```
+# bmcli node inventory show 3
+node3:         # -- updated last: 2026-12-03T14:33:56Z --
+    TYPE       CM4
+    CHIP       BCM2711
+    MODEL      Raspberry Pi Compute Module 4 Rev 1.1
+    REVISION   d03141
+    RAM        8GB
+    SERIAL     10000000a1b2c3d4
+    MAC        e4:5f:01:a1:b2:c3
+    FLASH      -
+    DISK       sda      500.1GB sata
+    DISK       mmcblk0   63.9GB mmc
 ```
 
 | key | CM4 (storage gadget) | RK1 (storage gadget) | RK1 (usbplug) |
