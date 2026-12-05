@@ -1423,7 +1423,7 @@ kx_run() {
   current="kexec hooks: $*"
   : > "$kx/calls"
   PATH="$kx/bin:$PATH" BMC_KEXEC_FDT="$kx/fdt" BMC_KEXEC_ITB="${KX_ITB:-$kx/itb}" \
-    BMC_KEXEC_REGULATORS="$kx/reg" BMC_KEXEC_DIR="$kx/run" \
+    BMC_KEXEC_REGULATORS="$kx/reg" BMC_KEXEC_DIR="$kx/run" BMC_KEXEC_UNLOCK="$kx/unlock" \
     sh -c '. "$1"; shift; "$@"' sh "$conf/kexec-load" "$@" > "$tmp/out" 2>&1
   rc=$?
   [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out" "$kx/calls"; }
@@ -1531,6 +1531,22 @@ expect_call "dumpimage -T flat_dt -p 0 -o $kx/zImage $kx/itb"
 printf 'config-v2.4.0#locked\0' > "$f/chosen/u-boot,bootconf"
 KX_ITB="$kx/missing" kx_run 1 kx_fit_extract kernel "$kx/zImage"
 expect "cannot read"
+# write protection (U-Boot's #locked): set on every kexec, even when the
+# running system is unlocked, so an unlock holds for one kexec boot only;
+# only on nodes of the running DT (no partition@0 in this one)
+rm "$f/soc/i2c@2502800/eeprom@50/read-only"
+kx_run 0 kx_make_dtb "$o"
+expect_call "fdtput -c -p $o /soc/i2c@2502800/eeprom@50"
+expect_call "fdtput $o /soc/i2c@2502800/eeprom@50 read-only"
+expect_no_call "partition@0"
+# the flag of NAND unlock: no read-only
+: > "$kx/unlock"
+kx_run 0 kx_make_dtb "$o"
+expect "unlocked for this kexec boot ($kx/unlock)"
+expect_call "fdtput -d $o /soc/i2c@2502800/eeprom@50 read-only"
+expect_no_call "fdtput $o /soc/i2c@2502800/eeprom@50 read-only"
+rm "$kx/unlock"
+: > "$f/soc/i2c@2502800/eeprom@50/read-only"
 
 #--- kexec hook as the init script calls it
 for f in "$conf"/kexec-load "$conf"/bmc \

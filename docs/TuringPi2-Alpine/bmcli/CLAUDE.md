@@ -181,8 +181,11 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   boots, copied from the running DT (`BMC_KEXEC_FIXUPS`): `/memory` (none in
   the FIT DTB), `/psci` and the CPUs' `enable-method` (2nd core),
   `local-mac-address` (else a random MAC and another DHCP address),
-  `serial-number`, `/chosen` `u-boot,*`, `read-only` on EEPROM and boot
-  partition (`#locked` config). `/memreserve/` (PSCI code) becomes a
+  `serial-number`, `/chosen` `u-boot,*`. `read-only` on EEPROM and boot
+  partition (`#locked` config) is set on every kexec, not copied
+  (`BMC_KEXEC_LOCK`), unless `/run/kexec-unlock` exists: `NAND unlock`
+  holds for one kexec boot only (user decision, 12/2026); NAND has no
+  boot.scr editing anymore (user: "kexec it is"), a reset is always locked. `/memreserve/` (PSCI code) becomes a
   `/reserved-memory/memreserve@ADDR` node, fdtput cannot write memreserve;
   on the next kexec those nodes are carried over too. Without that the
   reservation was lost after the 2nd kexec in a row, the kernel used the

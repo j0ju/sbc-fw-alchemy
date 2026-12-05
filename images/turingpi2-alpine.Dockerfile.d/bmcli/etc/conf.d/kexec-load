@@ -11,6 +11,10 @@
 #    (OS update switches CURRENT), of the configuration U-Boot booted
 #  * in that device tree what U-Boot adds when it boots, copied from the
 #    running one (BMC_KEXEC_FIXUPS, memreserve)
+#  * the write protection of the boot flash and the EEPROM (what U-Boot's
+#    "#locked" FIT configuration adds): always on, unless the flag
+#    BMC_KEXEC_UNLOCK exists (NAND unlock); it is in /run, so it holds for
+#    one kexec reboot only
 #  * regulator-boot-on on every node power rail that is on, and on the
 #    enabled supplies of those rails (atx-psu)
 # Needs dtc (dtc, fdtget, fdtput) and u-boot-tools (dumpimage).
@@ -37,9 +41,13 @@
 /psci *
 /cpus/cpu@0 enable-method
 /cpus/cpu@1 enable-method
-/soc/ethernet@4500000 local-mac-address
-/soc/i2c@2502800/eeprom@50 read-only
-/soc/spi@4025000/flash@0/partitions/partition@0 read-only}"
+/soc/ethernet@4500000 local-mac-address}"
+# nodes U-Boot's "#locked" configuration marks read-only, set again on every
+# kexec, not copied: an unlock must not outlive the boot it was made for
+: "${BMC_KEXEC_LOCK=/soc/spi@4025000/flash@0/partitions/partition@0
+/soc/i2c@2502800/eeprom@50}"
+# if it exists, the next kexec boots with those nodes writable (NAND unlock)
+: "${BMC_KEXEC_UNLOCK:=/run/kexec-unlock}"
 
 kexec_load_prepare() {
   ( kx_need fdtget fdtput dtc dumpimage
@@ -144,6 +152,27 @@ kx_copy_memreserve() {
   done
 }
 
+# kx_lock OUT: read-only on the BMC_KEXEC_LOCK nodes of the running DT,
+# none if BMC_KEXEC_UNLOCK exists
+kx_lock() {
+  out="$1"
+  if [ -e "$BMC_KEXEC_UNLOCK" ]; then
+    kx_info "unlocked for this kexec boot ($BMC_KEXEC_UNLOCK): boot flash and EEPROM writable"
+  fi
+  printf '%s\n' "$BMC_KEXEC_LOCK" | while read -r node; do
+    [ -n "$node" ] || continue
+    # absent in the running DT: other layout, nothing to protect
+    fdtget -l "$BMC_KEXEC_FDT" "$node" > /dev/null 2>&1 || continue
+    if [ -e "$BMC_KEXEC_UNLOCK" ]; then
+      fdtput -d "$out" "$node" read-only 2> /dev/null || :
+    else
+      fdtput -c -p "$out" "$node" 2> /dev/null || :
+      # no value: a boolean property
+      fdtput "$out" "$node" read-only || kx_die "fdtput $node read-only failed"
+    fi
+  done
+}
+
 # kx_hex FILE: its bytes as one hex string (a DT property)
 kx_hex() {
   od -A n -t x1 "$1" | tr -d ' \n'
@@ -206,6 +235,7 @@ kx_make_dtb() {
     fi
   done || exit 1
   kx_copy_memreserve "$out" || exit 1
+  kx_lock "$out" || exit 1
   # marker, so the next system can tell it was started by a kexec of ours
   fdtput -t s "$out" /chosen bmc-kexec "$(date -u +%s)" || kx_die "fdtput failed on $out"
   added=
