@@ -1424,7 +1424,7 @@ kx_run() {
   : > "$kx/calls"
   PATH="$kx/bin:$PATH" BMC_KEXEC_FDT="$kx/fdt" BMC_KEXEC_ITB="${KX_ITB:-$kx/itb}" \
     BMC_KEXEC_REGULATORS="$kx/reg" BMC_KEXEC_DIR="$kx/run" BMC_KEXEC_UNLOCK="$kx/unlock" \
-    sh -c '. "$1"; shift; "$@"' sh "$conf/kexec-load" "$@" > "$tmp/out" 2>&1
+    BMC_KEXEC_NAND="$kx/nand" sh -c '. "$1"; shift; "$@"' sh "$conf/kexec-load" "$@" > "$tmp/out" 2>&1
   rc=$?
   [ -n "$VERBOSE" ] && { echo "\$ $current  [exit $rc]"; cat "$tmp/out" "$kx/calls"; }
   if [ "$rc" -ne "$expected_rc" ]; then fail "exit code $rc, expected $expected_rc"; else ok; fi
@@ -1567,6 +1567,21 @@ expect_call "dumpimage -T flat_dt -p 1 -o $kx/run/dtb $kx/itb"
 KX_ITB="$kx/missing" kx_run 0 eval 'kexec_load_prepare; echo "rc=$? still here, BOOTPART=${BOOTPART:-unset}"'
 expect "cannot read $kx/missing"
 expect "rc=1 still here, BOOTPART=unset"
+# NAND kexec: kernel and DTB from the FIT in BMC_KEXEC_NAND, its root
+# arguments replace those of the running command line
+mkdir -p "$kx/nand"
+ln -s "$kx/itb" "$kx/nand/turing-pi2.itb"
+echo "ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=erofs" > "$kx/nand/cmdline"
+kx_run 0 eval 'CMDLINE="loglevel=8 init=/sbin/preinit root=PARTUUID=9522f657-01 rootwait=5 normalboot"; kexec_load_prepare && echo "cmdline=[$CMDLINE]"'
+expect "cmdline=[loglevel=8 init=/sbin/preinit rootwait=5 normalboot ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=erofs]"
+expect_call "dumpimage -T flat_dt -p 0 -o $kx/run/zImage $kx/nand/turing-pi2.itb"
+expect_call "dumpimage -T flat_dt -p 1 -o $kx/run/dtb $kx/nand/turing-pi2.itb"
+# incomplete: the hook fails, the reboot is a reset
+rm "$kx/nand/cmdline"
+kx_run 0 eval 'CMDLINE=x; kexec_load_prepare; echo "rc=$? CMDLINE=$CMDLINE"'
+expect "lacks turing-pi2.itb or cmdline"
+expect "rc=1 CMDLINE=x"
+rm -r "$kx/nand"
 
 #--- conf.d/bmc start_post(): node consoles set with stty (stubbed)
 printf '#!/bin/sh\necho "stty $*" >> "%s/calls"\n' "$kx" > "$kx/bin/stty"

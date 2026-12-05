@@ -47,7 +47,8 @@ NAND unlock   # only needed to update u-boot in /dev/mtd0
 reboot        # a kexec reboot: /dev/mtd0 writable for this boot only
 NAND flash
 NAND sync     # optional: flash copies the config already
-touch /run/nokexec; reboot   # a reset, locked again; boot from NAND, eg. without SD card
+NAND kexec --yes             # checks the NAND system, kexec into it
+touch /run/nokexec; reboot   # back: a reset boots from SD
 ```
 
 Note: `flash` removes `rootfs` and `overlay` before it writes the new
@@ -192,6 +193,18 @@ Possible commands are (short form in brackets)
    * creates the UBI volume `overlay` on all free space, if missing
    * fills the NAND overlay as `flash` does (full copy of `/overlay/upper`,
      hostname, bmcli state, gadgets)
+ * `kexec --yes` - checks the NAND system, then reboots into it with kexec
+   * without `--yes` it only asks
+   * only if booted from SD/MMC and with kexec (no `/run/nokexec`)
+   * checks: UBI volumes `uboot-env` (id 0), `rootfs`, `overlay`; `rootfs`
+     equals `/overlay/nand.erofs`; `rootfs` mounts (ubiblock, erofs) and
+     has `/sbin/preinit`, `/CURRENT/root.*fs`, `/boot/turing-pi2.itb`;
+     the overlay mounts
+   * then `/run/kexec-nand/` for the kexec hook: the FIT of the NAND
+     `rootfs` and the root arguments (`ubi.mtd=ubi ubi.block=0,rootfs
+     root=/dev/ubiblockN_M rootfstype=erofs`), and `reboot`
+   * a kexec reboot of the NAND system stays on NAND; back to SD:
+     `touch /run/nokexec; reboot`
  * `backup` - will backup overlay to `/mmc`
    * as `/mmc/overlay.nand.<date>` and `/mmc/overlay.nand.<date>.tar.zst`
 

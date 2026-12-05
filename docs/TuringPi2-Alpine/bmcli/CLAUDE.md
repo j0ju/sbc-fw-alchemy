@@ -185,7 +185,10 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   partition (`#locked` config) is set on every kexec, not copied
   (`BMC_KEXEC_LOCK`), unless `/run/kexec-unlock` exists: `NAND unlock`
   holds for one kexec boot only (user decision, 12/2026); NAND has no
-  boot.scr editing anymore (user: "kexec it is"), a reset is always locked. `/memreserve/` (PSCI code) becomes a
+  boot.scr editing anymore (user: "kexec it is"), a reset is always locked.
+  `NAND kexec --yes` (12/2026): NAND checks the flashed NAND system, then
+  `/run/kexec-nand/` (turing-pi2.itb of the NAND rootfs, `cmdline` with the
+  root arguments) makes the hook (`kx_nand`) boot it. `/memreserve/` (PSCI code) becomes a
   `/reserved-memory/memreserve@ADDR` node, fdtput cannot write memreserve;
   on the next kexec those nodes are carried over too. Without that the
   reservation was lost after the 2nd kexec in a row, the kernel used the

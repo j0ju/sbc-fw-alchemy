@@ -149,6 +149,7 @@ clean (no marks of an earlier kexec carry over); added to it:
 |---|---|
 | `regulator-boot-on` on every enabled node rail (`nodeN-power` consumer) and its enabled supplies (`atx-psu`) | the next kernel takes the rails over instead of switching them off; boolean, no value (6.18 warns otherwise) |
 | U-Boot's fixups, copied from the running DT (`BMC_KEXEC_FIXUPS`): `/memory`, `/psci`, the CPUs' `enable-method`, `local-mac-address`, `serial-number`, `/chosen u-boot,*` | U-Boot is skipped, so its additions must be carried over: no RAM node, no 2nd core, a random MAC (other DHCP address) otherwise |
+| the NAND system instead, if `/run/kexec-nand/` exists (`NAND kexec --yes`): kernel and DTB from its `turing-pi2.itb`, its `cmdline` replaces `root=`, `rootfstype=`, `ubi.*` of the running command line | boot the NAND system without U-Boot; the check of the NAND system is done by `NAND` before |
 | `read-only` on the boot partition and the EEPROM (`BMC_KEXEC_LOCK`, what U-Boot's `#locked` configuration sets), on every kexec, not copied; left out if `/run/kexec-unlock` exists (`NAND unlock`) | write protection; an unlock holds for one kexec boot only, the one after is locked again |
 | `/memreserve/` (PSCI code) as `/reserved-memory/memreserve@ADDR` | `fdtput` cannot write memreserve; without it the reservation was lost after the 2nd kexec in a row and a later kexec hung after "Bye!" |
 | `/chosen/bmc-kexec` (timestamp) | marks a kexec boot, `bmcli board` shows it |

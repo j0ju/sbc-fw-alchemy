@@ -15,6 +15,8 @@
 #    "#locked" FIT configuration adds): always on, unless the flag
 #    BMC_KEXEC_UNLOCK exists (NAND unlock); it is in /run, so it holds for
 #    one kexec reboot only
+#  * the NAND system instead, if BMC_KEXEC_NAND exists (NAND kexec): kernel
+#    and DTB from the FIT it holds, the root from its cmdline (UBI rootfs)
 #  * regulator-boot-on on every node power rail that is on, and on the
 #    enabled supplies of those rails (atx-psu)
 # Needs dtc (dtc, fdtget, fdtput) and u-boot-tools (dumpimage).
@@ -48,8 +50,15 @@
 /soc/i2c@2502800/eeprom@50}"
 # if it exists, the next kexec boots with those nodes writable (NAND unlock)
 : "${BMC_KEXEC_UNLOCK:=/run/kexec-unlock}"
+# if it exists, the next kexec boots the NAND system (NAND kexec): its FIT
+# turing-pi2.itb, and cmdline, the root arguments replacing those of the
+# running command line
+: "${BMC_KEXEC_NAND:=/run/kexec-nand}"
 
 kexec_load_prepare() {
+  if [ -d "$BMC_KEXEC_NAND" ]; then
+    kx_nand || return 1
+  fi
   ( kx_need fdtget fdtput dtc dumpimage
     rm -rf "$BMC_KEXEC_DIR" && mkdir -p "$BMC_KEXEC_DIR" || kx_die "cannot create $BMC_KEXEC_DIR"
     kx_fit_extract kernel "$BMC_KEXEC_DIR/zImage" || exit 1
@@ -59,6 +68,25 @@ kexec_load_prepare() {
   KERNEL=zImage
   INITRD=
   DTB="$BMC_KEXEC_DIR/dtb"
+}
+
+# kx_nand: FIT and command line of the NAND system; not in a subshell (sets
+# BMC_KEXEC_ITB and CMDLINE), so it returns instead of kx_die
+kx_nand() {
+  if [ ! -r "$BMC_KEXEC_NAND/turing-pi2.itb" ] || [ ! -s "$BMC_KEXEC_NAND/cmdline" ]; then
+    echo "E: $BMC_KEXEC_NAND lacks turing-pi2.itb or cmdline" >&2
+    return 1
+  fi
+  BMC_KEXEC_ITB="$BMC_KEXEC_NAND/turing-pi2.itb"
+  c=
+  for w in $CMDLINE; do
+    case "$w" in
+      root=* | rootfstype=* | ubi.mtd=* | ubi.block=* ) ;;
+      * ) c="$c $w" ;;
+    esac
+  done
+  CMDLINE="${c# } $(cat "$BMC_KEXEC_NAND/cmdline")"
+  kx_info "NAND system: $BMC_KEXEC_ITB, command line: $CMDLINE"
 }
 
 kx_die()  { echo "E: $*" >&2; exit 1; }
