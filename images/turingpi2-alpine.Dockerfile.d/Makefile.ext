@@ -1,5 +1,15 @@
 # (C) 2024-2026 Joerg Jungermann, GPLv2 see LICENSE
 
+# squashfs with zstd: U-Boot loads /boot/turing-pi2.itb from it (NAND, UBI
+# volume rootfs), its squashfs knows zlib, lzo and zstd, not xz; level 19:
+# +8% size against xz, the BMC boots ~4 s faster (sshd at 11 s instead of 15 s)
+# Block size 256k: RAM and speed before flash space (design decision 12/2026,
+# docs/TuringPi2-Alpine/README.md "Root image: squashfs, zstd, 256k blocks");
+# bigger blocks (up to 1M) may come back if flash gets tight
+output/turingpi2-alpin%.sqfs: SQFS_COMPRESSOR = zstd
+output/turingpi2-alpin%.sqfs: SQFS_COMPRESSOR_OPTS = -Xcompression-level 19
+output/turingpi2-alpin%.sqfs: SQFS_BLOCKSIZE = 256k
+
 # build turing pi image to get rootfs
 output/turingpi2-alpin%.img: \
   output/turingpi2-alpin%.rootfs.tar.zst \

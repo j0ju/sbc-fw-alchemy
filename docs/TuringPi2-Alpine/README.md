@@ -65,6 +65,39 @@ Note: `flash` removes `rootfs` and `overlay` before it writes the new
 `rootfs`; if this fails, boot from SD and run it again. To boot from NAND by
 hand in u-boot see [uboot.md](uboot.md).
 
+### Root image: squashfs, zstd, 256k blocks
+
+`output/turingpi2-alpine.sqfs` is the root image on SD (`CURRENT/root.sqfs`)
+and, as it is, on NAND (UBI volume `rootfs`); U-Boot loads
+`/boot/turing-pi2.itb` from it. Set in
+`images/turingpi2-alpine.Dockerfile.d/Makefile.ext` (`SQFS_COMPRESSOR`,
+`SQFS_COMPRESSOR_OPTS`, `SQFS_BLOCKSIZE`); other images keep xz with 512k blocks.
+
+ * **zstd, level 19**: U-Boot's squashfs reads gzip, lzo and zstd, not xz or
+   lzma; zstd also decompresses about twice as fast on the BMC's two
+   Cortex-A7 cores. Level 15 is 8% larger than 19, 22 not smaller.
+ * **256k blocks** (design decision 12/2026): RAM and speed before flash
+   space. Small files share fragment blocks; reading one decompresses the
+   whole block, and the kernel keeps only 3 of them
+   (`SQUASHFS_FRAGMENT_CACHE_SIZE=3`). Bigger blocks mean more work and more
+   cache RAM per read, on a BMC with 116 MB RAM. May go back to bigger blocks
+   if the flash gets tight.
+
+Measured 12/2026 on a v2.4 BMC (tp2 image `2026-12-05-17.56-42db9b8`, same
+content in every variant; sshd: after the start of `BootToRam`, the image in
+RAM, so decompression only, two runs; read all: every file, cold cache):
+
+| image | size | sshd in RAM | read all | free RAM |
+|---|---|---|---|---|
+| xz, 512k (before) | 37.3 MB | | 21.8 s | |
+| zstd 19, 128k | 42.1 MB | 13.3 / 14.1 s | 7.5 s | 48 MB |
+| **zstd 19, 256k** | 41.2 MB | 13.5 / 14.1 s | 8.1 s | 48 MB |
+| zstd 19, 512k | 40.3 MB | 14.9 / 14.2 s | 10.0 s | 41 MB |
+| zstd 19, 1M (max) | 39.7 MB | 15.9 / 16.3 s | 13.1-16.7 s | 37-43 MB |
+
+Booted from SD (kexec reboot), xz against zstd at 512k: sshd at 15 s against
+11 s after kernel start. The xz read-all time was taken from SD, not RAM.
+
 ## Tools
 
 ### minicom
@@ -152,9 +185,14 @@ If you install packages or change configs with `apk` it will commit changes befo
 Is a tool to help flashing current booted Firmware to NAND.
 
 The BMC has two flash devices: `/dev/mtd0` holds the bootloader (u-boot),
-`/dev/mtd1` is the NAND, managed by UBI. The system on NAND is a read-only
-erofs image (UBI volume `rootfs`) with the config in a ubifs overlay (UBI
-volume `overlay`); volume 0 is `uboot-env`.
+`/dev/mtd1` is the NAND, managed by UBI. The system on NAND is the
+squashfs of the SD system as it is (UBI volume `rootfs`, static) with the
+config in a ubifs overlay (UBI volume `overlay`); volume 0 is `uboot-env`.
+U-Boot loads `/boot/turing-pi2.itb` from `rootfs`, its squashfs reads
+gzip, lzo and zstd, not xz: so `output/turingpi2-alpine.sqfs` is zstd, see
+[Root image](#root-image-squashfs-zstd-256k-blocks). Until 12/2026 the
+NAND held an erofs around the multi rootfs layout, for a U-Boot that read
+no xz squashfs.
 
 USAGE: `NAND <command>`, without a command it shows the help and the status.
 
@@ -162,15 +200,18 @@ Possible commands are (short form in brackets)
 
  * `flash` (`fl`) - flashes current system to NAND NOTE: deletes config(overlay) in NAND
    * only if booted from SD/MMC, else it aborts with exit code 2
-   * builds the NAND root in `/overlay/nand` and the image
-     `/overlay/nand.erofs` from the SD root, rebuilds it only on changes
-   * the NAND gets the unmodified `boot.scr.uimg`, so the NAND system always
+   * the NAND `rootfs` is `/rom/mnt/CURRENT/root.sqfs` (or `root.erofs`),
+     as it is; aborts if U-Boot cannot read its compression (xz, lzma, lz4)
+   * removes the staging of the erofs NAND (`/overlay/nand`,
+     `/overlay/nand.erofs`) if left over
+   * the NAND gets the image's `boot.scr.uimg`, so the NAND system always
      boots with the bootloader locked
    * updates u-boot in `/dev/mtd0` if it differs, but only if unlocked,
      else it prints a warning and skips it
    * attaches UBI and formats the NAND if needed (also if volume 0 is not
      `uboot-env`), rewrites `rootfs` only if it differs from the image
-   * remounts `/overlay` read-write while it runs, if read-only (`RO=yes`)
+   * remounts `/overlay` read-write to remove that staging, if read-only
+     (`RO=yes`)
    * creates the UBI volume `overlay` on the free space if missing, mounts
      it at `/mnt` and fills it (files in `upper/` replace those of the
      rootfs):
@@ -206,13 +247,14 @@ Possible commands are (short form in brackets)
  * `kexec --yes` - checks the NAND system, then reboots into it with kexec
    * without `--yes` it only asks
    * only if booted from SD/MMC and with kexec (no `/run/nokexec`)
-   * checks: UBI volumes `uboot-env` (id 0), `rootfs`, `overlay`; `rootfs`
-     equals `/overlay/nand.erofs`; `rootfs` mounts (ubiblock, erofs) and
-     has `/sbin/preinit`, `/CURRENT/root.*fs`, `/boot/turing-pi2.itb`;
-     the overlay mounts
+   * checks: UBI volumes `uboot-env` (id 0), `rootfs`, `overlay`; a
+     warning if `rootfs` is not the running SD image; `rootfs` mounts
+     (ubiblock, squashfs, or erofs of an older flash) and has
+     `/sbin/preinit`, `/boot/turing-pi2.itb`; the overlay mounts
    * then `/run/kexec-root/` for the kexec hook: the FIT of the NAND
      `rootfs` and the root arguments (`ubi.mtd=ubi ubi.block=0,rootfs
-     root=/dev/ubiblockN_M rootfstype=erofs`), and `reboot`
+     root=/dev/ubiblockN_M rootfstype=squashfs`, the type it mounted), and
+     `reboot`
    * a kexec reboot of the NAND system stays on NAND; back to SD:
      `NAND kexec mmc --yes`, or a reset (`touch /run/nokexec; reboot`)
  * `kexec mmc --yes` - from the NAND system, or from RAM (`BootToRam`), back to the

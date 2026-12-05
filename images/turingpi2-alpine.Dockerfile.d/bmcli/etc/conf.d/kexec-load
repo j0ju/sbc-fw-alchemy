@@ -27,8 +27,14 @@
 # functions like need), the work runs in a subshell, so an error ends that,
 # not the init script.
 
-# the FIT of the rootfs booted next
-: "${BMC_KEXEC_ITB:=/rom/mnt/boot/turing-pi2.itb}"
+# the FIT of the rootfs booted next: /rom/mnt/boot of the multi rootfs layout
+# (SD/MMC, follows CURRENT), /rom/boot if the root is the image itself (NAND:
+# squashfs on ubiblock)
+if [ -z "${BMC_KEXEC_ITB:-}" ]; then
+  BMC_KEXEC_ITB=/rom/mnt/boot/turing-pi2.itb
+  [ -e "$BMC_KEXEC_ITB" ] || [ ! -e /rom/boot/turing-pi2.itb ] ||
+    BMC_KEXEC_ITB=/rom/boot/turing-pi2.itb
+fi
 # the device tree the running kernel booted with
 : "${BMC_KEXEC_FDT:=/sys/firmware/fdt}"
 : "${BMC_KEXEC_REGULATORS:=/sys/class/regulator}"

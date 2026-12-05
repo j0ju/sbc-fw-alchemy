@@ -1709,9 +1709,9 @@ expect "rc=1 still here, BOOTPART=unset"
 # arguments replace those of the running command line
 mkdir -p "$kx/root"
 ln -s "$kx/itb" "$kx/root/turing-pi2.itb"
-echo "ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=erofs" > "$kx/root/cmdline"
+echo "ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=squashfs" > "$kx/root/cmdline"
 kx_run 0 eval 'CMDLINE="loglevel=8 init=/sbin/preinit root=PARTUUID=9522f657-01 rootwait=5 normalboot"; kexec_load_prepare && echo "cmdline=[$CMDLINE]"'
-expect "cmdline=[loglevel=8 init=/sbin/preinit rootwait=5 normalboot ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=erofs]"
+expect "cmdline=[loglevel=8 init=/sbin/preinit rootwait=5 normalboot ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=squashfs]"
 expect_call "dumpimage -T flat_dt -p 0 -o $kx/run/zImage $kx/root/turing-pi2.itb"
 expect_call "dumpimage -T flat_dt -p 1 -o $kx/run/dtb $kx/root/turing-pi2.itb"
 # incomplete: the hook fails, the reboot is a reset
@@ -1724,7 +1724,7 @@ rm -r "$kx/root"
 mkdir -p "$kx/root"
 ln -s "$kx/itb" "$kx/root/turing-pi2.itb"
 echo "root=PARTUUID=9522f657-01" > "$kx/root/cmdline"
-kx_run 0 eval 'CMDLINE="loglevel=8 init=/sbin/preinit rootwait=5 normalboot ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=erofs"; kexec_load_prepare && echo "cmdline=[$CMDLINE]"'
+kx_run 0 eval 'CMDLINE="loglevel=8 init=/sbin/preinit rootwait=5 normalboot ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock0_1 rootfstype=squashfs"; kexec_load_prepare && echo "cmdline=[$CMDLINE]"'
 expect "cmdline=[loglevel=8 init=/sbin/preinit rootwait=5 normalboot root=PARTUUID=9522f657-01]"
 rm -r "$kx/root"
 

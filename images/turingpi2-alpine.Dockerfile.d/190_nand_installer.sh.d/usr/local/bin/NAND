@@ -92,99 +92,26 @@ status() {
   return $rs
 }
 
+# flash: the running SD/MMC image (its root.sqfs as it is) to the UBI volume
+# rootfs: U-Boot loads /boot/turing-pi2.itb from it, the kernel mounts it
+# as root (ubiblock), its /sbin/preinit mounts the UBI volume overlay
 flash() {
   booted_from_mmc
 
-  SD_ROOT=/rom/mnt
-  NAND_ROOT_TMP=/overlay/nand
-  EROFS_IMG=/overlay/nand.erofs
+  ROOT_IMG="$(sd_root_img)"
+  [ -n "$ROOT_IMG" ] || nand_fail "no /rom/mnt/CURRENT/root.sqfs (or root.erofs) on SD/MMC"
+  uboot_can_read "$ROOT_IMG" || exit 1
+  echo "I: NAND rootfs: $ROOT_IMG ($(cat /rom/mnt/CURRENT/boot/build.meta 2> /dev/null || readlink /rom/mnt/CURRENT))"
 
   trap 'rs=$?; set +e; ! mountpoint -q "$OVL_MNT" || umount "$OVL_MNT"; detach; overlay_ro; exit $rs' EXIT
-  overlay_rw
 
-  echo "I: prepare root for NAND (ubifs/erofs) in $NAND_ROOT_TMP"
-  CHANGED=n
-  mkdir -p "$NAND_ROOT_TMP"
-  for f in "$NAND_ROOT_TMP"/*; do
-    [ -e "$f" ] || [ -L "$f" ] || continue # empty dir: the pattern itself
-    if [ -f "$f" ] &&  [ -f "$SD_ROOT/${f#$NAND_ROOT_TMP}" ]; then
-      continue
-    fi
-    if [ -d "$f" ] && [ -d "$SD_ROOT/${f#$NAND_ROOT_TMP}" ]; then
-      continue
-    fi
-    case "$f" in
-      */boot | */root.*fs ) continue ;;
-    esac
-    echo "I: cleaning up '$f'"
-    #( set -x
-      rm -rf "$f"
-    #)
-    CHANGED=y
-  done
-
-  for dir in proc dev sbin CURRENT CURRENT/boot; do
-    if [ ! -d "$NAND_ROOT_TMP/$dir" ]; then
-      #( set -x
-        mkdir -p "$NAND_ROOT_TMP/$dir"
-      #)
-      CHANGED=y
-    fi
-    for f in "$SD_ROOT/$dir"/*; do
-      [ -e "$f" ] || [ -L "$f" ] || continue # empty dir: the pattern itself
-      src="$f"
-      dst="$NAND_ROOT_TMP${f#$SD_ROOT}"
-      case "${f}" in # ignore
-        */CURRENT/boot )
-          if [ ! "$(readlink "$NAND_ROOT_TMP${f#$SD_ROOT}")" = ../boot ]; then
-            rm -rf "$NAND_ROOT_TMP${f#$SD_ROOT}"
-            ln -s ../boot "$NAND_ROOT_TMP${f#$SD_ROOT}"
-            CHANGED=y
-          fi
-          if [ ! -d "$NAND_ROOT_TMP/boot" ]; then
-            rm -rf "$NAND_ROOT_TMP/boot"
-            mkdir -p "$NAND_ROOT_TMP/boot"
-            CHANGED=y
-          fi
-          continue
-          ;;
-        */CURRENT/root.*fs )
-          if [ ! "$(readlink "$NAND_ROOT_TMP${f#$SD_ROOT}")" = "../${f##*/}" ]; then
-            rm -rf "$NAND_ROOT_TMP${f#$SD_ROOT}"
-            ln -s "../${f##*/}" "$NAND_ROOT_TMP${f#$SD_ROOT}"
-            CHANGED=y
-          fi
-          dst="$NAND_ROOT_TMP/${f##*/}"
-          ;;
-        */uboot.img | */build.meta | */boot.scr ) # do not duplicate uboot.img to NAND
-          continue
-          ;;
-        */boot.scr.uimg ) # source them unmodified (LOCKED mtd0)
-          src="/rom/boot/${f##*/}"
-          ;;
-      esac
-      echo "I: comparing '$f'"
-      if ! same "$src" "$dst"; then
-         echo "I: sync '$f'"
-         rm -rf "$dst"
-         if [ -f "$src" ] || [ -d "$src" ]; then
-           #( set -x
-             cp -a "$src" "$dst"
-           #)
-         fi
-         CHANGED=y
-      fi
-    done
-  done
-
-  echo "I: NAND root changed? $CHANGED"
-  if [ "$CHANGED" = y ] || [ ! -f "$EROFS_IMG" ]; then
-    echo "I: update $EROFS_IMG"
-    rm -f "$NAND_ROOT_TMP/boot/uboot.img" # do not duplicate this in sqfs and erofs
-    rm -f "$EROFS_IMG"
-    #( set -x
-      mkfs.erofs "$EROFS_IMG" "$NAND_ROOT_TMP"
-    #)
+  # NAND before 12/2026: an erofs around the multi rootfs layout, staged in
+  # the SD overlay (U-Boot read no xz squashfs)
+  if [ -e /overlay/nand ] || [ -e /overlay/nand.erofs ]; then
+    echo "I: remove the old NAND staging /overlay/nand, /overlay/nand.erofs"
+    overlay_rw
+    rm -rf /overlay/nand /overlay/nand.erofs
+    overlay_ro
   fi
 
   SIZE="$(stat -c %s "/rom/boot/uboot.img")"
@@ -228,37 +155,31 @@ flash() {
     #)
   fi
 
-  SIZE="$( stat -c %s "$EROFS_IMG" )"
+  SIZE="$( stat -c %s "$ROOT_IMG" )"
 
   UBI_VOL="$(ubi_find_vol rootfs)"
-  if ! head -c "$SIZE" "/dev/$UBI_VOL" | cmp -s "$EROFS_IMG" -; then
-    echo "I: update NAND rootfs"
-      if [ -n "$UBI_VOL" ]; then
-      #( set -x
-        echo "I: UBI: cleanup old UBI:rootfs"
-        ubirmvol "/dev/${UBI_VOL%_*}" -N rootfs
-      #)
-      fi
-      # delete overlay as it might space-wise collide
-      # TODO: backup overlay
-      OVL_VOL="$(ubi_find_vol overlay)"
-      if [ -n "$OVL_VOL" ]; then
-      #( set -x
-        echo "I: UBI: cleanup old UBI:overlay"
-        ubirmvol "/dev/${OVL_VOL%_*}" -N overlay
-      #)
-      fi
-      #( set -x
-        ubimkvol "/dev/ubi0" -N rootfs -k -t static -s "$SIZE"
-        echo "I: UBI: create new UBI:rootfs"
-      #)
-    UBI_VOL="$(ubi_find_vol rootfs)"
-    #( set -x
-      ubiupdatevol "/dev/$UBI_VOL" /overlay/nand.erofs
-      echo "I: UBI: wrote UBI:rootfs"
-    #)
-  else
+  if [ -n "$UBI_VOL" ] && [ "$(cat "/sys/class/ubi/$UBI_VOL/data_bytes")" = "$SIZE" ] &&
+     cmp -s "$ROOT_IMG" "/dev/$UBI_VOL"; then
     echo "I: NAND rootfs up-to-date"
+  else
+    echo "I: update NAND rootfs"
+    if [ -n "$UBI_VOL" ]; then
+      echo "I: UBI: cleanup old UBI:rootfs"
+      ubirmvol "/dev/${UBI_VOL%_*}" -N rootfs
+    fi
+    # delete overlay as it might space-wise collide
+    # TODO: backup overlay
+    OVL_VOL="$(ubi_find_vol overlay)"
+    if [ -n "$OVL_VOL" ]; then
+      echo "I: UBI: cleanup old UBI:overlay"
+      ubirmvol "/dev/${OVL_VOL%_*}" -N overlay
+    fi
+    echo "I: UBI: create new UBI:rootfs"
+    ubimkvol "/dev/ubi0" -N rootfs -k -t static -s "$SIZE"
+    UBI_VOL="$(ubi_find_vol rootfs)"
+    ubiupdatevol "/dev/$UBI_VOL" "$ROOT_IMG"
+    cmp -s "$ROOT_IMG" "/dev/$UBI_VOL" || nand_fail "UBI:rootfs differs from $ROOT_IMG after writing"
+    echo "I: UBI: wrote UBI:rootfs"
   fi
 
   overlay_mount
@@ -266,8 +187,33 @@ flash() {
   umount "$OVL_MNT"
 
   detach
-  overlay_ro
   trap - EXIT
+}
+
+# sd_root_img: the root image of the running SD/MMC system
+sd_root_img() {
+  for f in /rom/mnt/CURRENT/root.sqfs /rom/mnt/CURRENT/root.erofs; do
+    [ -f "$f" ] && { echo "$f"; return 0; }
+  done
+  return 0
+}
+
+# uboot_can_read IMAGE: U-Boot's squashfs knows gzip, lzo and zstd, not xz
+# or lzma (an erofs is not checked)
+uboot_can_read() {
+  case "$1" in
+    *.sqfs ) ;;
+    * ) return 0 ;;
+  esac
+  comp="$(od -An -tu2 -j20 -N2 "$1" | tr -d " ")"
+  case "$comp" in
+    1 | 3 | 6 ) return 0 ;;
+  esac
+  case "$comp" in
+    2 ) comp=lzma ;; 4 ) comp=xz ;; 5 ) comp=lz4 ;;
+  esac
+  echo "E: $1: squashfs with $comp compression, U-Boot loads the kernel only from gzip, lzo or zstd, ABORT" >&2
+  return 1
 }
 
 # same SRC DST: true if DST has the content of SRC (files or directories)
@@ -280,7 +226,7 @@ same() {
 }
 
 # overlay_rw, overlay_ro: /overlay is read-only with RO=yes (/etc/conf.d/mmc),
-# flash writes the NAND root and its image there
+# flash removes the old NAND staging there
 OVERLAY_WAS_RO=
 overlay_rw() {
   if grep -q '^[^ ]* /overlay [^ ]* ro[,\ ]' /proc/mounts; then
@@ -387,8 +333,17 @@ ubi_find_vol() {
   echo "$vol"
 }
 
+# booted_from_nand: the root (/rom) is a UBI volume (ubiblock); /proc/mounts
+# names it /dev/root, findmnt resolves that
+booted_from_nand() {
+  case "$(findmnt -n -o SOURCE /rom 2> /dev/null)" in
+    /dev/ubiblock* ) return 0 ;;
+  esac
+  return 1
+}
+
 booted_from_mmc() {
-  if mount | grep ubi | grep erofs > /dev/null; then
+  if booted_from_nand; then
     echo "I: not started from SD/MMC card, ABORT"
     exit 2
   fi
@@ -445,30 +400,31 @@ kexec_nand() {
   ROOT_VOL="$(ubi_find_vol rootfs)"
   [ -n "$ROOT_VOL" ] || nand_fail "no UBI volume rootfs"
   [ -n "$(ubi_find_vol overlay)" ] || nand_fail "no UBI volume overlay"
-  if [ -f /overlay/nand.erofs ]; then
-    SIZE="$(stat -c %s /overlay/nand.erofs)"
-    head -c "$SIZE" "/dev/$ROOT_VOL" | cmp -s /overlay/nand.erofs - ||
-      nand_fail "UBI rootfs differs from /overlay/nand.erofs"
-    echo "I: UBI rootfs is /overlay/nand.erofs"
+  ROOT_IMG="$(sd_root_img)"
+  if [ -n "$ROOT_IMG" ] && [ "$(cat "/sys/class/ubi/$ROOT_VOL/data_bytes")" = "$(stat -c %s "$ROOT_IMG")" ] &&
+     cmp -s "$ROOT_IMG" "/dev/$ROOT_VOL"; then
+    echo "I: UBI rootfs is $ROOT_IMG"
   else
-    echo "W: no /overlay/nand.erofs to compare UBI rootfs with" >&2
+    echo "W: UBI rootfs is not the running image ${ROOT_IMG:-(none)}, an older NAND flash" >&2
   fi
 
   ubiblock --create "/dev/$ROOT_VOL"
   BLK="$ROOT_VOL"
   mkdir -p "$NAND_RO"
-  mount -t erofs -o ro "/dev/ubiblock${ROOT_VOL#ubi}" "$NAND_RO" || nand_fail "cannot mount UBI rootfs"
+  mount -o ro "/dev/ubiblock${ROOT_VOL#ubi}" "$NAND_RO" || nand_fail "cannot mount UBI rootfs"
+  ROOT_FSTYPE="$(findmnt -n -o FSTYPE "$NAND_RO")"
+  # squashfs: the image itself; erofs (NAND before 12/2026): the multi
+  # rootfs layout, its /sbin/preinit mounts CURRENT/root.*fs
   for f in sbin/preinit boot/turing-pi2.itb; do
     [ -e "$NAND_RO/$f" ] || nand_fail "rootfs lacks /$f"
   done
-  ls "$NAND_RO"/CURRENT/root.*fs > /dev/null 2>&1 || nand_fail "rootfs lacks /CURRENT/root.*fs"
   mkdir -p "$KEXEC_ROOT"
   cp "$NAND_RO/boot/turing-pi2.itb" "$KEXEC_ROOT/turing-pi2.itb"
   umount "$NAND_RO"
   rmdir "$NAND_RO"
   ubiblock --remove "/dev/$ROOT_VOL"
   BLK=
-  echo "I: UBI rootfs mounts, has preinit, root image and kernel"
+  echo "I: UBI rootfs ($ROOT_FSTYPE) mounts, has preinit and kernel"
 
   overlay_mount
   [ -s "$OVL_MNT/upper/etc/hostname" ] && echo "I: NAND overlay mounts, hostname $(cat "$OVL_MNT/upper/etc/hostname")"
@@ -476,7 +432,7 @@ kexec_nand() {
   detach
 
   # root for the next kernel, as boot.scr does for U-Boot's ubi boot
-  echo "ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock${ROOT_VOL#ubi} rootfstype=erofs" > "$KEXEC_ROOT/cmdline"
+  echo "ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock${ROOT_VOL#ubi} rootfstype=$ROOT_FSTYPE" > "$KEXEC_ROOT/cmdline"
   echo "NAND system" > "$KEXEC_ROOT/target"
   trap - EXIT
   echo "I: kexec to NAND: $(cat "$KEXEC_ROOT/cmdline")"
@@ -508,7 +464,7 @@ kexec_mmc() {
     echo "$0: kexec to MMC ? --yes"
     exit 1
   fi
-  if mount | grep ubi | grep -q erofs; then
+  if booted_from_nand; then
     : started from NAND
   elif losetup -a 2> /dev/null | grep -q '(/run/live/rom.sqfs)'; then
     : running from RAM, BootToRam: a plain reboot would be a reset
@@ -587,7 +543,9 @@ ${0##*/} ($0)
     Tool to flash current running SD image to NAND.
 
     Commands:
-       flash               - flashes current system to NAND
+       flash               - flashes current system to NAND: its
+                             root.sqfs (zstd, gzip or lzo: U-Boot
+                             reads the kernel from it) as UBI rootfs
                              NOTE: deletes config(overlay) in NAND
 
        unlock              - unlock bootloader /dev/mtd0 for the
