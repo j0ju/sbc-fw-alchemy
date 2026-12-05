@@ -90,10 +90,14 @@ flash() {
   NAND_ROOT_TMP=/overlay/nand
   EROFS_IMG=/overlay/nand.erofs
 
+  trap 'rs=$?; set +e; detach; overlay_ro; exit $rs' EXIT
+  overlay_rw
+
   echo "I: prepare root for NAND (ubifs/erofs) in $NAND_ROOT_TMP"
   CHANGED=n
   mkdir -p "$NAND_ROOT_TMP"
   for f in "$NAND_ROOT_TMP"/*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue # empty dir: the pattern itself
     if [ -f "$f" ] &&  [ -f "$SD_ROOT/${f#$NAND_ROOT_TMP}" ]; then
       continue
     fi
@@ -118,6 +122,7 @@ flash() {
       CHANGED=y
     fi
     for f in "$SD_ROOT/$dir"/*; do
+      [ -e "$f" ] || [ -L "$f" ] || continue # empty dir: the pattern itself
       src="$f"
       dst="$NAND_ROOT_TMP${f#$SD_ROOT}"
       case "${f}" in # ignore
@@ -150,19 +155,15 @@ flash() {
           ;;
       esac
       echo "I: comparing '$f'"
-      if ! cmp -s "$src" "$dst" 2> /dev/null; then
+      if ! same "$src" "$dst"; then
          echo "I: sync '$f'"
-         if [ -f "$dst}" ]; then
-           rm -f "$dst}"
-           CHANGED=y
-         fi
-         rm -rf "$dst}"
+         rm -rf "$dst"
          if [ -f "$src" ] || [ -d "$src" ]; then
            #( set -x
              cp -a "$src" "$dst"
            #)
-           CHANGED=y
          fi
+         CHANGED=y
       fi
     done
   done
@@ -235,7 +236,7 @@ flash() {
       if [ -n "$OVL_VOL" ]; then
       #( set -x
         echo "I: UBI: cleanup old UBI:overlay"
-        ubirmvol "/dev/${UBI_VOL%_*}" -N overlay
+        ubirmvol "/dev/${OVL_VOL%_*}" -N overlay
       #)
       fi
       #( set -x
@@ -252,11 +253,39 @@ flash() {
   fi
 
   detach
+  overlay_ro
+  trap - EXIT
+}
+
+# same SRC DST: true if DST has the content of SRC (files or directories)
+same() {
+  if [ -d "$1" ]; then
+    [ -d "$2" ] && diff -r "$1" "$2" > /dev/null 2>&1
+  else
+    cmp -s "$1" "$2" 2> /dev/null
+  fi
+}
+
+# overlay_rw, overlay_ro: /overlay is read-only with RO=yes (/etc/conf.d/mmc),
+# flash writes the NAND root and its image there
+OVERLAY_WAS_RO=
+overlay_rw() {
+  if grep -q '^[^ ]* /overlay [^ ]* ro[,\ ]' /proc/mounts; then
+    OVERLAY_WAS_RO=y
+    mount -o remount,rw /overlay
+  fi
+}
+overlay_ro() {
+  if [ -n "$OVERLAY_WAS_RO" ]; then
+    sync
+    mount -o remount,ro /overlay
+    OVERLAY_WAS_RO=
+  fi
 }
 
 ubi_find_vol() {
   local vol=
-  if vol="$( grep -H "$1" /sys/class/ubi/ubi*/name )"; then
+  if vol="$( grep -Hx "$1" /sys/class/ubi/ubi*/name 2> /dev/null )"; then
     vol="${vol#/sys/class/ubi/}"
     vol="${vol%/name:*}"
   fi
