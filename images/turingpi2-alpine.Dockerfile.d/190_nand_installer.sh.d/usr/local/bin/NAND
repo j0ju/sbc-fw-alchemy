@@ -381,6 +381,10 @@ case "$CMD" in
 
   "" )                 help ; status ;;
   -h | --help )        help ;;
+  * )
+    echo "${0}: --help ? -- helper tool for flashing to NAND the Turing Pi2" >&2
+    exit 1
+    ;;
 esac
 
 # vim: foldmethod=indent ft=shell
