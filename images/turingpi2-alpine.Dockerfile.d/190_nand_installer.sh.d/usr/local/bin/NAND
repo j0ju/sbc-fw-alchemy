@@ -6,9 +6,10 @@ umask 022
 # next kexec boots with the boot flash /dev/mtd0 writable; in /run, so it
 # holds for one reboot only
 KEXEC_UNLOCK="${BMC_KEXEC_UNLOCK:-/run/kexec-unlock}"
-# directory for the kexec hook: if it exists, the next kexec boots the NAND
-# system (kernel and DTB from its turing-pi2.itb, the root from its cmdline)
-KEXEC_NAND="${BMC_KEXEC_NAND:-/run/kexec-nand}"
+# directory for the kexec hook: if it exists, the next kexec boots another
+# system (kernel and DTB from its turing-pi2.itb, the root from its cmdline),
+# the NAND system or back the one on SD/MMC; target names it for status
+KEXEC_ROOT="${BMC_KEXEC_ROOT:-/run/kexec-root}"
 # where NAND mounts the NAND overlay (UBI volume overlay) for writing
 OVL_MNT=/mnt
 
@@ -57,8 +58,8 @@ status() {
     nhow=" (kexec reboot, once)"
   fi
   echo "  NEXT BOOT: $nstate$nhow"
-  if [ -d "$KEXEC_NAND" ]; then
-    echo "  NEXT BOOT: NAND system (kexec, $KEXEC_NAND)"
+  if [ -d "$KEXEC_ROOT" ]; then
+    echo "  NEXT BOOT: $(cat "$KEXEC_ROOT/target" 2> /dev/null) (kexec, $KEXEC_ROOT)"
   fi
 
   cstate=UNKNOWN
@@ -431,19 +432,12 @@ kexec_nand() {
     exit 1
   fi
   booted_from_mmc
-  if [ ! -x /etc/init.d/kexec-load ]; then
-    echo "E: no kexec-load service, cannot kexec" >&2
-    exit 1
-  fi
-  if [ -e /run/nokexec ]; then
-    echo "E: /run/nokexec exists, the reboot would be a reset, ABORT" >&2
-    exit 1
-  fi
+  kexec_check
 
   NAND_RO=/run/nand-root
   BLK=
-  trap 'rs=$?; set +e; ! mountpoint -q "$NAND_RO" || umount "$NAND_RO"; rmdir "$NAND_RO" 2> /dev/null; [ -z "$BLK" ] || ubiblock --remove "/dev/$BLK"; ! mountpoint -q "$OVL_MNT" || umount "$OVL_MNT"; detach; [ $rs = 0 ] || rm -rf "$KEXEC_NAND"; exit $rs' EXIT
-  rm -rf "$KEXEC_NAND"
+  trap 'rs=$?; set +e; ! mountpoint -q "$NAND_RO" || umount "$NAND_RO"; rmdir "$NAND_RO" 2> /dev/null; [ -z "$BLK" ] || ubiblock --remove "/dev/$BLK"; ! mountpoint -q "$OVL_MNT" || umount "$OVL_MNT"; detach; [ $rs = 0 ] || rm -rf "$KEXEC_ROOT"; exit $rs' EXIT
+  rm -rf "$KEXEC_ROOT"
 
   echo "I: check the NAND system"
   attach
@@ -468,8 +462,8 @@ kexec_nand() {
     [ -e "$NAND_RO/$f" ] || nand_fail "rootfs lacks /$f"
   done
   ls "$NAND_RO"/CURRENT/root.*fs > /dev/null 2>&1 || nand_fail "rootfs lacks /CURRENT/root.*fs"
-  mkdir -p "$KEXEC_NAND"
-  cp "$NAND_RO/boot/turing-pi2.itb" "$KEXEC_NAND/turing-pi2.itb"
+  mkdir -p "$KEXEC_ROOT"
+  cp "$NAND_RO/boot/turing-pi2.itb" "$KEXEC_ROOT/turing-pi2.itb"
   umount "$NAND_RO"
   rmdir "$NAND_RO"
   ubiblock --remove "/dev/$ROOT_VOL"
@@ -482,16 +476,76 @@ kexec_nand() {
   detach
 
   # root for the next kernel, as boot.scr does for U-Boot's ubi boot
-  echo "ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock${ROOT_VOL#ubi} rootfstype=erofs" > "$KEXEC_NAND/cmdline"
+  echo "ubi.mtd=ubi ubi.block=0,rootfs root=/dev/ubiblock${ROOT_VOL#ubi} rootfstype=erofs" > "$KEXEC_ROOT/cmdline"
+  echo "NAND system" > "$KEXEC_ROOT/target"
   trap - EXIT
-  echo "I: kexec to NAND: $(cat "$KEXEC_NAND/cmdline")"
-  echo "I: back to SD/MMC: touch /run/nokexec; reboot"
+  echo "I: kexec to NAND: $(cat "$KEXEC_ROOT/cmdline")"
+  echo "I: back to SD/MMC: NAND kexec mmc --yes (kexec), or touch /run/nokexec; reboot (reset)"
   reboot
 }
 
 nand_fail() {
   echo "E: NAND: $*, ABORT" >&2
   exit 1
+}
+
+# kexec_check: a reboot will be a kexec
+kexec_check() {
+  if [ ! -x /etc/init.d/kexec-load ]; then
+    echo "E: no kexec-load service, cannot kexec" >&2
+    exit 1
+  fi
+  if [ -e /run/nokexec ]; then
+    echo "E: /run/nokexec exists, the reboot would be a reset, ABORT" >&2
+    exit 1
+  fi
+}
+
+# kexec_mmc: from the NAND system back to the system on SD/MMC with kexec,
+# after a check that there is a bootable one
+kexec_mmc() {
+  if [ "${1:-}" != --yes ]; then
+    echo "$0: kexec to MMC ? --yes"
+    exit 1
+  fi
+  if ! mount | grep ubi | grep -q erofs; then
+    echo "E: not started from NAND, a plain reboot stays on SD/MMC, ABORT" >&2
+    exit 1
+  fi
+  kexec_check
+
+  MMC_RO=/run/mmc-root
+  trap 'rs=$?; set +e; ! mountpoint -q "$MMC_RO" || umount "$MMC_RO"; rmdir "$MMC_RO" 2> /dev/null; [ $rs = 0 ] || rm -rf "$KEXEC_ROOT"; exit $rs' EXIT
+  rm -rf "$KEXEC_ROOT"
+  mkdir -p "$MMC_RO"
+
+  echo "I: look for a bootable system on SD/MMC"
+  dev=
+  for d in /dev/mmcblk[0-9]p[0-9]*; do
+    [ -b "$d" ] || continue
+    mount -o ro "$d" "$MMC_RO" 2> /dev/null || continue
+    if [ -e "$MMC_RO/sbin/preinit" ] && [ -f "$MMC_RO/CURRENT/boot/turing-pi2.itb" ] &&
+       ls "$MMC_RO"/CURRENT/root.*fs > /dev/null 2>&1; then
+      dev="$d"
+      break
+    fi
+    umount "$MMC_RO"
+  done
+  [ -n "$dev" ] || nand_fail "no SD/MMC partition with /sbin/preinit, /CURRENT/root.*fs and /CURRENT/boot/turing-pi2.itb"
+  echo "I: bootable: $dev, $(cat "$MMC_RO/CURRENT/boot/build.meta" 2> /dev/null | head -1)"
+
+  partuuid="$(blkid -s PARTUUID -o value "$dev" 2> /dev/null || :)"
+  mkdir -p "$KEXEC_ROOT"
+  cp "$MMC_RO/CURRENT/boot/turing-pi2.itb" "$KEXEC_ROOT/turing-pi2.itb"
+  umount "$MMC_RO"
+  rmdir "$MMC_RO"
+
+  # root for the next kernel, as boot.scr does for U-Boot's mmc boot
+  echo "root=${partuuid:+PARTUUID=}${partuuid:-$dev}" > "$KEXEC_ROOT/cmdline"
+  echo "SD/MMC system ($dev)" > "$KEXEC_ROOT/target"
+  trap - EXIT
+  echo "I: kexec to SD/MMC: $(cat "$KEXEC_ROOT/cmdline")"
+  reboot
 }
 
 backup_overlay() {
@@ -544,6 +598,8 @@ ${0##*/} ($0)
 
        kexec --yes              - checks the NAND system, then reboots
                                   into it with kexec
+       kexec mmc --yes          - from NAND: checks the system on SD/MMC,
+                                  then reboots into it with kexec
 
        backup                   -  will backup overlay
 
@@ -563,7 +619,12 @@ case "$CMD" in
   detach | d )         detach "$@" ;;
 
   sync )               sync_config "$@" ;;
-  kexec )              kexec_nand "$@" ;;
+  kexec )
+    case "${1:-}" in
+      mmc ) shift; kexec_mmc "$@" ;;
+      * )   kexec_nand "$@" ;;
+    esac
+    ;;
   backup )             backup_overlay "$@" ;;
 
   "" )                 help ; status ;;

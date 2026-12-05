@@ -488,7 +488,7 @@ entries double the file).
 bmcli node msd 1            # node 1 off, Maskrom, rkdeveloptool db, waits for its disks
 bmcli node msd              # = node status: USB routing, the gadget's strings, its disks
 ls -l /dev/node1/           # mmcblk0 -> ../sda, mmcblk0p1 -> ../sda1, ... (mdev hook)
-bmcli node inventory 1      # boots it, reads type, chip, RAM, serial, disks, off again
+bmcli node inventory refresh 1  # boots it, reads type, chip, RAM, serial, disks, off again
 bmcli node msd stop 1       # node off, boot pin released
 ```
 
@@ -515,7 +515,7 @@ exist on the BMC image (no udev); the `sdX` letters can change between boots.
 | `db` → disk on the BMC (usb-storage `delay_use` 0 while msd starts) | ~10 s |
 | mdev links (`/dev/node1/...`), bmcli waits for them | ~0.5 s |
 | **`bmcli node msd 1`**, node off / on | **14.9–16.7 s / 15.5–16.7 s** (bmcd's waits: 20.2 s) |
-| `bmcli node inventory 1` (boot, read, off) | 22 s (before the shorter waits) |
+| `bmcli node inventory refresh 1` (boot, read, off) | 22 s (before the shorter waits) |
 | read, `dd bs=1M iflag=direct` | 37.2 MB/s |
 
 bmcd's fixed waits, and what bmcli does instead (12/2026):

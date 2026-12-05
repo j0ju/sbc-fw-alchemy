@@ -47,9 +47,15 @@ NAND unlock   # only needed to update u-boot in /dev/mtd0
 reboot        # a kexec reboot: /dev/mtd0 writable for this boot only
 NAND flash
 NAND sync     # optional: flash copies the config already
+touch /run/nokexec; reboot   # back: a reset boots from SD, so we do a reboot check, bootf it worked
 NAND kexec --yes             # checks the NAND system, kexec into it
-touch /run/nokexec; reboot   # back: a reset boots from SD
+NAND kexec mmc --yes         # back: checks the SD system, kexec into it
 ```
+
+Without kexec, a reset (`touch /run/nokexec; reboot`) boots from SD too.
+
+Note: check if the system is reset safe and can boot from NAND, 
+      so you have a fallback in NAND if needed.
 
 Note: `flash` removes `rootfs` and `overlay` before it writes the new
 `rootfs`; if this fails, boot from SD and run it again. To boot from NAND by
@@ -200,11 +206,18 @@ Possible commands are (short form in brackets)
      equals `/overlay/nand.erofs`; `rootfs` mounts (ubiblock, erofs) and
      has `/sbin/preinit`, `/CURRENT/root.*fs`, `/boot/turing-pi2.itb`;
      the overlay mounts
-   * then `/run/kexec-nand/` for the kexec hook: the FIT of the NAND
+   * then `/run/kexec-root/` for the kexec hook: the FIT of the NAND
      `rootfs` and the root arguments (`ubi.mtd=ubi ubi.block=0,rootfs
      root=/dev/ubiblockN_M rootfstype=erofs`), and `reboot`
    * a kexec reboot of the NAND system stays on NAND; back to SD:
-     `touch /run/nokexec; reboot`
+     `NAND kexec mmc --yes`, or a reset (`touch /run/nokexec; reboot`)
+ * `kexec mmc --yes` - from the NAND system back to the system on SD/MMC, with kexec
+   * without `--yes` it only asks
+   * only if booted from NAND and with kexec (no `/run/nokexec`)
+   * checks the SD/MMC partitions for a bootable system: `/sbin/preinit`,
+     `/CURRENT/root.*fs`, `/CURRENT/boot/turing-pi2.itb`
+   * then `/run/kexec-root/`: that FIT and `root=PARTUUID=...` of the
+     partition, and `reboot`
  * `backup` - will backup overlay to `/mmc`
    * as `/mmc/overlay.nand.<date>` and `/mmc/overlay.nand.<date>.tar.zst`
 
