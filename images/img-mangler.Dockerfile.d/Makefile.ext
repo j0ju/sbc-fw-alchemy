@@ -1,5 +1,11 @@
 # (C) 2024-2026 Joerg Jungermann, GPLv2 see LICENSE
 
+# squashfs compression, per image eg. (U-Boot reads squashfs with zstd, not xz):
+#   output/turingpi2-alpin%.sqfs: SQFS_COMPRESSOR = zstd
+SQFS_COMPRESSOR ?= xz
+SQFS_COMPRESSOR_OPTS ?=
+SQFS_BLOCKSIZE ?= 512k
+
 output/%.sqfs: \
 	.deps/%.built \
 	lib/img-mangler/gen-sqfs.sh \
@@ -7,8 +13,9 @@ output/%.sqfs: \
 		$(E) "MK SQUASHFS $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs=))"
 		$(Q) mkdir -p output
 		$(Q) ./bin/img-mangler -p \
-					-e COMPRESSOR=xz \
-					-e BLOCKSIZE=512k \
+					-e COMPRESSOR=$(SQFS_COMPRESSOR) \
+					-e COMPRESSOR_OPTS="$(SQFS_COMPRESSOR_OPTS)" \
+					-e BLOCKSIZE=$(SQFS_BLOCKSIZE) \
          --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs=)) sh $(SHOPT) lib/img-mangler/gen-sqfs.sh $@
 
 output/%.erofs: \
