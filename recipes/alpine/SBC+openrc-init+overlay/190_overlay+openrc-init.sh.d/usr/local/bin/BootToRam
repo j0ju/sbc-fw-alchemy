@@ -19,6 +19,10 @@ RAM_COPY="etc home root usr/local"
 RAM_STOP=""
 # removed from all runlevels in RAM, eg. mmc: the boot medium stays unmounted
 RAM_DISABLE="mmc"
+# KiB more for the live tmpfs, on top of the kernel + DTB + 1 MiB that are
+# always reserved (a kexec reboot from RAM writes them to /run), eg. for
+# what a platform's tools put to /run before a kexec
+RAM_RESERVE_KB=0
 [ ! -r /etc/conf.d/BootToRam ] || . /etc/conf.d/BootToRam
 
 stage0() { # stage0 - prepare SQFS and TMPFS and "switch" to "myself" running as init
@@ -73,7 +77,8 @@ stage0() { # stage0 - prepare SQFS and TMPFS and "switch" to "myself" running as
     size_ro="$( du -shkL "$SQFS" | (read k _; echo $k ))"
     size_overlay="$( du -shkL /overlay/upper | (read k _; echo $k ))"
     size_run="$( du -shkL /run | (read k _; echo $k ))"
-    size="$(( size_ro + ( size_overlay + size_run ) * 3 / 2 ))"
+    size_kexec="$( kernel_dtb_kb )"
+    size="$(( size_ro + ( size_overlay + size_run ) * 3 / 2 + size_kexec + 1024 + RAM_RESERVE_KB ))"
     dir="$( findmnt -n -o TARGET --target "$WORKDIR" )"
     mount -o "remount,size=${size}k" "$dir"
     cat "$SQFS" > "$WORKDIR/rom.sqfs"
@@ -122,6 +127,22 @@ stage0() { # stage0 - prepare SQFS and TMPFS and "switch" to "myself" running as
   : wait a bit
   sleep 99
   : E: this should never happen, investigate
+}
+
+kernel_dtb_kb() { # KiB of the current kernel and DTB, room for a kexec from RAM
+  # the kernel: the largest kernel file of /boot (a FIT, eg. turing-pi2.itb,
+  # holds kernel and DTBs), the DTB: the one the kernel runs with
+  local f k=0 s
+  for f in /boot/vmlinuz-"$(uname -r | awk -F - '{ print $NF }')" \
+           /boot/vmlinuz /boot/zImage /boot/Image /boot/*.itb; do
+    [ -f "$f" ] || continue
+    s="$( du -skL "$f" | (read n _; echo $n ))"
+    [ "$s" -le "$k" ] || k="$s"
+  done
+  if [ -r /sys/firmware/fdt ]; then
+    k="$(( k + ( $(wc -c < /sys/firmware/fdt) + 1023 ) / 1024 ))"
+  fi
+  echo "$k"
 }
 
 cleanup_stage0() { # cleanup handler for stage0
