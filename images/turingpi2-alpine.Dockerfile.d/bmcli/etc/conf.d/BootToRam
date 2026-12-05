@@ -7,4 +7,10 @@ RAM_STOP="$RAM_STOP bmc"
 RAM_DISABLE="$RAM_DISABLE bmc"
 RAM_COPY="$RAM_COPY var/lib/bmcli"
 
+# NAND kexec mmc from RAM copies the FIT of the SD/MMC system to
+# /run/kexec-root, on top of the kernel + DTB kexec-load extracts from it
+if [ -r /boot/turing-pi2.itb ]; then
+  RAM_RESERVE_KB=$(( ${RAM_RESERVE_KB:-0} + $(du -skL /boot/turing-pi2.itb | cut -f1) ))
+fi
+
 #KEEP_NETWORK=yes
