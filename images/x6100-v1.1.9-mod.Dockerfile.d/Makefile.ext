@@ -11,11 +11,11 @@ output/x6100-%.img: \
 output/x6100-%.sqfs.img: \
 	output/x6100-%.rootfs.tar.zst \
 	output/x6100-%.sqfs \
-	images/bpi2m0-alpine.Dockerfile.d/gen-multi-rootfs-sd-img.sh \
-	images/bpi2m0-alpine.Dockerfile.d/gen-multi-rootfs-sd-img.sh.init \
+	recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh \
+	recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh.init \
 	#
 		$(E) "GENIMAGE $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=))" MULTIBOOT
 		$(Q) mkdir -p output
-		$(Q) ./bin/img-mangler -p -e ROFSTYPE=sqfs --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=)) sh $(SHOPT) images/bpi2m0-alpine.Dockerfile.d/gen-multi-rootfs-sd-img.sh $< $@
+		$(Q) ./bin/img-mangler -p -e ROFSTYPE=sqfs --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=)) sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh $< $@
 
 # vim: ft=make noet sw=2 ts=2

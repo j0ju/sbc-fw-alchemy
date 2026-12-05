@@ -2,20 +2,20 @@
 
 output/bpi2m0-alpin%.img: \
 	output/bpi2m0-alpin%.rootfs.tar.zst \
-	images/bpi2m0-alpine.Dockerfile.d/docker-to-sd-card-img.sh \
+	recipes/alpine/SBC+openrc-init+overlay/docker-to-sd-card-img.sh \
 	#
 		$(E) "GENIMAGE $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.img=))"
 		$(Q) mkdir -p output ;\
-		$(Q) ./bin/img-mangler -p --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.img=)) sh $(SHOPT) images/bpi2m0-alpine.Dockerfile.d/docker-to-sd-card-img.sh $< $@
+		$(Q) ./bin/img-mangler -p --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.img=)) sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/docker-to-sd-card-img.sh $< $@
 
 output/bpi2m0-alpin%.sqfs.img: \
 	output/bpi2m0-alpin%.rootfs.tar.zst \
 	output/bpi2m0-alpin%.sqfs \
-	images/bpi2m0-alpine.Dockerfile.d/gen-multi-rootfs-sd-img.sh \
-	images/bpi2m0-alpine.Dockerfile.d/gen-multi-rootfs-sd-img.sh.init \
+	recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh \
+	recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh.init \
 	#
 		$(E) "GENIMAGE $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=))" MULTIBOOT
 		$(Q) mkdir -p output
-		$(Q) ./bin/img-mangler -p --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=)) sh $(SHOPT) images/bpi2m0-alpine.Dockerfile.d/gen-multi-rootfs-sd-img.sh $< $@
+		$(Q) ./bin/img-mangler -p --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=)) sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh $< $@
 
 # vim: ft=make noet sw=2 ts=2

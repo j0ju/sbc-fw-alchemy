@@ -1,0 +1,77 @@
+# grow the mmc-data partition (LABEL=mmc-data, the overlay) to the end of its
+# disk, if it is the last partition and there is free space after it
+# (eg. an image made by docker-to-sd-card-img.sh with a seed tarball, written
+# to a larger SD card), then its filesystem: ext4 online (resize2fs), f2fs
+# can not be grown while mounted, only the partition then.
+# Runs once per overlay. Never fails: preinit drops to an emergency shell on
+# errors.
+
+grow_mmc_data() {
+  local PS4="${PS4%: }::grow_mmc_data(): "
+  #set -x
+  local DEVNAME= TYPE= dev devs mounted=
+  local part disk n start size disk_size p pstart end free min_free
+
+  # more than one mmc-data (eg. a 2nd SD card in a reader): the mounted one
+  devs="$(blkid -t LABEL=mmc-data -o device 2> /dev/null)" || return 0
+  for dev in $devs; do
+    if grep -q "^$dev " /proc/mounts; then
+      mounted="$dev"
+      break
+    fi
+  done
+  set -- $devs
+  if [ -n "$mounted" ]; then
+    DEVNAME="$mounted"
+  elif [ $# = 1 ]; then
+    DEVNAME="$1"
+  else
+    [ $# = 0 ] || log "mmc-data: $# found, none mounted, not growing"
+    return 0
+  fi
+  TYPE="$(blkid -o value -s TYPE "$DEVNAME")" || return 0
+
+  part="${DEVNAME##*/}"
+  [ -r "/sys/class/block/$part/partition" ] || return 0
+  n="$(cat "/sys/class/block/$part/partition")"
+  disk="$(readlink -f "/sys/class/block/$part/..")"
+  disk="${disk##*/}"
+  [ -r "/sys/class/block/$disk/size" ] || return 0
+
+  start="$(cat "/sys/class/block/$part/start")"
+  size="$(cat "/sys/class/block/$part/size")"
+  disk_size="$(cat "/sys/class/block/$disk/size")"
+  end=$(( start + size ))
+
+  # the last partition only
+  for p in /sys/class/block/$disk/$disk*; do
+    [ -r "$p/start" ] || continue
+    pstart="$(cat "$p/start")"
+    if [ "$pstart" -gt "$start" ]; then
+      log "mmc-data: $DEVNAME is not the last partition of /dev/$disk, not growing it"
+      return 0
+    fi
+  done
+
+  # 512 byte sectors, worth it from 16M on (GPT keeps 33 sectors at the end)
+  free=$(( disk_size - end ))
+  min_free=$(( 16 * 2048 ))
+  [ "$free" -ge "$min_free" ] || return 0
+
+  log "mmc-data: growing $DEVNAME by $(( free / 2048 ))M to the end of /dev/$disk"
+  # a GPT copied to a larger disk has its backup header not at the end
+  if sfdisk -d "/dev/$disk" 2> /dev/null | grep -q '^label: *gpt'; then
+    sfdisk -q --relocate gpt-bk-to-end "/dev/$disk" > /dev/null 2>&1 || :
+  fi
+  echo ",+" | sfdisk -q --force --no-reread --no-tell-kernel -N "$n" "/dev/$disk" > /dev/null || return 1
+  partx -u -n "$n" "/dev/$disk" || return 1
+
+  case "$TYPE" in
+    ext[234] ) resize2fs "$DEVNAME" > /dev/null 2>&1 || return 1 ;;
+    * ) log "mmc-data: $TYPE can not be grown online, partition only" ;;
+  esac
+  log "mmc-data: $DEVNAME is $(( $(cat "/sys/class/block/$part/size") / 2048 ))M now"
+}
+
+grow_mmc_data || \
+  log "mmc-data: growing FAILED, continuing"

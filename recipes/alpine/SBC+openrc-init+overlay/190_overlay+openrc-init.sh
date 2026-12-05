@@ -8,7 +8,7 @@ PS4='> ${0##*/}: '
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
 chroot-apk /target add \
   openrc openrc-init openrc-bash-completion \
-  f2fs-tools e2fsprogs dosfstools mtools mount \
+  f2fs-tools e2fsprogs e2fsprogs-extra dosfstools mtools mount \
   sfdisk sgdisk partx blkid wipefs \
   util-linux util-linux-misc \
     util-linux-bash-completion \
