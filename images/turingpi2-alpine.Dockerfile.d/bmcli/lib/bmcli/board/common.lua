@@ -38,6 +38,9 @@ local common = {
   --       (0a5c:0104); else bootcode4.bin/start4.elf (the legacy msd
   --       firmware, as rustpiboot), the VideoCore shows the eMMC as USB
   --       storage (0a5c:0001)
+  --  CM5: 0a5c:2712, the same storage gadget built for the BCM2712 (make
+  --       output/turingpi2-alpine.CM5.mass-storage-gadget64.bin); no legacy
+  --       msd firmware for it
   usbboot = {
     -- node_name: what the node calls the disk (the gadget names its own)
     { name = "rockusb", boot = { "2207:350b" }, disk = { "2207:350b", "1d6b:0104" }, tool = "rkdeveloptool",
@@ -56,7 +59,7 @@ local common = {
       driver_dir = "/sys/bus/usb/drivers/rockusb",
       -- by rkdeveloptool rci, by the gadget's soc=
       chips = { ["38 38 35 33"] = { chip = "RK3588", type = "RK1" }, RK3588 = { chip = "RK3588", type = "RK1" } } },
-    { name = "rpiboot", boot = { "0a5c:2711" }, disk = { "0a5c:0001", "0a5c:0104" }, tool = "rpiboot",
+    { name = "rpiboot", boot = { "0a5c:2711", "0a5c:2712" }, disk = { "0a5c:0001", "0a5c:0104" }, tool = "rpiboot",
       -- usbboot mass-storage-gadget64: a disk per CM4 block device, its name
       -- in the inquiry string (vendor + product)
       named = { "0a5c:0104" },
@@ -65,10 +68,16 @@ local common = {
       -- revision code (type, RAM), its serial string the CM4 serial
       type = "CM4",
       loader = "/opt/rpiboot/share/rpiboot/msd", env = "BMCLI_RPIBOOT_DIR", timeout_s = 60,
-      -- preferred if present; rpiboot -d <run_dir>/rpiboot-msg64, its
-      -- bootfiles.bin a link to it; BMCLI_CM4_MSG64="" uses the legacy one
-      gadget_bin = "/mmc/CM4/turingpi2-alpine.CM4.mass-storage-gadget64.bin",
-      gadget_env = "BMCLI_CM4_MSG64" },
+      -- the storage gadget by the boot device: preferred if present;
+      -- rpiboot -d <run_dir>/<dir>, its bootfiles.bin a link to it; the
+      -- gadget's env "" uses the legacy firmware (CM4 only: legacy = false
+      -- refuses without the gadget)
+      gadgets = {
+        ["0a5c:2711"] = { type = "CM4", dir = "rpiboot-msg64", env = "BMCLI_CM4_MSG64",
+          bin = "/mmc/CM4/turingpi2-alpine.CM4.mass-storage-gadget64.bin" },
+        ["0a5c:2712"] = { type = "CM5", dir = "rpiboot-msg64.CM5", env = "BMCLI_CM5_MSG64", legacy = false,
+          bin = "/mmc/CM5/turingpi2-alpine.CM5.mass-storage-gadget64.bin" },
+      } },
   },
   run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   -- written by the kexec-load hook (etc/conf.d/kexec-load) into the DT it

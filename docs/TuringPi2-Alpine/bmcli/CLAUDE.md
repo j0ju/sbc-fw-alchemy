@@ -46,6 +46,16 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   before `/init`, the gadget came after bmcli's 30 s disk timeout and
   `msd`/`inventory` of node 3 failed. With it the gadget is there ~14 s
   after `db`, inventory 28 s.
+- CM5 (BCM2712D0, a CM5 Lite, 12/2026): rpiboot `0a5c:2712`; its storage
+  gadget is the CM4 build script with chip `2712` (a file of its own, user
+  decision). The 2712 bootloader loads `boot.img` and stops silently (no
+  output on the node UART, no USB device) unless `boot.img` has
+  `overlays/bcm2712d0.dtbo`; found by bisecting against usbboot's own
+  boot.img (FAT format, MBR, cluster size, size alignment, start4.elf: no
+  effect). A request for `pubkey.bin` after `boot.img` is normal. On the
+  CM5 `serial0` is RP1's uart0 (GPIO 14/15, the node UART), the msg64
+  kernel has RP1, PCIe, sdhci-brcmstb, NVMe built in. bmcli: one rpiboot
+  driver, `gadgets` by boot id; TYPE `CM5` also for a CM5 Lite (user).
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 

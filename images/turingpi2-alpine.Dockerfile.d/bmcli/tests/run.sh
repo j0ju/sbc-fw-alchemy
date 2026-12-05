@@ -655,9 +655,39 @@ for BMCLI_BOARD in v2_4 v2_5; do
     run 0 node msd stop 3
     # a node without a module that boots from USB: timeout, left on
     run 2 node msd start 2
-    expect "node2: no USB boot device (RK1, CM4) after 15s"
+    expect "node2: no USB boot device (RK1, CM4, CM5) after 15s"
     expect "bmcli node msd stop 2"
     run 0 node msd stop 2
+    # CM5 (BCM2712, 0a5c:2712): its own storage gadget, no legacy firmware;
+    # a CM5 Lite without storage: the gadget brings no disk
+    mock module 2 cm5
+    mock emmc 2 0
+    mock clear
+    BMCLI_CM5_MSG64="$tmp/cm5-none.bin" BMCLI_RUN_DIR="$tmp/run" run 2 node msd start 2
+    expect "CM5 (0a5c:2712): no legacy msd firmware, needs its storage gadget: $tmp/cm5-none.bin missing"
+    if mock log | grep -q "^rpiboot"; then current="msd CM5 without gadget: no rpiboot"; fail "$(mock log | grep "^rpiboot")"; else ok; fi
+    run 0 node msd stop 2
+    : > "$tmp/cm5.bin"
+    mock clear
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_CM5_MSG64="$tmp/cm5.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -v node msd start 2
+    expect "node2: msd no disk (rpiboot)"
+    expect "mass-storage-gadget64 loaded"
+    if mock log | grep -q "rpiboot -d $tmp/run/rpiboot-msg64.CM5"; then ok; else current="msd CM5 dir"; fail "$(mock log | grep rpiboot)"; fi
+    current="msd CM5 link"
+    if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = "$tmp/cm5.bin" ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
+    run 0 node msd stop 2
+    BMCLI_CM5_MSG64="$tmp/cm5.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory 2
+    expect "node2: CM5 BCM2712, RAM 16GB, serial 8d1e2f3a4b5c6d7e, MAC 2c:cf:67:fb:27:ad, disks -"
+    expect_file "$BMCLI_STATE_CACHE" "node2_type=CM5"
+    run 0 -v node inventory show 2
+    expect "node2 CM5    BCM2712 16GB   8d1e2f3a4b5c6d7e  2c:cf:67:fb:27:ad -        -    -        20"
+    expect "I: node2: Raspberry Pi Compute Module 5 Lite Rev 1.0"
+    mock emmc 2 1
+    mock module 2 none
+    # the slot empty again: its inventory removed
+    run 2 node inventory 2
+    run 0 node msd stop 2
+    if grep -q "^node2_" "$BMCLI_STATE_CACHE"; then current="inventory CM5: gone"; fail "$(grep ^node2_ "$BMCLI_STATE_CACHE")"; else ok; fi
     # boot files missing
     BMCLI_RPIBOOT_DIR=/nonexistent run 2 node msd start 3
     expect "rpiboot: /nonexistent missing"

@@ -42,14 +42,13 @@ local USAGE_NODE = [[
   @@@@ msd NODE               same as msd start
   @@@@ msd status [NODES]     same as status
   @@@@ msd start NODES        the node's storage as block devices on the BMC
-                              (RK1, CM4): USB to the BMC, boot from USB
-                              the storage gadget if it exists (RK1: /mmc/RK1/
-                              turingpi2-alpine.RK1.mass-storage-gadget64.bin,
-                              CM4: /mmc/CM4/turingpi2-alpine.CM4.mass-storage-
-                              gadget64.bin), else RK1: usbplug + rockusb, CM4:
-                              the legacy msd firmware; waits for all its disks
-                              (eMMC, NVMe, SATA), each linked as
-                              /dev/nodeN/<name>. v2.4: one node at a time
+                              (RK1, CM4, CM5): USB to the BMC, boot from USB
+                              the storage gadget if it exists (/mmc/TYPE/
+                              turingpi2-alpine.TYPE.mass-storage-gadget64.bin,
+                              TYPE RK1, CM4, CM5), else RK1: usbplug + rockusb,
+                              CM4: the legacy msd firmware, CM5: fails; waits
+                              for all its disks (eMMC, NVMe, SATA), each
+                              linked as /dev/nodeN/<name>. v2.4: one node at a time
                               (USB mux), fails if another node is in msd or
                               starting it; v2.5: several nodes (USB hub), one
                               after the other, RK1s without their gadget
@@ -110,6 +109,7 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              the environment wins),
              BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files),
              BMCLI_CM4_MSG64 (CM4 storage gadget file, "" = legacy msd),
+             BMCLI_CM5_MSG64 (CM5 storage gadget file),
              BMCLI_RUN_DIR (default /run/bmcli)]]
 
 local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing]"

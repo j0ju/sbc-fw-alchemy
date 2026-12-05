@@ -4,9 +4,10 @@ set -eu
 umask 022
 
 # this does:
-#  * a bootfiles.bin for rpiboot that boots a CM4 (BCM2711) on the Turing Pi 2
-#    into a storage gadget: a small Linux initramfs that exports each block
-#    device of the CM4 (mmcblk0, nvme0n1, sda, ...) as USB storage, like
+#  * a bootfiles.bin for rpiboot that boots a CM4 (BCM2711) or a CM5
+#    (BCM2712; one file per chip) on the Turing Pi 2 into a storage gadget:
+#    a small Linux initramfs that exports each block device of the module
+#    (mmcblk0, nvme0n1, sda, ...) as USB storage, like
 #    usbboot's mass-storage-gadget64 (and compatible to it: USB 0a5c:0104,
 #    device name in the SCSI inquiry string), but slim:
 #      - kernel, firmware, DTB, dwc2 overlay of mass-storage-gadget64,
@@ -16,14 +17,20 @@ umask 022
 #        only the modules not built in (USB gadget, AHCI),
 #      - all in a small boot.img (FAT) of its own
 #
-# rpiboot -d DIR serves a requested file from DIR/2711/, then from
-# DIR/bootfiles.bin (a tar) as 2711/<file>, then from DIR/; on the BCM2711
-# it serves the bootloader only: the bootloader loads boot.img as a RAM disk
-# (config.txt: boot_ramdisk=1), start4.elf then reads kernel, initramfs, DTB
-# and its config.txt, cmdline.txt from there. So one file does:
-#   DIR/bootfiles.bin = bootfiles.bin of usbboot, 2711/ only
-#                       + 2711/config.txt (boot_ramdisk=1), 2711/boot.img
+# rpiboot -d DIR serves a requested file from DIR/<chip>/, then from
+# DIR/bootfiles.bin (a tar) as <chip>/<file> (2711 or 2712, by the USB
+# product id of the boot ROM), then from DIR/; it serves the bootloader
+# only: the bootloader loads boot.img as a RAM disk (config.txt:
+# boot_ramdisk=1), then kernel, initramfs, DTB and its config.txt,
+# cmdline.txt are read from there (BCM2711: by start4.elf, BCM2712: by the
+# bootloader itself, no start*.elf). So one file does:
+#   DIR/bootfiles.bin = bootfiles.bin of usbboot, <chip>/ only
+#                       + <chip>/config.txt (boot_ramdisk=1), <chip>/boot.img
 #   rpiboot -d DIR
+# Both chips run the same kernel8.img and initramfs; a file per chip (user,
+# 12/2026), each carries only its chip's firmware and DTBs.
+#
+# usage: cm4-mass-storage-gadget64.build.sh OUT [2711|2712]   (default 2711)
 #
 # Turing Pi 2 quirk, in cmdline.txt:
 #  * pcie_aspm=off: node 3 has the ASM1061 SATA controller on its PCIe lane;
@@ -42,6 +49,8 @@ umask 022
 
 #- settings
   OUT="$1"
+  # the chip (the boot ROM's USB product id), served as <chip>/<file>
+  CHIP="${2:-2711}"
   SRC="$(cd "${0%/*}" && pwd)"
   INIT="$SRC/${0##*/}.d/init"
   USBBOOT_REF=2a2d584a5d9c292ce9f82add97a7af4a561574d3
@@ -55,12 +64,23 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
   # modules of the mass-storage-gadget64 kernel that are not built in,
   # in load order (each after its dependencies)
   MODULES="dwc2 libcomposite u_serial usb_f_acm usb_f_mass_storage libata libahci ahci"
-  # boot files from boot.img (FAT), served as 2711/<file>
-  BOOT_FILES="kernel8.img start4.elf fixup4.dat bcm2711-rpi-cm4.dtb overlays/dwc2.dtbo"
+  # boot files from boot.img (FAT): for both chips, then per chip;
+  # CM5: the bootloader picks the DTB by the board (cm5io for CM5 and CM5
+  # Lite; the cm4io ones only by device_tree=); on a BCM2712 D0 it applies
+  # overlays/bcm2712d0.dtbo to it: without that file it stops silently after
+  # loading boot.img (CM5 Lite, BCM2712D0, 12/2026)
+  BOOT_FILES="kernel8.img overlays/dwc2.dtbo"
+  BOOT_FILES_2711="start4.elf fixup4.dat bcm2711-rpi-cm4.dtb"
+  BOOT_FILES_2712="bcm2712-rpi-cm5-cm5io.dtb bcm2712-rpi-cm5l-cm5io.dtb overlays/bcm2712d0.dtbo"
   # usb_storage.delay_use=0: a USB disk on the node is scanned at once, not
   # 1 s after it was found
   CMDLINE="console=serial0,115200 pcie_aspm=off usb_storage.delay_use=0"
-  CHIP=2711
+  case "$CHIP" in
+    2711 ) LABEL=CM4MSD ;;
+    2712 ) LABEL=CM5MSD ;;
+    * ) echo "E: chip $CHIP: 2711 or 2712" >&2; exit 1 ;;
+  esac
+  eval "BOOT_FILES=\"\$BOOT_FILES \$BOOT_FILES_$CHIP\""
 
 #- work dir
   TMP="$(mktemp -d)"
@@ -75,7 +95,7 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
     mv "${f%%:*}.dl" "${f%%:*}"
   done
 
-#- package dir: CM4 part of usbboot's bootfiles.bin; boot dir: boot.img
+#- package dir: the chip's part of usbboot's bootfiles.bin; boot dir: boot.img
   mkdir -p pkg
   tar -C pkg -xf firmware/bootfiles.bin "$CHIP"
   P=boot
@@ -130,14 +150,17 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
   ( cd "$R" && find . | sort | cpio --quiet -H newc -o -R 0:0 ) | zstd -q -19 > "$P/initramfs.cpio.zst"
 
 #- config.txt, cmdline.txt
+  # [pi5] (BCM2712): the node UART of the Turing Pi 2 is uart0 (GPIO 14/15)
   cat > "$P/config.txt" << EOF
-# CM4 storage gadget (Turing Pi 2), in boot.img
+# CM4/CM5 storage gadget (Turing Pi 2), in boot.img
 [all]
 kernel=kernel8.img
 initramfs initramfs.cpio.zst followkernel
 enable_uart=1
 uart_2ndstage=1
 dtoverlay=dwc2,dr_mode=peripheral
+[pi5]
+dtparam=uart0_console
 EOF
   echo "$CMDLINE" > "$P/cmdline.txt"
 
@@ -145,11 +168,11 @@ EOF
   # apparent size: on ZFS (compression, blocks of new files not yet
   # allocated) du -sk gives a few KB, too few clusters for FAT16
   kb=$(( $(du -sk --apparent-size "$P" | cut -f1) + 1024 ))
-  mkfs.vfat -C -F 16 -s 1 -n CM4MSD "pkg/$CHIP/boot.img" "$kb" > /dev/null
+  mkfs.vfat -C -F 16 -s 1 -n "$LABEL" "pkg/$CHIP/boot.img" "$kb" > /dev/null
   mcopy -s -i "pkg/$CHIP/boot.img" "$P"/* ::/
   mdir -/ -i "pkg/$CHIP/boot.img" ::/
   cat > "pkg/$CHIP/config.txt" << EOF
-# load boot.img (CM4 storage gadget) as RAM disk, start4.elf boots from it
+# load boot.img (CM4/CM5 storage gadget) as RAM disk, the firmware boots from it
 boot_ramdisk=1
 uart_2ndstage=1
 EOF

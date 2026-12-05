@@ -1,8 +1,8 @@
 #!/bin/busybox sh
 # (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
 #
-# /init of the CM4 storage gadget initramfs (Turing Pi 2, rpiboot from the
-# BMC, see cm4-mass-storage-gadget64.build.sh): exports the CM4's whole block
+# /init of the CM4/CM5 storage gadget initramfs (Turing Pi 2, rpiboot from the
+# BMC, see cm4-mass-storage-gadget64.build.sh): exports the module's whole block
 # devices (mmcblk0, nvme0n1, sda, ...) as USB mass storage, one function
 # each, compatible with usbboot's mass-storage-gadget64: USB 0a5c:0104, the
 # device name in the SCSI inquiry string, read-write, plus an ACM serial
@@ -118,7 +118,11 @@ echo 0x0200 > bcdUSB
 mkdir -p strings/0x409 configs/c.1/strings/0x409
 tr -d '\0' < /proc/device-tree/serial-number > strings/0x409/serialnumber 2> /dev/null || echo cm4 > strings/0x409/serialnumber
 echo "Raspberry Pi"         > strings/0x409/manufacturer
-echo "CM4 storage gadget"   > strings/0x409/product
+# CM4 or CM5, by the SoC (the compatible of the device tree root)
+case "$(tr '\0' ' ' < /proc/device-tree/compatible 2> /dev/null)" in
+  *brcm,bcm2712* ) echo "CM5 storage gadget" ;;
+  * )              echo "CM4 storage gadget" ;;
+esac > strings/0x409/product
 # the bus a disk hangs on, from its sysfs path: usb, sata, nvme, mmc; else
 # msd (as before); in the inquiry's revision field (4 bytes), bmcli shows it
 disk_bus() {

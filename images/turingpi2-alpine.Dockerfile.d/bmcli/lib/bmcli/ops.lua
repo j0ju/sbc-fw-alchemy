@@ -594,15 +594,22 @@ function ops:wait_disks(drv, n)
 end
 
 -- loads what makes the module a USB storage device; returns a description
--- rpiboot: the boot dir, BMCLI_RPIBOOT_DIR, else mass-storage-gadget64 if
--- its bootfiles.bin is there (linked into a run dir), else the legacy msd
--- firmware; and what it loads
-function ops:rpiboot_dir(drv)
+-- rpiboot: the boot dir, BMCLI_RPIBOOT_DIR, else the storage gadget of
+-- the boot device (id: CM4 0a5c:2711, CM5 0a5c:2712) if its bootfiles.bin
+-- is there (linked into a run dir), else the legacy msd firmware (CM4
+-- only); and what it loads
+function ops:rpiboot_dir(drv, id)
   local dir = os.getenv(drv.env)
   if dir then return dir, "msd firmware loaded" end
-  local bin = os.getenv(drv.gadget_env or "") or drv.gadget_bin
+  local g = drv.gadgets and drv.gadgets[id] or {}
+  local bin = os.getenv(g.env or "") or g.bin
+  if g.legacy == false and not (bin and bin ~= "" and self.hal.exists(bin)) then
+    error({ errmsg = string.format("%s (%s): no legacy msd firmware, needs its storage gadget: %s missing "
+      .. "(make output/turingpi2-alpine.%s.mass-storage-gadget64.bin)", g.type or "?", id or "?",
+      bin ~= "" and bin or g.env .. "=\"\"", g.type or "?"), exitcode = 2 })
+  end
   if bin and bin ~= "" and self.hal.exists(bin) then
-    dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/rpiboot-msg64"
+    dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/" .. (g.dir or "rpiboot-msg64")
     local ok, err = self.hal.mkdir_p(dir)
     if not ok then error(err) end
     -- an old link, maybe dangling (exists() follows it): always remove
@@ -639,7 +646,7 @@ end
 -- n, dev: the node and its USB boot device (rpiboot -p <port> on a hub)
 function ops:usbboot_load(drv, n, dev)
   local loader, loaded = os.getenv(drv.env) or drv.loader, nil
-  if drv.name == "rpiboot" then loader, loaded = self:rpiboot_dir(drv) end
+  if drv.name == "rpiboot" then loader, loaded = self:rpiboot_dir(drv, dev and self:usb_id(dev)) end
   if drv.name == "rockusb" then loader, loaded = self:rockusb_loader(drv) end
   if not self.hal.exists(loader) then
     error({ errmsg = drv.name .. ": " .. loader .. " missing", exitcode = 2 })
@@ -976,7 +983,7 @@ function ops:msd(n)
     end)
     step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
     if not usbdev then
-      error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4) after %ds, "
+      error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4, CM5) after %ds, "
         .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2,
         gone = "module" })
     end
@@ -1146,9 +1153,10 @@ end
 
 --- node inventory: what is in a slot, read while it is in msd ---
 
--- Raspberry Pi revision code (new style): type, RAM
+-- Raspberry Pi revision code (new style): type, RAM; a CM5 Lite is a CM5
+-- here (the model line names it)
 local RPI_TYPES = { [0x11] = "Pi 4B", [0x13] = "Pi 400", [0x14] = "CM4", [0x15] = "CM4S", [0x17] = "Pi 5",
-  [0x18] = "CM5", [0x19] = "Pi 500", [0x1a] = "CM5 Lite" }
+  [0x18] = "CM5", [0x19] = "Pi 500", [0x1a] = "CM5" }
 local RPI_CHIPS = { [0] = "BCM2835", "BCM2836", "BCM2837", "BCM2711", "BCM2712" }
 local RPI_RAM = { [0] = "256MB", "512MB", "1GB", "2GB", "4GB", "8GB", "16GB" }
 function ops.rpi_revision(rev)

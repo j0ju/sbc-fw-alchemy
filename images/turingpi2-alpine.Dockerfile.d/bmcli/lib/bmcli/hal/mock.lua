@@ -152,8 +152,12 @@ end
 local STRINGS = {
   rk1 = { "RockChip", "USB-MSC", "rockchip", "" },
   cm4boot = { "Broadcom", "BCM2711 Boot", "", "" },
+  cm5boot = { "Broadcom", "BCM2712D0 Boot", "", "" },
   msg64 = { "Raspberry Pi", "CM4 storage gadget", "10000000a1b2c3d4",
     "ACM+MSD;rev=d03141;mem=7998084;mac=e45f01a1b2c3;model=Raspberry Pi Compute Module 4 Rev 1.1" },
+  -- CM5 Lite, 16 GB (as tp24 node 2, 12/2026)
+  msg64cm5 = { "Raspberry Pi", "CM5 storage gadget", "8d1e2f3a4b5c6d7e",
+    "ACM+MSD;rev=e041a0;mem=16396584;mac=2ccf67fb27ad;model=Raspberry Pi Compute Module 5 Lite Rev 1.0" },
   msd = { "Broadcom", "Compute Module", "", "" },
   rk1gadget = { "Turing Machines", "RK1 storage gadget", "8f3c2a1b5d6e7f80",
     "ACM+MSD;soc=rk3588;mem=16063212;mac=;model=Turing Machines RK1, RK3588" },
@@ -193,7 +197,7 @@ end
 local function powered(w, n)
   return w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n"
     and w.lines[string.format("node%d-en", n)] == 1
-    and w.usbboot[n] and (w.modules[n] == "rk1" or w.modules[n] == "cm4")
+    and w.usbboot[n] and (w.modules[n] == "rk1" or w.modules[n] == "cm4" or w.modules[n] == "cm5")
 end
 
 local function usb_tick(w)
@@ -232,8 +236,9 @@ local function usb_tick(w)
       local d = devdir(w, n)
       w.dirs[d] = true
       w.files[d .. "/idVendor"] = present[n] == "rk1" and "2207\n" or "0a5c\n"
-      w.files[d .. "/idProduct"] = present[n] == "rk1" and "350b\n" or "2711\n"
-      usb_strings(w, n, present[n] == "rk1" and "rk1" or "cm4boot")
+      local mod = present[n]
+      w.files[d .. "/idProduct"] = mod == "rk1" and "350b\n" or mod == "cm5" and "2712\n" or "2711\n"
+      usb_strings(w, n, mod == "rk1" and "rk1" or mod == "cm5" and "cm5boot" or "cm4boot")
     end
   end
 end
@@ -403,18 +408,25 @@ function hal.exec(argv)
     end
     local n
     for m = 1, 4 do
-      if not n and w.usb[m] and w.usb[m].mod == "cm4" and (not port or devname(w, m) == port) then n = m end
+      if not n and w.usb[m] and (w.usb[m].mod == "cm4" or w.usb[m].mod == "cm5")
+        and (not port or devname(w, m) == port) then n = m end
     end
     if not n then save() return 124, "Waiting for BCM2835/6/7/2711/2712...\n" end
     local u = w.usb[n]
+    dir = dir or ""
+    local gadget = dir:find("mass%-storage%-gadget") or dir:find("msg64")
+    -- the BCM2712 has no legacy msd firmware (no 2712/ in the msd dir)
+    if u.mod == "cm5" and not gadget then
+      save()
+      return 1, "Failed to open the requested file 2712/bootcode5.bin\n"
+    end
     if not u.plug then
       u.plug = true
-      dir = dir or ""
-      if dir:find("mass%-storage%-gadget") or dir:find("msg64") then
+      if gadget then
         -- usbboot mass-storage-gadget64: Linux, its gadget names the disk
         -- in the vendor field, the model is empty
         w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
-        usb_strings(w, n, "msg64")
+        usb_strings(w, n, u.mod == "cm5" and "msg64cm5" or "msg64")
         add_intf(w, n, 2, "02") -- ACM, not a disk
         if not (w.noemmc and w.noemmc[n]) then
           add_disk(w, n, "mmcblk0 ", "                ", 124735488, 0, "mmc ")

@@ -243,6 +243,11 @@ only the node's own boot pin):
      20 s with eMMC and SATA (usbboot's own: 30 MB, 25 s; legacy msd: 15 s).
      `/init` takes `ums.devices=`, `ums.ro=1`, `ums.wait=`, `ums.settle=`
      on the kernel command line.
+   * CM5 (`0a5c:2712`): the same gadget built for the BCM2712,
+     `/mmc/CM5/turingpi2-alpine.CM5.mass-storage-gadget64.bin`
+     (`BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`,
+     linked into `/run/bmcli/rpiboot-msg64.CM5/`. There is no legacy msd
+     firmware for the BCM2712: without the file `msd` fails.
    * CM4 otherwise: `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
      legacy msd firmware (`bootcode4.bin`, `start4.elf`, the ones bmcd
      embeds), the VideoCore shows the eMMC as USB storage (`0a5c:0001`).

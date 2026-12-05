@@ -27,6 +27,17 @@ branch `bmcli` (12/2026), replacing bmcd's `tpi` msd. Both gadgets also feed
 | `msd N` (v2.4/v2.5) | ~19-20 s (eMMC + SATA) | ~14-16 s (eMMC, NVMe) |
 | fallback if the file is missing | legacy VideoCore msd firmware (eMMC only, `0a5c:0001`) | Rockchip usbplug loader + `rockusb` (eMMC only) |
 
+CM5 (BCM2712, rpiboot `0a5c:2712`, 12/2026): the CM4 gadget built for the
+BCM2712, a file of its own: `/mmc/CM5/turingpi2-alpine.CM5.mass-storage-gadget64.bin`
+(~9.5 MB, `BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`
+(the same build script, chip `2712`): the same kernel and initramfs, usbboot's
+2712 bootloader files, the CM5 DTBs and `overlays/bcm2712d0.dtbo` (a D0
+stepping stops silently after loading `boot.img` without it). No legacy
+fallback: without the file `msd` fails. Tested with a CM5 Lite without
+storage on a v2.4 board: the gadget is up ~16 s after rpiboot (`/init`
+waits `ums.wait` for a disk that never comes), `msd` ~30 s; inventory type
+`CM5` (also for a CM5 Lite, the model line names it).
+
 Both gadgets have the same interface, the `/init` of the RK1 one is derived
 from the CM4's:
 
@@ -101,8 +112,8 @@ ums 7.5 s, CM4 legacy msd 15 s).
 - mdev hook `/etc/mdev.d/node-storage` with the rule
   `sd[a-z][0-9]* root:disk 660 */etc/mdev.d/node-storage` in `/etc/mdev.conf`
   (installed by `350_bmcli_add_files.sh`).
-- The gadget files below `/mmc/CM4/` and `/mmc/RK1/`
-  (`BMCLI_CM4_MSG64`, `BMCLI_RK1_GADGET` override the paths).
+- The gadget files below `/mmc/CM4/`, `/mmc/CM5/` and `/mmc/RK1/`
+  (`BMCLI_CM4_MSG64`, `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET` override the paths).
 
 ### Node kernels
 

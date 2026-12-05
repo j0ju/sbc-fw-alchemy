@@ -71,6 +71,20 @@ output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
 	$(Q) mkdir -p output
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@
 
+# CM5 msd, the same storage gadget for the BCM2712 (copy to /mmc/CM5/ on the
+# BMC): its firmware and DTBs, the same kernel and initramfs
+output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/init \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/inittab \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/profile \
+  images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/autologin \
+  .deps/armv7-alpine-3.24.built \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler --name turingpi2-build-cm5-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@ 2712
+
 # RK1 msd, the storage gadget for bmcli node msd and node inventory (copy to
 # /mmc/RK1/ on the BMC): a loader for "rkdeveloptool db", U-Boot + a minimal
 # Linux, the CM4 gadget's interface; not in the image yet

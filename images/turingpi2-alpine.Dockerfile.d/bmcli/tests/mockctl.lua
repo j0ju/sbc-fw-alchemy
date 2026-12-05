@@ -11,7 +11,7 @@
 --   mockctl.lua get PATH   - read a file of the simulated hardware
 --   mockctl.lua undriven NAME VALUE  - line reads VALUE but is an input
 --   mockctl.lua sata N 0|1 - a SATA disk on node N (CM4 gadget: 2nd LUN)
---   mockctl.lua module N rk1|cm4|none - what is in slot N
+--   mockctl.lua module N rk1|cm4|cm5|none - what is in slot N
 --   mockctl.lua emmc N 0|1 - the eMMC of the module in slot N (default 1)
 
 local dir = (arg[0]:match("^(.*)/[^/]*$") or ".")
