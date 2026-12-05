@@ -285,6 +285,8 @@ detach() {
 }
 
 sync_config() {
+  trap 'rs=$?; set +e; ! mountpoint -q /mnt || umount /mnt; detach; exit $rs' EXIT
+
   attach
 
   echo "I: find UBI overlay"
@@ -311,6 +313,7 @@ sync_config() {
   umount /mnt
 
   detach
+  trap - EXIT
 }
 
 backup_overlay() {
