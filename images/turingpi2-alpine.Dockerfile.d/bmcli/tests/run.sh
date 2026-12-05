@@ -100,6 +100,12 @@ for BMCLI_BOARD in v2_4 v2_5; do
   export BMCLI_BOARD
   fresh "$BMCLI_BOARD"
 
+  #--- actions.lua: plain data results, per node callback, error kinds
+  current="tests/actions.lua [$BMCLI_BOARD]"
+  if "$LUA" "$tests_dir/actions.lua" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+  [ -n "$VERBOSE" ] && cat "$tmp/out"
+  fresh "$BMCLI_BOARD"
+
   #--- status
   run 0 board
   expect "board: $BMCLI_BOARD"

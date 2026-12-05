@@ -389,7 +389,7 @@ function ops:reset(n, opts)
       actions = {}, changed = false, ms = self.hal.now_ms() - t0 }
   end
   if before.rail ~= "on" then
-    return nil, { errmsg = string.format("node%d: power %s, not reset", n, before.power), exitcode = 2 }
+    return nil, { errmsg = string.format("node%d: power %s, not reset", n, before.power), exitcode = 2, kind = "state" }
   end
   local r = { node = n, want = "reset", before = before.power, actions = {}, changed = true }
   local off, err = self:power_set(n, "off")
@@ -695,7 +695,7 @@ function ops:usbboot_load(drv, n, dev)
       local hint = #others > 0 and string.format(": bmcli node msd stop %s", table.concat(others, ","))
         or ""
       error({ errmsg = string.format("node%d: %d Rockusb devices, %s loads one at a time (another RK1 in "
-        .. "maskrom or msd with the usbplug loader)%s", n or 0, count, drv.tool, hint), exitcode = 2 })
+        .. "maskrom or msd with the usbplug loader)%s", n or 0, count, drv.tool, hint), exitcode = 2, kind = "busy" })
     end
     if rc == 0 and out:find("Maskrom") then
       local drc, dout = self.hal.exec({ drv.tool, "db", loader })
@@ -732,7 +732,7 @@ end
 function ops:usb_routing()
   local u = self.p.usb
   if not u then
-    return nil, { errmsg = "USB routing: not supported on " .. self.p.model .. " yet", exitcode = 2 }
+    return nil, { errmsg = "USB routing: not supported on " .. self.p.model .. " yet", exitcode = 2, kind = "unsupported" }
   end
   local r = { nodes = {} }
   -- every line on the route's chip in one read
@@ -840,7 +840,7 @@ end
 
 local function usb_unsupported(self, what)
   return nil, { errmsg = string.format("%s: not available on %s%s", what, self.p.model,
-    self.p.usb and " yet" or ""), exitcode = 2 }
+    self.p.usb and " yet" or ""), exitcode = 2, kind = "unsupported" }
 end
 
 -- node n's USB to the BMC, the node as USB device (its running OS can offer
@@ -917,7 +917,7 @@ function ops:usb_release(n)
     local busy = self:mounted(all[n].disks)
     if #busy > 0 then
       return nil, { errmsg = string.format("node%d: %s mounted on the BMC, unmount first",
-        n, table.concat(busy, ", ")), exitcode = 2 }
+        n, table.concat(busy, ", ")), exitcode = 2, kind = "busy" }
     end
     r.msd = true
   end
@@ -953,7 +953,7 @@ end
 function ops:msd(n)
   local u = self.p.usb
   if not u then
-    return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2 }
+    return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2, kind = "unsupported" }
   end
   local dry = self.hal.name:find("dryrun")
   local t0 = self.hal.now_ms()
@@ -1088,7 +1088,7 @@ function ops:msd_other(n, all)
   end
   if not m or m == n then return nil end
   return m, { errmsg = string.format("node%d is in msd; %s routes one node at a time to the BMC "
-    .. "(USB mux): bmcli node msd stop %d", m, self.p.model, m), exitcode = 2 }
+    .. "(USB mux): bmcli node msd stop %d", m, self.p.model, m), exitcode = 2, kind = "busy" }
 end
 
 -- v2.4 (one node, USB mux): the run file of the node in msd, "nodeN" or
@@ -1116,7 +1116,7 @@ end
 function ops:msd_stop(n)
   local u = self.p.usb
   if not u then
-    return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2 }
+    return nil, { errmsg = "msd: not supported on " .. self.p.model .. " yet", exitcode = 2, kind = "unsupported" }
   end
   local r = { node = n, actions = {} }
   local off, oerr = self:power_set(n, "off")
@@ -1296,7 +1296,7 @@ ops.INV_KEYS = INV_KEYS
 function ops:inventory(n)
   local u = self.p.usb
   if not u then
-    return nil, { errmsg = "inventory: not supported on " .. self.p.model .. " yet (needs msd)", exitcode = 2 }
+    return nil, { errmsg = "inventory: not supported on " .. self.p.model .. " yet (needs msd)", exitcode = 2, kind = "unsupported" }
   end
   local all = self:msd_all()
   local other, oerr = self:msd_other(n, all)
@@ -1306,7 +1306,7 @@ function ops:inventory(n)
     local st = self:node_status(n)
     if st.power ~= "off" then
       return nil, { errmsg = string.format("node%d is %s: inventory boots it into msd, switch it off first "
-        .. "(bmcli node power off %d)", n, st.power, n), exitcode = 2 }
+        .. "(bmcli node power off %d)", n, st.power, n), exitcode = 2, kind = "state" }
     end
     self:note("node%d: off, booting it into msd to read the module", n)
     local r, e = self:msd(n)

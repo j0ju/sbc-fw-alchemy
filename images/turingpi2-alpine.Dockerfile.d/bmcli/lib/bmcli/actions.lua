@@ -1,0 +1,330 @@
+-- LICENSE: GPL v2, see LICENSE
+-- (C) 2026 Joerg Jungermann
+--
+-- The commands as data: a request in (nodes and options, already parsed),
+-- a result out. Plain data only (strings, numbers, booleans, arrays,
+-- maps; JSON as it is), nothing printed, nothing logged but the ops'
+-- own events and notes. cli.lua parses argv into the request and renders
+-- the result as text; the API (planned) builds the request from JSON and
+-- sends the result back as JSON.
+--
+--  * A.x(ctx, req, each) -> result | result, err (some nodes failed, the
+--    result has them as items with .error) | nil, err
+--  * each(item): optional, called per node as soon as it is done (the CLI
+--    prints as it goes)
+--  * ctx: ops, dry; req.nodes: node ids (nil or empty: all, where allowed)
+--  * errors: { errmsg, exitcode, kind }, kind (A.kind) one of usage,
+--    unsupported, busy, state, notfound, failed
+
+local state = require("bmcli.state")
+
+local A = {}
+
+-- the kind of an error: its own, else by the exit code (1 usage, else failed)
+function A.kind(e)
+  if not e then return nil end
+  if e.kind then return e.kind end
+  return e.exitcode == 1 and "usage" or "failed"
+end
+
+local function err(msg, kind, code)
+  return nil, { errmsg = msg, kind = kind or "usage", exitcode = code or 1 }
+end
+
+-- the nodes of a request, sorted, each once; all nodes if none given
+function A.nodes(ctx, req)
+  local seen, list = {}, {}
+  for _, n in ipairs(req.nodes or {}) do
+    if not seen[n] then seen[n] = true; list[#list + 1] = n end
+  end
+  if #list == 0 then
+    for n = 1, ctx.ops.p.nodes do list[#list + 1] = n end
+  end
+  table.sort(list)
+  return list
+end
+
+-- the nodes an action switches: given explicitly, "all" included
+local function nodes_given(ctx, req, what)
+  if not req.nodes or #req.nodes == 0 then
+    return err(what .. ": give the nodes, eg. 2, 1,3, 2-4 or all")
+  end
+  return A.nodes(ctx, req)
+end
+
+-- after a change: keep LEDs and the saved state in line. Returns what the
+-- save did ({} in a dry run or without autosave) | nil, err (sync failed).
+-- The nodes are switched already: a state that cannot be saved (eg. a
+-- read-only overlay) is only a warning (saved.error, saved.flush_error)
+local function after_change(ctx, nodes)
+  if ctx.dry then return {} end
+  local s, e = ctx.ops:sync()
+  if not s then return nil, e end
+  if os.getenv("BMCLI_AUTOSAVE") == "0" then return {} end
+  local r, se = ctx.ops:save(nodes)
+  if not r then return { error = se or { errmsg = "?" } } end
+  return { changed = r.changed, cache = r.cache, path = r.path, flushed = r.flushed,
+    why = r.why, flush_error = r.flush_err }
+end
+
+-- switches the nodes by fn(n) -> r, e, then syncs and saves:
+-- { action, nodes = { r | { node, error } }, saved }
+local function switch(ctx, list, what, fn, each)
+  local res = { action = what, nodes = {} }
+  local changed, first_err, touched = false, nil, {}
+  for _, n in ipairs(list) do
+    local r, e = fn(n)
+    local item = r or { node = n, error = e }
+    if r then
+      changed = changed or r.changed
+      if r.changed then touched[#touched + 1] = n end
+    else
+      first_err = first_err or e
+      changed = true
+    end
+    res.nodes[#res.nodes + 1] = item
+    if each then each(item) end
+  end
+  if changed then
+    local saved, se = after_change(ctx, touched)
+    if not saved then return res, se end
+    res.saved = saved
+  end
+  if first_err then
+    return res, { errmsg = "not all nodes reached '" .. what .. "'", exitcode = first_err.exitcode,
+      kind = A.kind(first_err) }
+  end
+  return res
+end
+
+--- node status ---
+
+-- the status view of the nodes: USB routing, power, USB mode, boot pin,
+-- msd (with the /dev/nodeN/NAME links that exist), and the stored
+-- inventory of the nodes that have one
+-- { nodes = list, status = ops:status(), inventory = { [n] = ... } }
+function A.status(ctx, req)
+  local list = A.nodes(ctx, req)
+  local st = ctx.ops:status()
+  for n, m in pairs(st.msd or {}) do
+    for _, d in ipairs(m.disks or {}) do
+      local link = d.node_name and string.format("/dev/node%d/%s", n, d.node_name)
+      if link and ctx.ops.hal.exists(link) then d.link = link end
+    end
+  end
+  local inv, known = ctx.ops:inventory_list(), {}
+  for _, n in ipairs(list) do known[n] = inv[n] end
+  return { nodes = list, status = st, inventory = known }
+end
+
+--- power ---
+
+-- req.action: on, off, reset (req.delay_ms), shutdown (req.timeout_ms)
+function A.power(ctx, req, each)
+  local a = req.action
+  local fn
+  if a == "on" or a == "off" then
+    fn = function(n) return ctx.ops:power_set(n, a) end
+  elseif a == "reset" then
+    fn = function(n) return ctx.ops:reset(n, { off_ms = req.delay_ms }) end
+  elseif a == "shutdown" then
+    fn = function(n) return ctx.ops:shutdown(n, { timeout_ms = req.timeout_ms }) end
+  else
+    return err(string.format("power: unknown action '%s', expected on, off, reset or shutdown", tostring(a)))
+  end
+  local list, le = nodes_given(ctx, req, "power " .. a)
+  if not list then return nil, le end
+  return switch(ctx, list, a, fn, each)
+end
+
+--- msd ---
+
+-- several nodes: not on a board whose USB mux routes one node at a time to
+-- the BMC (v2.4, usb.msd_max = 1); on a hub one after the other.
+-- { nodes = { { node, already, disks, driver, ms, actions } | { node, dry } } }
+function A.msd_start(ctx, req, each)
+  local u = ctx.ops.p.usb
+  if not req.nodes or #req.nodes == 0 then return err("msd start: give the nodes") end
+  local list = A.nodes(ctx, req)
+  local max = u and (u.msd_max or 1)
+  if max == 1 and #list > 1 then
+    local _, e = err(string.format("msd start: %s routes one node at a time to the BMC (USB mux), "
+      .. "give one node", ctx.ops.p.model), "unsupported")
+    e.limit = { msd_max = max }
+    return nil, e
+  end
+  local res = { nodes = {} }
+  for _, n in ipairs(list) do
+    local r, me = ctx.ops:msd(n)
+    if not r then
+      if not ctx.dry then ctx.ops:sync() end
+      return res, me
+    end
+    local item = r
+    item.node = n
+    item.dry = ctx.dry or nil
+    res.nodes[#res.nodes + 1] = item
+    if each then each(item) end
+  end
+  if not ctx.dry then
+    local s, se = ctx.ops:sync()
+    if not s then return res, se end
+  end
+  return res
+end
+
+-- { nodes = { { node, actions } } }
+function A.msd_stop(ctx, req, each)
+  if not req.nodes or #req.nodes == 0 then return err("msd stop: give the nodes") end
+  local res = { nodes = {} }
+  for _, n in ipairs(A.nodes(ctx, req)) do
+    local r, se = ctx.ops:msd_stop(n)
+    if not r then return res, se end
+    r.node = n
+    res.nodes[#res.nodes + 1] = r
+    if each then each(r) end
+  end
+  if not ctx.dry then
+    local s, ye = ctx.ops:sync()
+    if not s then return res, ye end
+  end
+  return res
+end
+
+--- usb ---
+
+-- one node after the other, stops at the first error
+local function usb_switch(ctx, list, fn, each)
+  local res = { nodes = {} }
+  for _, n in ipairs(list) do
+    local r, e = fn(n)
+    if not r then return res, e end
+    r.dry = (ctx.dry and r.changed) or nil
+    res.nodes[#res.nodes + 1] = r
+    if each then each(r) end
+  end
+  return res
+end
+
+-- req.target: bmc (the only one so far)
+function A.usb_route(ctx, req, each)
+  if req.target ~= "bmc" then return err("usb route: give the target: bmc") end
+  local list, le = nodes_given(ctx, req, "usb route")
+  if not list then return nil, le end
+  local u = ctx.ops.p.usb
+  if u and u.mux and #list > 1 then
+    return err(string.format("usb route: %s routes one node at a time (USB mux), give one node",
+      ctx.ops.p.model), "unsupported")
+  end
+  return usb_switch(ctx, list, function(n) return ctx.ops:usb_route(n, "bmc") end, each)
+end
+
+function A.usb_release(ctx, req, each)
+  local list, le = nodes_given(ctx, req, "usb release")
+  if not list then return nil, le end
+  return usb_switch(ctx, list, function(n) return ctx.ops:usb_release(n) end, each)
+end
+
+--- inventory ---
+
+-- the stored inventory: { nodes = list, inventory = { [n] = { key = value } } }
+function A.inventory_list(ctx, req)
+  local list = A.nodes(ctx, req)
+  local inv, sel = ctx.ops:inventory_list(), {}
+  for _, n in ipairs(list) do sel[n] = inv[n] end
+  return { nodes = list, inventory = sel }
+end
+
+-- the same for the nodes given; missing: the ones without; an error if
+-- none has one
+function A.inventory_show(ctx, req)
+  local list, le = nodes_given(ctx, req, "inventory show")
+  if not list then return nil, le end
+  local res = A.inventory_list(ctx, req)
+  res.missing = {}
+  for _, n in ipairs(list) do
+    if not res.inventory[n] then res.missing[#res.missing + 1] = n end
+  end
+  if #res.missing == #list then
+    local _, e = err("inventory show: nothing stored for the nodes given", "notfound")
+    return res, e
+  end
+  return res
+end
+
+-- collect, node by node:
+-- { nodes = { { node, inventory, flush_error } | { node, error, forgot } } }
+function A.inventory_refresh(ctx, req, each)
+  local list, le = nodes_given(ctx, req, "inventory refresh")
+  if not list then return nil, le end
+  if ctx.dry then return err("inventory refresh: no dry run, it boots the nodes") end
+  local res, first_err = { nodes = {} }, nil
+  for _, n in ipairs(list) do
+    local inv, saved = ctx.ops:inventory(n)
+    local item
+    if inv then
+      item = { node = n, inventory = inv, flush_error = saved and saved.flush_err }
+    else
+      item = { node = n, error = saved, forgot = saved.forgot }
+      first_err = first_err or saved
+    end
+    res.nodes[#res.nodes + 1] = item
+    if each then each(item) end
+  end
+  ctx.ops:sync()
+  if first_err then
+    return res, { errmsg = "inventory incomplete", exitcode = first_err.exitcode, kind = A.kind(first_err) }
+  end
+  return res
+end
+
+--- board ---
+
+-- { board, model, boot = ops:boot_info(), + A.status }
+function A.board_status(ctx, req)
+  local res = A.status(ctx, req)
+  res.board, res.model = ctx.ops.p.name, ctx.ops.p.model
+  res.boot = ctx.ops:boot_info()
+  return res
+end
+
+-- { skipped, path, flushed } | res, flush_err
+function A.board_save(ctx)
+  local r, e = ctx.ops:save(nil, { force = true })
+  if not r then return nil, e end
+  local res = { skipped = r.skipped, path = r.path, flushed = r.flushed }
+  if r.flush_err then return res, r.flush_err end
+  return res
+end
+
+-- the cached state to the persistent file, if it differs (bmc service stop)
+-- { path, flushed, why }
+function A.board_flush(ctx)
+  local fl, why = state.flush(ctx.ops.hal, { force = true })
+  if fl == nil then return nil, why end
+  return { path = state.path(), flushed = fl, why = why }
+end
+
+-- req: the options of ops:restore (stagger: ms before each further node
+-- switched on); { source, warning, nodes = { r } } (no source: nothing)
+function A.board_restore(ctx, req)
+  local r, re = ctx.ops:restore(req)
+  if not r then return nil, re end
+  local res = { source = r.source, warning = r.warning, nodes = r.results or {} }
+  local changed = false
+  for _, x in ipairs(res.nodes) do changed = changed or x.changed end
+  if changed and not ctx.dry then
+    local s, se = ctx.ops:sync()
+    if not s then return res, se end
+  end
+  return res
+end
+
+-- ops:sync() as it is
+function A.board_sync(ctx)
+  return ctx.ops:sync()
+end
+
+return A
+
+-- vim: ts=2 et sw=2 ft=lua

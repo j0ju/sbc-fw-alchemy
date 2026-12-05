@@ -1,15 +1,16 @@
 -- LICENSE: GPL v2, see LICENSE
 -- (C) 2026 Joerg Jungermann
 --
--- bmcli command table, argument parsing and text output.
--- All hardware work is done by ops.lua.
+-- bmcli command table, argument parsing and text output. The commands
+-- themselves are in actions.lua (data in, data out), the hardware work in
+-- ops.lua.
 
 local CLI = require("bmcli.CLI")
+local actions = require("bmcli.actions")
 local board = require("bmcli.board")
 local config = require("bmcli.config")
 local ops_mod = require("bmcli.ops")
 local log = require("bmcli.log")
-local state = require("bmcli.state")
 local syslog = require("bmcli.syslog")
 
 local M = {}
@@ -168,24 +169,28 @@ local function parse_ids(tok, ctx, max)
   return true
 end
 
-local function nodes_of(ctx)
-  local seen, list = {}, {}
-  for _, n in ipairs(ctx.nodes or {}) do
-    if not seen[n] then seen[n] = true; list[#list + 1] = n end
-  end
-  if #list == 0 then
-    for n = 1, ctx.ops.p.nodes do list[#list + 1] = n end
-  end
-  table.sort(list)
-  return list
-end
-
 local function fmt(v) if v == nil then return "-" end return tostring(v) end
 
 local function human(bytes)
   if not bytes then return "?" end
   return string.format("%.1f GB", bytes / 1e9)
 end
+
+-- the request of an action: the nodes given, plus its options
+local function request(ctx, t)
+  t = t or {}
+  t.nodes = ctx.nodes
+  return t
+end
+
+-- an action's (result, err) to the CLI's (true | nil, err): the result is
+-- rendered already
+local function done(_, e)
+  if e then return nil, e end
+  return true
+end
+
+--- renderers: results of actions.lua as text ---
 
 local function print_power(ctx, r)
   local line
@@ -198,186 +203,73 @@ local function print_power(ctx, r)
   out("%s", line)
 end
 
--- after a change: keep LEDs and the saved state in line
-local function after_change(ctx, nodes)
-  if ctx.dry then return true end
-  local s, e = ctx.ops:sync()
-  if not s then return nil, e end
-  if os.getenv("BMCLI_AUTOSAVE") ~= "0" then
-    -- the nodes are switched already: a state that cannot be saved (eg. a
-    -- read-only overlay) is only a warning, the exit code is the switch's
-    local r, se = ctx.ops:save(nodes)
-    if not r then
-      ctx.log:warning("state not saved: %s", se and se.errmsg or "?")
-    else
-      if r.changed then info(ctx, "state saved to %s", r.cache) end
-      if r.flush_err then
-        ctx.log:warning("state not saved: %s", r.flush_err.errmsg or "?")
-      elseif r.flushed then
-        info(ctx, "state flushed to %s", r.path)
-      elseif r.why and r.why ~= "unchanged" then
-        info(ctx, "state not flushed to %s: %s", r.path, r.why)
-      end
+-- what after_change saved (actions.lua): warnings, -v details
+local function print_saved(ctx, s)
+  if not s then return end
+  if s.error then
+    ctx.log:warning("state not saved: %s", s.error.errmsg or "?")
+    return
+  end
+  if s.changed then info(ctx, "state saved to %s", s.cache) end
+  if s.flush_error then
+    ctx.log:warning("state not saved: %s", s.flush_error.errmsg or "?")
+  elseif s.flushed then
+    info(ctx, "state flushed to %s", s.path)
+  elseif s.why and s.why ~= "unchanged" then
+    info(ctx, "state not flushed to %s: %s", s.path, s.why)
+  end
+end
+
+-- one node of a switch, as it is done
+local function print_switched(ctx)
+  return function(item)
+    if item.error then
+      ctx.log:err("%s", item.error.errmsg)
+      return
     end
+    if item.forced then ctx.log:warning("node%s: did not go off in time, power cut", item.node) end
+    print_power(ctx, item)
   end
-  return true
 end
 
---- command table ---
+-- the stored inventory, one line per disk: the first with all columns, the
+-- next ones "-" but the node and the disk, its columns DISK, KIND, SIZE;
+-- all keys: inventory show
 
--- NODES and DATA after an action: node ids, and the words of "spec":
--- spec.values (a word followed by seconds, stored as <word>_ms), spec.flags
--- returns opts | nil, err
-local function parse_args(argv, i, ctx, spec)
-  spec = spec or {}
-  local words, opts = {}, {}
-  for _, w in ipairs(spec.values or {}) do words[#words + 1] = w end
-  for _, w in ipairs(spec.flags or {}) do words[#words + 1] = w end
-  while argv[i] do
-    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
-    if e then return nil, e end
-    if not ok then
-      local w, me = CLI.match(words, argv[i])
-      if me then return nil, me end
-      if not w then
-        -- a word of the same table: another action, or DATA of another one
-        local t, act = spec.table, spec.action
-        if t then
-          local other = CLI.match(CLI.keys(t), argv[i], t.PRIORITY)
-          if other and other ~= act and type(t[other]) == "function" then
-            return err("both " .. act .. " and " .. other .. " given")
-          end
-          for a2, ws2 in pairs(t.ARGS or {}) do
-            local d = CLI.match(ws2, argv[i])
-            if d and a2 ~= act then return err(d .. " only goes with " .. a2) end
-          end
-        end
-        local expected = #words > 0 and (table.concat(words, ", ") .. " or nodes") or "nodes"
-        return err("unexpected '" .. argv[i] .. "', expected " .. expected)
-      end
-      local is_value = false
-      for _, v in ipairs(spec.values or {}) do is_value = is_value or v == w end
-      if is_value then
-        local sec = tonumber(argv[i + 1] or "")
-        if not sec or sec < 0 then return err(w .. ": expected seconds") end
-        opts[w .. "_ms"] = math.floor(sec * 1000)
-        i = i + 1
-      else
-        opts[w] = true
-      end
-    end
-    i = i + 1
+-- the disks of an inventory: { { name, kind, size } }, "-" for a part not
+-- known. A disk is "name:size[:kind]" in the state
+local function inv_disks(x)
+  local disks = {}
+  for d in (x.disks or ""):gmatch("[^,]+") do
+    local name, size, kind = d:match("^([^:]*):?([^:]*):?([^:]*)")
+    disks[#disks + 1] = { name, kind ~= "" and kind or "-", size ~= "" and size or "-" }
   end
-  return opts
+  return disks
 end
 
--- the nodes an action switches: given explicitly, "all" included
-local function nodes_given(ctx, what)
-  if not ctx.nodes or #ctx.nodes == 0 then
-    return nil, { errmsg = what .. ": give the nodes, eg. 2, 1,3, 2-4 or all", exitcode = 1 }
+local function print_inventory(list, inv)
+  local function row(node, typ, ram, disk, kind, size, collected)
+    out("%-5s %-6s %-6s %-8s %-4s %-8s %s", node, typ, ram, disk, kind, size, collected)
   end
-  return nodes_of(ctx)
-end
-
-local print_status -- below, with the msd view
-
-local print_inventory
-
--- the stored inventory of the nodes in "list" that have one, after a blank
--- line; nothing if none has
-local function print_known_inventory(ctx, list)
-  local inv = ctx.ops:inventory_list()
-  local known = {}
+  row("NODE", "TYPE", "RAM", "DISK", "KIND", "SIZE", "COLLECTED")
   for _, n in ipairs(list) do
-    if inv[n] then known[#known + 1] = n end
-  end
-  if #known == 0 then return end
-  out("")
-  print_inventory(ctx, known, inv)
-end
-
-local function show_status(argv, i, ctx)
-  local opts, e = parse_args(argv, i, ctx)
-  if not opts then return nil, e end
-  local list = nodes_of(ctx)
-  print_status(ctx, list)
-  print_known_inventory(ctx, list)
-  return true
-end
-
--- switches "list" by fn(n) -> r, e; prints, syncs, saves
-local function switch(ctx, list, what, fn)
-  local changed, first_err, touched = false, nil, {}
-  for _, n in ipairs(list) do
-    local r, e = fn(n)
-    if r then
-      print_power(ctx, r)
-      changed = changed or r.changed
-      if r.changed then touched[#touched + 1] = n end
-    else
-      ctx.log:err("%s", e.errmsg)
-      first_err = first_err or e
-      changed = true
+    local x = inv[n] or {}
+    local disks = inv_disks(x)
+    local d1 = disks[1] or { "-", "-", "-" }
+    row("node" .. n, fmt(x.type), fmt(x.ram), d1[1], d1[2], d1[3], fmt(x.inventory))
+    for k = 2, #disks do
+      row("node" .. n, "-", "-", disks[k][1], disks[k][2], disks[k][3], "-")
     end
   end
-  if changed then
-    local ok, e = after_change(ctx, touched)
-    if not ok then return nil, e end
-  end
-  if first_err then return nil, { errmsg = "not all nodes reached '" .. what .. "'", exitcode = first_err.exitcode } end
-  return true
 end
 
-local power = {
-  -- only status: an ambiguous abbreviation must never pick a switch
-  PRIORITY = { "status" },
-  -- completion: DATA words per action, the ones taking a value, NODES
-  ARGS = { reset = { "delay" }, shutdown = { "timeout" } },
-  VALUES = { delay = true, timeout = true },
-  NODES = true,
-}
-power.status = show_status
-power.DEFAULT = show_status
-
-local function power_onoff(want)
-  return function(argv, i, ctx)
-    local opts, e = parse_args(argv, i, ctx, { table = power, action = want })
-    if not opts then return nil, e end
-    local list, le = nodes_given(ctx, "power " .. want)
-    if not list then return nil, le end
-    return switch(ctx, list, want, function(n) return ctx.ops:power_set(n, want) end)
-  end
-end
-power.on = power_onoff("on")
-power.off = power_onoff("off")
-
-function power.reset(argv, i, ctx)
-  local opts, e = parse_args(argv, i, ctx, { values = { "delay" }, table = power, action = "reset" })
-  if not opts then return nil, e end
-  local list, le = nodes_given(ctx, "power reset")
-  if not list then return nil, le end
-  return switch(ctx, list, "reset", function(n) return ctx.ops:reset(n, { off_ms = opts.delay_ms }) end)
-end
-
-function power.shutdown(argv, i, ctx)
-  local opts, e = parse_args(argv, i, ctx, { values = { "timeout" }, table = power, action = "shutdown" })
-  if not opts then return nil, e end
-  local list, le = nodes_given(ctx, "power shutdown")
-  if not list then return nil, le end
-  return switch(ctx, list, "shutdown", function(n)
-    local r, se = ctx.ops:shutdown(n, opts)
-    if r and r.forced then ctx.log:warning("node%s: did not go off in time, power cut", n) end
-    return r, se
-  end)
-end
-
-
--- the status of the nodes: the USB routing, per node power, USB mode and
--- boot pin, the USB boot device of the node in msd, then its USB device and
--- disks (storage gadgets: one per block device); verbose: rail, enable
--- line (and latch) too
-function print_status(ctx, list)
-  local st = ctx.ops:status()
+-- the status of the nodes (actions.status): the USB routing, per node
+-- power, USB mode and boot pin, the USB boot device of the node in msd,
+-- then its USB device and disks (storage gadgets: one per block device);
+-- verbose: rail, enable line (and latch) too; then the stored inventory
+-- of the nodes that have one, after a blank line
+local function print_status(ctx, res)
+  local st, list = res.status, res.nodes
   local r = st.usb
   local v = ctx.verbose
   local latch = st.latch ~= nil
@@ -434,16 +326,105 @@ function print_status(ctx, list)
       else
         out("%-5s %-9s %-10s %-4s %-9s %-10s %-20s %s", "NODE", "DEV", "NAME", "BUS", "SIZE", "USB ID", "LINK", "MODEL")
         for _, d in ipairs(m.disks) do
-          local link = d.node_name and string.format("/dev/node%d/%s", m.node, d.node_name)
-          if link and not ctx.ops.hal.exists(link) then link = nil end
           out("%-5s %-9s %-10s %-4s %-9s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
-            fmt(d.bus), human(d.size), d.id, fmt(link), fmt(d.model))
+            fmt(d.bus), human(d.size), d.id, fmt(d.link), fmt(d.model))
         end
       end
     end
   end
-  return st
+  if res.inventory then
+    local known = {}
+    for _, n in ipairs(list) do
+      if res.inventory[n] then known[#known + 1] = n end
+    end
+    if #known > 0 then
+      out("")
+      print_inventory(known, res.inventory)
+    end
+  end
 end
+
+--- command table ---
+
+-- NODES and DATA after an action: node ids, and the words of "spec":
+-- spec.values (a word followed by seconds, stored as <word>_ms), spec.flags
+-- returns opts | nil, err
+local function parse_args(argv, i, ctx, spec)
+  spec = spec or {}
+  local words, opts = {}, {}
+  for _, w in ipairs(spec.values or {}) do words[#words + 1] = w end
+  for _, w in ipairs(spec.flags or {}) do words[#words + 1] = w end
+  while argv[i] do
+    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
+    if e then return nil, e end
+    if not ok then
+      local w, me = CLI.match(words, argv[i])
+      if me then return nil, me end
+      if not w then
+        -- a word of the same table: another action, or DATA of another one
+        local t, act = spec.table, spec.action
+        if t then
+          local other = CLI.match(CLI.keys(t), argv[i], t.PRIORITY)
+          if other and other ~= act and type(t[other]) == "function" then
+            return err("both " .. act .. " and " .. other .. " given")
+          end
+          for a2, ws2 in pairs(t.ARGS or {}) do
+            local d = CLI.match(ws2, argv[i])
+            if d and a2 ~= act then return err(d .. " only goes with " .. a2) end
+          end
+        end
+        local expected = #words > 0 and (table.concat(words, ", ") .. " or nodes") or "nodes"
+        return err("unexpected '" .. argv[i] .. "', expected " .. expected)
+      end
+      local is_value = false
+      for _, v in ipairs(spec.values or {}) do is_value = is_value or v == w end
+      if is_value then
+        local sec = tonumber(argv[i + 1] or "")
+        if not sec or sec < 0 then return err(w .. ": expected seconds") end
+        opts[w .. "_ms"] = math.floor(sec * 1000)
+        i = i + 1
+      else
+        opts[w] = true
+      end
+    end
+    i = i + 1
+  end
+  return opts
+end
+
+local function show_status(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx)
+  if not opts then return nil, e end
+  print_status(ctx, actions.status(ctx, request(ctx)))
+  return true
+end
+
+local power = {
+  -- only status: an ambiguous abbreviation must never pick a switch
+  PRIORITY = { "status" },
+  -- completion: DATA words per action, the ones taking a value, NODES
+  ARGS = { reset = { "delay" }, shutdown = { "timeout" } },
+  VALUES = { delay = true, timeout = true },
+  NODES = true,
+}
+power.status = show_status
+power.DEFAULT = show_status
+
+-- on, off, reset (delay S), shutdown (timeout S)
+local function power_action(want, values)
+  return function(argv, i, ctx)
+    local opts, e = parse_args(argv, i, ctx, { values = values, table = power, action = want })
+    if not opts then return nil, e end
+    local res, ae = actions.power(ctx, request(ctx, { action = want, delay_ms = opts.delay_ms,
+      timeout_ms = opts.timeout_ms }), print_switched(ctx))
+    if res then print_saved(ctx, res.saved) end
+    return done(res, ae)
+  end
+end
+power.on = power_action("on")
+power.off = power_action("off")
+power.reset = power_action("reset", { "delay" })
+power.shutdown = power_action("shutdown", { "timeout" })
 
 local msd = {
   PRIORITY = { "status" },
@@ -463,68 +444,42 @@ local function disk_list(disks)
   return #t > 0 and table.concat(t, ", ") or "no disk"
 end
 
-local function msd_start(argv, i, ctx)
-  -- several nodes: not on a board whose USB mux routes one node at a time
-  -- to the BMC (v2.4, usb.msd_max = 1); on a hub one after the other
-  local u = ctx.ops.p.usb
-  local list = nodes_of(ctx)
-  if not ctx.nodes or #list == 0 then return nil, { errmsg = "msd start: give the nodes", exitcode = 1 } end
-  if u and (u.msd_max or 1) == 1 and #list > 1 then
-    return nil, { errmsg = string.format("msd start: %s routes one node at a time to the BMC (USB mux), "
-      .. "give one node", ctx.ops.p.model), exitcode = 1 }
-  end
-  for _, n in ipairs(list) do
-    local r, me = ctx.ops:msd(n)
-    if not r then
-      if not ctx.dry then ctx.ops:sync() end
-      return nil, me
-    end
-    if ctx.dry then
-      out("node%d: msd (dry run)", n)
+local function msd_start(ctx)
+  return done(actions.msd_start(ctx, request(ctx), function(r)
+    if r.dry then
+      out("node%d: msd (dry run)", r.node)
     else
-      local line = string.format("node%d: msd %s%s (%s)", n, r.already and "already, " or "", disk_list(r.disks), r.driver)
+      local line = string.format("node%d: msd %s%s (%s)", r.node, r.already and "already, " or "", disk_list(r.disks), r.driver)
       if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
       out("%s", line)
     end
-    info(ctx, "node%d: %s", n, table.concat(r.actions, ", "))
-  end
-  if not ctx.dry then
-    local s, se = ctx.ops:sync()
-    if not s then return nil, se end
-  end
-  return true
+    info(ctx, "node%d: %s", r.node, table.concat(r.actions, ", "))
+  end))
 end
 
 function msd.start(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = msd, action = "start" })
   if not opts then return nil, e end
-  return msd_start(argv, i, ctx)
+  return msd_start(ctx)
 end
 
 -- "msd": status; "msd NODE": start
 function msd.DEFAULT(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = msd, action = "start" })
   if not opts then return nil, e end
-  if ctx.nodes and #ctx.nodes > 0 then return msd_start(argv, i, ctx) end
-  print_status(ctx, nodes_of(ctx))
+  if ctx.nodes and #ctx.nodes > 0 then return msd_start(ctx) end
+  local res = actions.status(ctx, request(ctx))
+  res.inventory = nil
+  print_status(ctx, res)
   return true
 end
 
 function msd.stop(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = msd, action = "stop" })
   if not opts then return nil, e end
-  local list = nodes_of(ctx)
-  if not ctx.nodes or #list == 0 then return nil, { errmsg = "msd stop: give the nodes", exitcode = 1 } end
-  for _, n in ipairs(list) do
-    local r, se = ctx.ops:msd_stop(n)
-    if not r then return nil, se end
-    out("node%d: msd stopped%s", n, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
-  end
-  if not ctx.dry then
-    local s, ye = ctx.ops:sync()
-    if not s then return nil, ye end
-  end
-  return true
+  return done(actions.msd_stop(ctx, request(ctx), function(r)
+    out("node%d: msd stopped%s", r.node, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
+  end))
 end
 
 local usb = {
@@ -536,46 +491,35 @@ local usb = {
 usb.status = show_status
 usb.DEFAULT = show_status
 
--- one node after the other, stops at the first error
-local function usb_switch(ctx, list, fn, say)
-  for _, n in ipairs(list) do
-    local r, e = fn(n)
-    if not r then return nil, e end
-    out("%s%s", say(r), ctx.dry and r.changed and " (dry run)" or "")
-  end
-  return true
-end
-
 function usb.route(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { flags = { "bmc" }, table = usb, action = "route" })
   if not opts then return nil, e end
-  if not opts.bmc then return err("usb route: give the target: bmc") end
-  local list, le = nodes_given(ctx, "usb route")
-  if not list then return nil, le end
-  local u = ctx.ops.p.usb
-  if u and u.mux and #list > 1 then
-    return err(string.format("usb route: %s routes one node at a time (USB mux), give one node",
-      ctx.ops.p.model))
-  end
-  return usb_switch(ctx, list, function(n) return ctx.ops:usb_route(n, "bmc") end, function(r)
+  return done(actions.usb_route(ctx, request(ctx, { target = opts.bmc and "bmc" or nil }), function(r)
     local what = r.hub and " (the hub: nodes 1-4)" or ""
-    if not r.changed then return string.format("node%d: usb to bmc%s (unchanged)", r.node, what) end
-    return string.format("node%d: usb to bmc%s (%s)", r.node, what, table.concat(r.actions, ", "))
-  end)
+    local line
+    if not r.changed then
+      line = string.format("node%d: usb to bmc%s (unchanged)", r.node, what)
+    else
+      line = string.format("node%d: usb to bmc%s (%s)", r.node, what, table.concat(r.actions, ", "))
+    end
+    out("%s%s", line, r.dry and " (dry run)" or "")
+  end))
 end
 
 function usb.release(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = usb, action = "release" })
   if not opts then return nil, e end
-  local list, le = nodes_given(ctx, "usb release")
-  if not list then return nil, le end
-  return usb_switch(ctx, list, function(n) return ctx.ops:usb_release(n) end, function(r)
+  return done(actions.usb_release(ctx, request(ctx), function(r)
+    local line
     if r.changed then
-      return string.format("node%d: usb released (%s)", r.node, table.concat(r.actions, ", "))
+      line = string.format("node%d: usb released (%s)", r.node, table.concat(r.actions, ", "))
+    elseif r.other then
+      line = string.format("node%d: not routed, node%d is (unchanged)", r.node, r.other)
+    else
+      line = string.format("node%d: not routed (unchanged)", r.node)
     end
-    if r.other then return string.format("node%d: not routed, node%d is (unchanged)", r.node, r.other) end
-    return string.format("node%d: not routed (unchanged)", r.node)
-  end)
+    out("%s%s", line, r.dry and " (dry run)" or "")
+  end))
 end
 
 local inventory = {
@@ -587,41 +531,12 @@ local inventory = {
   DEFAULT_NODES = true,
 }
 
--- the disks of an inventory: { { name, kind, size } }, "-" for a part not
--- known. A disk is "name:size[:kind]" in the state
-local function inv_disks(x)
-  local disks = {}
-  for d in (x.disks or ""):gmatch("[^,]+") do
-    local name, size, kind = d:match("^([^:]*):?([^:]*):?([^:]*)")
-    disks[#disks + 1] = { name, kind ~= "" and kind or "-", size ~= "" and size or "-" }
-  end
-  return disks
-end
-
--- one line per disk: the first with all columns, the next ones "-" but the
--- node and the disk, its columns DISK, KIND, SIZE; all keys: inventory show
-function print_inventory(ctx, list, inv)
-  inv = inv or ctx.ops:inventory_list()
-  local function row(node, typ, ram, disk, kind, size, collected)
-    out("%-5s %-6s %-6s %-8s %-4s %-8s %s", node, typ, ram, disk, kind, size, collected)
-  end
-  row("NODE", "TYPE", "RAM", "DISK", "KIND", "SIZE", "COLLECTED")
-  for _, n in ipairs(list) do
-    local x = inv[n] or {}
-    local disks = inv_disks(x)
-    local d1 = disks[1] or { "-", "-", "-" }
-    row("node" .. n, fmt(x.type), fmt(x.ram), d1[1], d1[2], d1[3], fmt(x.inventory))
-    for k = 2, #disks do
-      row("node" .. n, "-", "-", disks[k][1], disks[k][2], disks[k][3], "-")
-    end
-  end
-  return true
-end
-
 local function inventory_status(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
-  return print_inventory(ctx, nodes_of(ctx))
+  local res = actions.inventory_list(ctx, request(ctx))
+  print_inventory(res.nodes, res.inventory)
+  return true
 end
 inventory.status = inventory_status
 inventory.list = inventory_status
@@ -636,15 +551,12 @@ local SHOW_KEYS = { "type", "chip", "model", "revision", "ram", "serial", "mac",
 function inventory.show(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
-  local list, le = nodes_given(ctx, "inventory show")
-  if not list then return nil, le end
-  local inv = ctx.ops:inventory_list()
-  local shown, missing = 0, {}
-  for _, n in ipairs(list) do
-    local x = inv[n]
-    if not x then
-      missing[#missing + 1] = n
-    else
+  local res, ae = actions.inventory_show(ctx, request(ctx))
+  if not res then return nil, ae end
+  local shown = 0
+  for _, n in ipairs(res.nodes) do
+    local x = res.inventory[n]
+    if x then
       if shown > 0 then out("") end
       shown = shown + 1
       local function row(k, v) out("    %-10s %s", k:upper(), v) end
@@ -672,19 +584,17 @@ function inventory.show(argv, i, ctx)
       end
     end
   end
-  io.stdout:flush()
-  for _, n in ipairs(missing) do
+  for _, n in ipairs(res.missing) do
     ctx.log:warning("node%d: no inventory stored ('inventory refresh %d' collects it)", n, n)
   end
-  if shown == 0 then return err("inventory show: nothing stored for the nodes given") end
-  return true
+  return done(res, ae)
 end
 
 -- "inventory": status; "inventory NODES": show
 function inventory.DEFAULT(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
-  if not ctx.nodes or #ctx.nodes == 0 then return print_inventory(ctx, nodes_of(ctx)) end
+  if not ctx.nodes or #ctx.nodes == 0 then return inventory_status({}, 1, ctx) end
   return inventory.show({}, 1, ctx)
 end
 
@@ -692,12 +602,8 @@ end
 function inventory.refresh(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = inventory, action = "refresh" })
   if not opts then return nil, e end
-  local list, le = nodes_given(ctx, "inventory refresh")
-  if not list then return nil, le end
-  if ctx.dry then return err("inventory refresh: no dry run, it boots the nodes") end
-  local first_err
-  for _, n in ipairs(list) do
-    local inv, saved = ctx.ops:inventory(n)
+  return done(actions.inventory_refresh(ctx, request(ctx), function(item)
+    local n, inv = item.node, item.inventory
     if inv then
       out("node%d: %s%s%s%s%s, disks %s", n, inv.type or "unknown",
         inv.chip and (" " .. inv.chip) or "", inv.ram and (", RAM " .. inv.ram) or "",
@@ -705,20 +611,16 @@ function inventory.refresh(argv, i, ctx)
         inv.disks ~= "" and inv.disks or "-")
       if inv.model or inv.flash then info(ctx, "node%d: %s", n, inv.model or inv.flash) end
       if inv.warning then ctx.log:warning("node%s: %s", n, inv.warning) end
-      if saved and saved.flush_err then
-        ctx.log:warning("state not saved: %s", saved.flush_err.errmsg or "?")
+      if item.flush_error then
+        ctx.log:warning("state not saved: %s", item.flush_error.errmsg or "?")
       end
     else
-      ctx.log:err("%s", saved.errmsg)
-      if saved.forgot then
-        ctx.log:warning("node%s: stale %s removed from the state", n, saved.forgot)
+      ctx.log:err("%s", item.error.errmsg)
+      if item.forgot then
+        ctx.log:warning("node%s: stale %s removed from the state", n, item.forgot)
       end
-      first_err = first_err or saved
     end
-  end
-  if not ctx.dry then ctx.ops:sync() end
-  if first_err then return nil, { errmsg = "inventory incomplete", exitcode = first_err.exitcode } end
-  return true
+  end))
 end
 inventory.up = inventory.refresh
 
@@ -753,9 +655,7 @@ function node.DEFAULT(argv, i, ctx)
     end
     j = j + 1
   end
-  local list = nodes_of(ctx)
-  print_status(ctx, list)
-  print_known_inventory(ctx, list)
+  print_status(ctx, actions.status(ctx, request(ctx)))
   return true
 end
 
@@ -768,63 +668,54 @@ local boardcmd = {}
 
 function boardcmd.status(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  out("board: %s (%s)", ctx.ops.p.name, ctx.ops.p.model)
-  local b = ctx.ops:boot_info()
+  local res = actions.board_status(ctx, request(ctx))
+  out("board: %s (%s)", res.board, res.model)
+  local b = res.boot
   out("boot: %s%s%s", b.kind == "kexec" and "kexec" or "u-boot (no kexec marker)",
     b.loaded and os.date("!, loaded %Y-%m-%dT%H:%M:%SZ", b.loaded) or "",
     b.uptime_s and string.format(", up %ds", b.uptime_s) or "")
-  local list = nodes_of(ctx)
-  print_status(ctx, list)
-  print_known_inventory(ctx, list)
+  print_status(ctx, res)
   return true
 end
 boardcmd.DEFAULT = boardcmd.status
 
 function boardcmd.save(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local r, e = ctx.ops:save(nil, { force = true })
-  if not r then return nil, e end
-  for _, s in ipairs(r.skipped) do ctx.log:warning("not saved, undefined state: %s", s) end
-  if r.flush_err then return nil, r.flush_err end
-  out("saved to %s%s", r.path, r.flushed and "" or " (unchanged)")
+  local res, e = actions.board_save(ctx)
+  if not res then return nil, e end
+  for _, s in ipairs(res.skipped) do ctx.log:warning("not saved, undefined state: %s", s) end
+  if e then return nil, e end
+  out("saved to %s%s", res.path, res.flushed and "" or " (unchanged)")
   return true
 end
 
 -- the cached state to the persistent file, if it differs (bmc service stop)
 function boardcmd.flush(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local fl, why = state.flush(ctx.ops.hal, { force = true })
-  if fl == nil then return nil, why end
-  out("%s%s", state.path(), fl and ": flushed" or (" (" .. why .. ")"))
+  local res, e = actions.board_flush(ctx)
+  if not res then return nil, e end
+  out("%s%s", res.path, res.flushed and ": flushed" or (" (" .. res.why .. ")"))
   return true
 end
 
 function boardcmd.restore(argv, i, ctx)
   local opts, e = CLI.parse_into_table({ stagger = tonumber(os.getenv("BMCLI_STAGGER_MS") or "") or 1000 }, argv, i)
   if not opts then return nil, e end
-  local r, re = ctx.ops:restore(opts)
-  if not r then return nil, re end
-  if not r.source then
+  local res, re = actions.board_restore(ctx, opts)
+  if not res then return nil, re end
+  if not res.source then
     out("no state file, nothing restored")
     return true
   end
-  info(ctx, "restoring from %s", r.source)
-  if r.warning then ctx.log:warning("%s", r.warning) end
-  local changed = false
-  for _, res in ipairs(r.results) do
-    print_power(ctx, res)
-    changed = changed or res.changed
-  end
-  if changed and not ctx.dry then
-    local s, se = ctx.ops:sync()
-    if not s then return nil, se end
-  end
-  return true
+  info(ctx, "restoring from %s", res.source)
+  if res.warning then ctx.log:warning("%s", res.warning) end
+  for _, x in ipairs(res.nodes) do print_power(ctx, x) end
+  return done(res, re)
 end
 
 function boardcmd.sync(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local r, e = ctx.ops:sync()
+  local r, e = actions.board_sync(ctx)
   if not r then return nil, e end
   if r.warning then ctx.log:warning("%s", r.warning) end
   for _, n in ipairs(r.adopted or {}) do out("node%d: rail on by the latch, regulator enabled (adopted)", n) end
@@ -992,6 +883,33 @@ function M.logger(conf, hal_name, prog, verbose)
   return lg
 end
 
+--- context ---
+
+-- fills ctx (dry, verbose as given) for a run of actions: ctx.ops (HAL and
+-- board: the environment, else the config file, else linux and detected),
+-- ctx.log (M.logger); prog: the name for syslog. Returns ctx | nil, err
+function M.context(ctx, prog)
+  local conf, cerr = config.load()
+  if not conf then return nil, cerr end
+  local hal_name, hal_src = config.get(conf, "hal", "BMCLI_HAL", "linux")
+  if not hal_name:match("^[%w_]+$") or hal_name == "dryrun" then
+    return nil, { errmsg = string.format("unknown hal '%s' (%s), use linux or mock", hal_name, hal_src), exitcode = 2 }
+  end
+  local hok, hal = pcall(require, "bmcli.hal." .. hal_name)
+  if not hok then
+    return nil, { errmsg = string.format("unknown hal '%s' (%s), use linux or mock", hal_name, hal_src), exitcode = 2 }
+  end
+  local forced, bsrc = config.get(conf, "board", "BMCLI_BOARD", nil)
+  local profile, perr = board.detect(hal, forced or "", bsrc)
+  if not profile then return nil, perr end
+  if ctx.dry then hal = require("bmcli.hal.dryrun")(hal) end
+  ctx.ops = ops_mod.new(hal, profile)
+  local lg, lerr = M.logger(conf, hal_name, prog or "bmcli", ctx.verbose)
+  if not lg then return nil, lerr end
+  ctx.log, ctx.ops.log = lg, lg
+  return ctx
+end
+
 --- entry ---
 
 -- argv: the arguments; prog: the name bmcli was called by (multicall)
@@ -1027,26 +945,8 @@ function M.main(argv, prog)
     rest[1] = "board"
   end
 
-  -- HAL (how the board is reached) and board (which revision): the
-  -- environment, else the config file, else linux and detected
-  local conf, cerr = config.load()
-  if not conf then return nil, cerr end
-  local hal_name, hal_src = config.get(conf, "hal", "BMCLI_HAL", "linux")
-  if not hal_name:match("^[%w_]+$") or hal_name == "dryrun" then
-    return nil, { errmsg = string.format("unknown hal '%s' (%s), use linux or mock", hal_name, hal_src), exitcode = 2 }
-  end
-  local hok, hal = pcall(require, "bmcli.hal." .. hal_name)
-  if not hok then
-    return nil, { errmsg = string.format("unknown hal '%s' (%s), use linux or mock", hal_name, hal_src), exitcode = 2 }
-  end
-  local forced, bsrc = config.get(conf, "board", "BMCLI_BOARD", nil)
-  local profile, perr = board.detect(hal, forced or "", bsrc)
-  if not profile then return nil, perr end
-  if ctx.dry then hal = require("bmcli.hal.dryrun")(hal) end
-  ctx.ops = ops_mod.new(hal, profile)
-  local lg, lerr = M.logger(conf, hal_name, prog, ctx.verbose)
-  if not lg then return nil, lerr end
-  ctx.log, ctx.ops.log = lg, lg
+  local _, cerr = M.context(ctx, prog)
+  if cerr then return nil, cerr end
   return CLI.action(M.commands, rest, 1, ctx)
 end
 

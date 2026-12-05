@@ -165,7 +165,14 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - hal = how bmcli reaches the hardware (`hal/linux.lua` local sysfs and
   GPIO, `hal/mock.lua` tests, `hal/dryrun.lua` wraps one; the planned API
   client plugs in at the ops level instead, see "REST API (planned)").
-  board = which revision, as data:
+  actions.lua (12/2026): the commands as data, between cli and ops: a
+  request (nodes, options) in, plain data out (tests/actions.lua checks:
+  no functions, metatables, cycles), nothing printed; errors with `kind`
+  (usage, unsupported, busy, state, notfound, failed; `actions.kind()`
+  falls back to the exit code). An optional per node callback lets the
+  cli print as it goes. cli.lua: argv -> request, result -> text
+  (renderers), `M.context(ctx, prog)` sets up ops and the logger (also for
+  the API server). board = which revision, as data:
   `board/common.lua` (shared, the `profile`/`usb` helpers), `board/v2_4.lua`,
   `board/v2_5.lua`; `board.lua` loads and detects them. Decided against a
   hal per revision (user question, 12/2026): the two are independent axes,
@@ -498,8 +505,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   login. Node serial consoles in the browser later (SSH + picocom for now).
 - Steps: (1) these notes; (2) DONE (12/2026, mock tests only) `log.lua`,
   cli.lua and ops output through it (changes now `N:`, `-v` also shows
-  the waits); (2b) cli.lua actions return data, renderers
-  print, error kinds; (3) flock; (4) `api.lua`: listeners, HTTP, router, JSON;
+  the waits); (2b) DONE (12/2026, mock tests only) actions.lua, cli.lua
+  renders, error kinds in ops; (3) flock; (4) `api.lua`: listeners, HTTP, router, JSON;
   (5) auth: checkpassword, sessions, static tokens; (6) `api start`, socket
   handling, `BMC_MODE=api`; (7) client backend; (8) `/metrics`; (9) tests
   on the mock (existing cases once more through the client, same output;
