@@ -55,7 +55,7 @@ bmcli -v board                  # with rail, en, latch shadow, LED, line errors
 The old order `node ID ACTION` is refused with the new form as a hint
 (`E: the nodes go last now: 'node power on 2'`).
 
-`Node` (a symlink to bmcli in `/usr/bin`) is `bmcli node`, only that subtree:
+`Node` (a symlink to bmcli in `/opt/bmcli/bin`, both linked into `/usr/local/bin`) is `bmcli node`, only that subtree:
 `Node power on 2`, `Node 1-2`, `Node msd stop 1`, `Node help`.
 
 Bash completion for both: `/etc/bash_completion.d/turingpi2-bmcli.bash`. The

@@ -4,7 +4,8 @@
 --
 -- bmcli - board management CLI for the Turing Pi 2 BMC
 -- Modules are searched in BMCLI_LIB, then <dir of this script>/../lib
--- (repo layout bin/ + lib/, installed layout /usr/bin + /usr/lib/bmcli).
+-- (repo layout bin/ + lib/, installed layout /opt/bmcli/bin + /opt/bmcli/lib/bmcli,
+-- called by the symlinks in /usr/local/bin).
 
 local function dirname(p) return (p or ""):match("^(.*)/[^/]*$") or "." end
 local function exists(p) local f = io.open(p) if f then f:close() end return f ~= nil end

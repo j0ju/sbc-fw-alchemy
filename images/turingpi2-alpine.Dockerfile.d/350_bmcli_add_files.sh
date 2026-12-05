@@ -2,6 +2,8 @@
 # (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
 #
 # installs bmcli into /target, packages come from 150_bmcli_install_pkgs.sh
+#  * code and executables go to /opt/bmcli, user callables (bmcli, Node)
+#    are symlinked into /usr/local/bin
 #  * code is taken from BMCLI_SRC, default: this snippet's .d dir, a symlink
 #    to bmcli/ next to it (singlestep mode copies only snippets and their .d)
 #  * the bmc service (default runlevel) is enabled unless BMC_ENABLE=no; it
@@ -19,24 +21,34 @@ if [ ! -f "$BMCLI_SRC/bin/bmcli" ]; then
   exit 1
 fi
 
-# code: /usr/bin/bmcli finds its modules in /usr/bin/../lib/bmcli
-install -D -m 0755 "$BMCLI_SRC/bin/bmcli" /target/usr/bin/bmcli
+# code below /opt/bmcli: /opt/bmcli/bin/bmcli finds its modules in
+# /opt/bmcli/bin/../lib/bmcli (through the symlinks below by readlink -f)
+BMCLI_PREFIX=/opt/bmcli
+install -D -m 0755 "$BMCLI_SRC/bin/bmcli" "/target$BMCLI_PREFIX/bin/bmcli"
 # multicall: Node is "bmcli node"
-ln -sfn bmcli /target/usr/bin/Node
-# bash completion of both, read by bash-completion at shell start
-install -D -m 0644 "$BMCLI_SRC/etc/bash_completion.d/turingpi2-bmcli.bash" \
-  /target/etc/bash_completion.d/turingpi2-bmcli.bash
-mkdir -p /target/usr/lib/bmcli/hal /target/usr/lib/bmcli/board
+ln -sfn bmcli "/target$BMCLI_PREFIX/bin/Node"
+mkdir -p "/target$BMCLI_PREFIX/lib/bmcli/hal" "/target$BMCLI_PREFIX/lib/bmcli/board"
 for f in "$BMCLI_SRC"/lib/bmcli/*.lua; do
-  install -m 0644 "$f" /target/usr/lib/bmcli/
+  install -m 0644 "$f" "/target$BMCLI_PREFIX/lib/bmcli/"
 done
 # the board revisions (board.lua loads them)
 for f in "$BMCLI_SRC"/lib/bmcli/board/*.lua; do
-  install -m 0644 "$f" /target/usr/lib/bmcli/board/
+  install -m 0644 "$f" "/target$BMCLI_PREFIX/lib/bmcli/board/"
 done
 for f in "$BMCLI_SRC"/lib/bmcli/hal/linux.lua "$BMCLI_SRC"/lib/bmcli/hal/dryrun.lua; do
-  install -m 0644 "$f" /target/usr/lib/bmcli/hal/
+  install -m 0644 "$f" "/target$BMCLI_PREFIX/lib/bmcli/hal/"
 done
+# user callables in PATH: relative symlinks in /usr/local/bin
+mkdir -p /target/usr/local/bin
+for f in bmcli Node; do
+  ln -sfn "../../..$BMCLI_PREFIX/bin/$f" "/target/usr/local/bin/$f"
+done
+# the layout before /opt/bmcli (an image built over an older target)
+rm -f /target/usr/bin/bmcli /target/usr/bin/Node
+! [ -d /target/usr/lib/bmcli ] || rm -r /target/usr/lib/bmcli
+# bash completion of both, read by bash-completion at shell start
+install -D -m 0644 "$BMCLI_SRC/etc/bash_completion.d/turingpi2-bmcli.bash" \
+  /target/etc/bash_completion.d/turingpi2-bmcli.bash
 
 # service and its config
 # bmc: detect and sync the board on start (BMC_MODE=sync), or restore/save

@@ -16,7 +16,7 @@
 
 description="Turing Pi 2 board management (bmcli)"
 
-: "${BMCLI:=/usr/bin/bmcli}"
+: "${BMCLI:=/opt/bmcli/bin/bmcli}"
 : "${BMC_MODE:=sync}"
 : "${BMC_RESTORE_OPTS:=}"
 : "${BMC_SAVE_ON_STOP:=yes}"

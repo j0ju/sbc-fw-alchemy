@@ -74,7 +74,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   `node msd start 3`); the old `node ID ACTION` is refused with a hint.
   Switching actions need the nodes given. PRIORITY of `power` and `msd` is
   only `status`: an ambiguous abbreviation must never pick a switch.
-- Multicall: `Node` (symlink in `/usr/bin`) = `bmcli node`. Completion:
+- Multicall: `Node` (symlink in `/opt/bmcli/bin`, both linked into `/usr/local/bin`) = `bmcli node`. Completion:
   `etc/bash_completion.d/turingpi2-bmcli.bash`, candidates from
   `bmcli __complete WORDS...` (cli.lua `M.complete`, uses the tables' `ARGS`,
   `VALUES`, `NODES`). New DATA words go into `ARGS` of their table.

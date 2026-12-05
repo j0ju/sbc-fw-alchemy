@@ -21,7 +21,7 @@
 #export BMCLI_STATE=/var/lib/bmcli/state
 #export BMCLI_STATE_FLUSH_S=1800
 
-#BMCLI=/usr/bin/bmcli
+#BMCLI=/opt/bmcli/bin/bmcli
 
 # Node consoles on the BMC: the UARTs start in tty defaults (9600, cooked),
 # reading a node console gives nothing until they are set like this.
