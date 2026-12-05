@@ -593,6 +593,19 @@ function ops:wait_disks(drv, n)
   return last
 end
 
+-- the storage gadget of a type (RK1, CM4, CM5): env (eg. BMCLI_CM4_MSG64)
+-- if set ("": none), else the first in the gadget dirs that exists, else
+-- the one in the first dir (for the messages); exists: whether it is there
+function ops:gadget(gtype, env)
+  local bin = os.getenv(env or "")
+  if bin then return bin, bin ~= "" and self.hal.exists(bin) end
+  local dirs, name = self.p.gadget_dirs or {}, string.format(self.p.gadget_name or "%s", gtype or "?")
+  for _, d in ipairs(dirs) do
+    if self.hal.exists(d .. "/" .. name) then return d .. "/" .. name, true end
+  end
+  return (dirs[1] or ".") .. "/" .. name, false
+end
+
 -- loads what makes the module a USB storage device; returns a description
 -- rpiboot: the boot dir, BMCLI_RPIBOOT_DIR, else the storage gadget of
 -- the boot device (id: CM4 0a5c:2711, CM5 0a5c:2712) if its bootfiles.bin
@@ -602,13 +615,13 @@ function ops:rpiboot_dir(drv, id)
   local dir = os.getenv(drv.env)
   if dir then return dir, "msd firmware loaded" end
   local g = drv.gadgets and drv.gadgets[id] or {}
-  local bin = os.getenv(g.env or "") or g.bin
-  if g.legacy == false and not (bin and bin ~= "" and self.hal.exists(bin)) then
+  local bin, there = self:gadget(g.type, g.env)
+  if g.legacy == false and not there then
     error({ errmsg = string.format("%s (%s): no legacy msd firmware, needs its storage gadget: %s missing "
-      .. "(make output/turingpi2-alpine.%s.mass-storage-gadget64.bin)", g.type or "?", id or "?",
-      bin ~= "" and bin or g.env .. "=\"\"", g.type or "?"), exitcode = 2 })
+      .. "(make output/turingpi2-alpine.usbboot.tar)", g.type or "?", id or "?",
+      bin ~= "" and bin or g.env .. "=\"\""), exitcode = 2 })
   end
-  if bin and bin ~= "" and self.hal.exists(bin) then
+  if there then
     dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/" .. (g.dir or "rpiboot-msg64")
     local ok, err = self.hal.mkdir_p(dir)
     if not ok then error(err) end
@@ -626,8 +639,8 @@ end
 function ops:rockusb_loader(drv)
   local l = os.getenv(drv.env)
   if l then return l, "usbplug loaded" end
-  local bin = os.getenv(drv.gadget_env or "") or drv.gadget_bin
-  if bin and bin ~= "" and self.hal.exists(bin) then return bin, "RK1 storage gadget loaded" end
+  local bin, there = self:gadget(drv.type, drv.gadget_env)
+  if there then return bin, "RK1 storage gadget loaded" end
   return drv.loader, "usbplug loaded"
 end
 
@@ -1314,7 +1327,7 @@ function ops:inventory(n)
       inv.serial = m.usb.serial
       inv.mac = ops.mac_of(cfg.mac)
     else
-      inv.warning = "legacy msd firmware: no type, RAM and serial (put the storage gadget into /mmc/CM4)"
+      inv.warning = "legacy msd firmware: no type, RAM and serial (put the storage gadget into /mmc/TP2)"
     end
   end
   local d = {}

@@ -667,6 +667,24 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect "CM5 (0a5c:2712): no legacy msd firmware, needs its storage gadget: $tmp/cm5-none.bin missing"
     if mock log | grep -q "^rpiboot"; then current="msd CM5 without gadget: no rpiboot"; fail "$(mock log | grep "^rpiboot")"; else ok; fi
     run 0 node msd stop 2
+    # without its env: /mmc/TP2/<type>.storage-gadget.usbboot, missing
+    mock clear
+    BMCLI_RUN_DIR="$tmp/run" run 2 node msd start 2
+    expect "CM5 (0a5c:2712): no legacy msd firmware, needs its storage gadget: /mmc/TP2/CM5.storage-gadget.usbboot missing"
+    run 0 node msd stop 2
+    # the image's copy in /opt/bmcli/lib, the one in /mmc/TP2 preferred
+    mock file /opt/bmcli/lib/CM5.storage-gadget.usbboot cm5
+    mock clear
+    BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 2
+    current="msd CM5 gadget in /opt/bmcli/lib"
+    if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = /opt/bmcli/lib/CM5.storage-gadget.usbboot ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
+    run 0 node msd stop 2
+    mock file /mmc/TP2/CM5.storage-gadget.usbboot cm5
+    mock clear
+    BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 2
+    current="msd CM5 gadget in /mmc/TP2"
+    if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = /mmc/TP2/CM5.storage-gadget.usbboot ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
+    run 0 node msd stop 2
     : > "$tmp/cm5.bin"
     mock clear
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_CM5_MSG64="$tmp/cm5.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -v node msd start 2

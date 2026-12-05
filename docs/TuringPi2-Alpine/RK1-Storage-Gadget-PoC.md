@@ -4,8 +4,9 @@ Status: **in use** since 12/2026 as the RK1 storage gadget of bmcli
 (`bmcli node msd`, `bmcli node inventory`), see Part 3 and
 `docs/TuringPi2-Alpine/bmcli/README.md`. Built by
 `images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh`
-(`make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`), copied to
-`/mmc/RK1/` on the BMC. Started as a proof of concept, verified 2026-11-30 on
+(`make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`, all gadgets:
+`make output/turingpi2-alpine.usbboot.tar`), on the BMC
+`/mmc/TP2/RK1.storage-gadget.usbboot`. Started as a proof of concept, verified 2026-11-30 on
 a TuringPi2 **v2.4** board with Turing RK1 (RK3588) modules and an Alpine
 based BMC image (kernel 6.12, then still with `bmcd`/`tpi`).
 
@@ -491,8 +492,8 @@ bmcli node inventory 1      # boots it, reads type, chip, RAM, serial, disks, of
 bmcli node msd stop 1       # node off, boot pin released
 ```
 
-bmcli takes `/mmc/RK1/turingpi2-alpine.RK1.mass-storage-gadget64.bin` if it
-exists (`BMCLI_RK1_GADGET`, empty: the usbplug loader with the `rockusb`
+bmcli takes `RK1.storage-gadget.usbboot` in `/mmc/TP2`, else in
+`/opt/bmcli/lib`, if it exists (`BMCLI_RK1_GADGET`, empty: the usbplug loader with the `rockusb`
 driver, eMMC only, no RAM/serial). Manual equivalent: node off, USB routed to
 the BMC with the boot pin set, node on, then
 `rkdeveloptool db turingpi2-alpine.RK1.mass-storage-gadget64.bin`.

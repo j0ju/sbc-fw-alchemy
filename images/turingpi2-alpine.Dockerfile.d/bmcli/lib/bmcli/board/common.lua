@@ -33,13 +33,12 @@ local common = {
   --       as the CM4 one; else the SPL loader (usbplug) makes it a Rockusb
   --       device (2207:350b again), the rockusb kernel module a block device
   --  CM4: 0a5c:2711, rpiboot boots usbboot's mass-storage-gadget64 if its
-  --       bootfiles.bin (make output/turingpi2-alpine.CM4.mass-storage-
-  --       gadget64.bin) is there: Linux exports each CM4 block device
+  --       bootfiles.bin (gadget_dirs) is there: Linux exports each CM4 block device
   --       (0a5c:0104); else bootcode4.bin/start4.elf (the legacy msd
   --       firmware, as rustpiboot), the VideoCore shows the eMMC as USB
   --       storage (0a5c:0001)
-  --  CM5: 0a5c:2712, the same storage gadget built for the BCM2712 (make
-  --       output/turingpi2-alpine.CM5.mass-storage-gadget64.bin); no legacy
+  --  CM5: 0a5c:2712, the same storage gadget built for the BCM2712
+  --       (gadget_dirs); no legacy
   --       msd firmware for it
   usbboot = {
     -- node_name: what the node calls the disk (the gadget names its own)
@@ -50,8 +49,8 @@ local common = {
       node_name = "mmcblk0",
       type = "RK1",
       loader = "/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin", env = "BMCLI_RK_LOADER",
-      -- preferred if present, BMCLI_RK1_GADGET="" uses the usbplug loader
-      gadget_bin = "/mmc/RK1/turingpi2-alpine.RK1.mass-storage-gadget64.bin",
+      -- the storage gadget (gadget_dirs): preferred if present,
+      -- BMCLI_RK1_GADGET="" uses the usbplug loader
       gadget_env = "BMCLI_RK1_GADGET",
       -- inventory with the usbplug loader: rkdeveloptool rci/rfi, only while
       -- the kernel driver is unbound from the interface (else "creating comm
@@ -68,17 +67,20 @@ local common = {
       -- revision code (type, RAM), its serial string the CM4 serial
       type = "CM4",
       loader = "/opt/rpiboot/share/rpiboot/msd", env = "BMCLI_RPIBOOT_DIR", timeout_s = 60,
-      -- the storage gadget by the boot device: preferred if present;
+      -- the storage gadget (gadget_dirs) by the boot device: preferred if present;
       -- rpiboot -d <run_dir>/<dir>, its bootfiles.bin a link to it; the
       -- gadget's env "" uses the legacy firmware (CM4 only: legacy = false
       -- refuses without the gadget)
       gadgets = {
-        ["0a5c:2711"] = { type = "CM4", dir = "rpiboot-msg64", env = "BMCLI_CM4_MSG64",
-          bin = "/mmc/CM4/turingpi2-alpine.CM4.mass-storage-gadget64.bin" },
-        ["0a5c:2712"] = { type = "CM5", dir = "rpiboot-msg64.CM5", env = "BMCLI_CM5_MSG64", legacy = false,
-          bin = "/mmc/CM5/turingpi2-alpine.CM5.mass-storage-gadget64.bin" },
+        ["0a5c:2711"] = { type = "CM4", dir = "rpiboot-msg64", env = "BMCLI_CM4_MSG64" },
+        ["0a5c:2712"] = { type = "CM5", dir = "rpiboot-msg64.CM5", env = "BMCLI_CM5_MSG64", legacy = false },
       } },
   },
+  -- the storage gadgets (make output/turingpi2-alpine.usbboot.tar), by
+  -- type (RK1, CM4, CM5): the first dir that has gadget_name, the user's
+  -- copy on the eMMC before the image's
+  gadget_dirs = { "/mmc/TP2", "/opt/bmcli/lib" },
+  gadget_name = "%s.storage-gadget.usbboot",
   run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   -- written by the kexec-load hook (etc/conf.d/kexec-load) into the DT it
   -- hands over: the epoch second the kexec was loaded; U-Boot's DT never

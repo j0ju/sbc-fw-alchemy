@@ -203,8 +203,8 @@ only the node's own boot pin):
 2. 2 s off, power on, boot pin released after 1 s: the module boots from USB,
    by the vendor of its USB boot device:
    * RK1 (`2207:350b`, maskrom), preferred: if
-     `/mmc/RK1/turingpi2-alpine.RK1.mass-storage-gadget64.bin` exists
-     (`BMCLI_RK1_GADGET`), `rkdeveloptool db` loads the RK1 storage gadget
+     the storage gadget `RK1.storage-gadget.usbboot` exists (`/mmc/TP2/`,
+     else `/opt/bmcli/lib/`; `BMCLI_RK1_GADGET`), `rkdeveloptool db` loads the RK1 storage gadget
      (see `docs/TuringPi2-Alpine/RK1-Storage-Gadget-PoC.md`, Part 3): mainline
      U-Boot and a minimal, module-less Linux with a busybox initramfs, in
      RAM only. Its `/init` is the CM4 gadget's (`rk1-mass-storage-gadget64.build.sh.d/init`): each
@@ -216,16 +216,16 @@ only the node's own boot pin):
      `make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`
      (`rk1-mass-storage-gadget64.build.sh` in `images/turingpi2-alpine.Dockerfile.d`:
      Armbian's kernel sources if an Armbian RK1 build left them in `input/`,
-     else a pinned kernel.org release, cross compiled), about 11 MB, copy it
-     to `/mmc/RK1/`; `db` 2.5 s, power on to disks about 14 s, `msd 1`
+     else a pinned kernel.org release, cross compiled), about 11 MB; on the
+     BMC `/mmc/TP2/RK1.storage-gadget.usbboot`; `db` 2.5 s, power on to disks about 14 s, `msd 1`
      about 16 s in all (v2.4, RK1 without NVMe; 37 MB/s read).
    * RK1 otherwise: `rkdeveloptool db` loads the RK3588 SPL loader
      (usbplug, the one bmcd uses, `/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin`),
      the `rockusb` kernel module makes its eMMC a block device (vendor
      `Rockchip`, `2207:350b`); `BMCLI_RK_LOADER` overrides both,
    * CM4 (`0a5c:2711`), preferred: if
-     `/mmc/CM4/turingpi2-alpine.CM4.mass-storage-gadget64.bin` exists
-     (`BMCLI_CM4_MSG64`), rpiboot boots a slim storage gadget made from
+     `CM4.storage-gadget.usbboot` exists (`/mmc/TP2/`, else
+     `/opt/bmcli/lib/`; `BMCLI_CM4_MSG64`), rpiboot boots a slim storage gadget made from
      usbboot's `mass-storage-gadget64`: its kernel and firmware, an
      initramfs of a static busybox, `/init` and the 8 modules not built in
      (USB gadget, AHCI). It exports each block device of the CM4 (eMMC/SD
@@ -239,15 +239,20 @@ only the node's own boot pin):
      (`cm4-mass-storage-gadget64.build.sh` and its `.d/init`: usbboot and
      busybox pinned; `pcie_aspm=off` in `cmdline.txt`: without it the
      ASM1061 SATA controller of node 3 panics the CM4 kernel in about 1 of
-     4 boots). Not in the image (11.7 MB), copy it to `/mmc/CM4/`; `msd 3` about
+     4 boots). Not in the image (11.7 MB), on the BMC
+     `/mmc/TP2/CM4.storage-gadget.usbboot`; `msd 3` about
      20 s with eMMC and SATA (usbboot's own: 30 MB, 25 s; legacy msd: 15 s).
      `/init` takes `ums.devices=`, `ums.ro=1`, `ums.wait=`, `ums.settle=`
      on the kernel command line.
    * CM5 (`0a5c:2712`): the same gadget built for the BCM2712,
-     `/mmc/CM5/turingpi2-alpine.CM5.mass-storage-gadget64.bin`
-     (`BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`,
+     `CM5.storage-gadget.usbboot` (`/mmc/TP2/`, else `/opt/bmcli/lib/`;
+     `BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`,
      linked into `/run/bmcli/rpiboot-msg64.CM5/`. There is no legacy msd
      firmware for the BCM2712: without the file `msd` fails.
+   * The storage gadgets all at once: `make output/turingpi2-alpine.usbboot.tar`
+     builds the three and packs them under the names bmcli looks for
+     (`<type>.storage-gadget.usbboot`); on the BMC
+     `tar -xf turingpi2-alpine.usbboot.tar -C /mmc/TP2`.
    * CM4 otherwise: `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
      legacy msd firmware (`bootcode4.bin`, `start4.elf`, the ones bmcd
      embeds), the VideoCore shows the eMMC as USB storage (`0a5c:0001`).
