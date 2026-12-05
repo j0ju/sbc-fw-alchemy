@@ -6,6 +6,8 @@ umask 022
 # next kexec boots with the boot flash /dev/mtd0 writable; in /run, so it
 # holds for one reboot only
 KEXEC_UNLOCK="${BMC_KEXEC_UNLOCK:-/run/kexec-unlock}"
+# where NAND mounts the NAND overlay (UBI volume overlay) for writing
+OVL_MNT=/mnt
 
 # unlock: the next kexec reboot only, every later boot is locked again
 unlock() {
@@ -90,7 +92,7 @@ flash() {
   NAND_ROOT_TMP=/overlay/nand
   EROFS_IMG=/overlay/nand.erofs
 
-  trap 'rs=$?; set +e; detach; overlay_ro; exit $rs' EXIT
+  trap 'rs=$?; set +e; ! mountpoint -q "$OVL_MNT" || umount "$OVL_MNT"; detach; overlay_ro; exit $rs' EXIT
   overlay_rw
 
   echo "I: prepare root for NAND (ubifs/erofs) in $NAND_ROOT_TMP"
@@ -252,6 +254,10 @@ flash() {
     echo "I: NAND rootfs up-to-date"
   fi
 
+  overlay_mount
+  overlay_fill
+  umount "$OVL_MNT"
+
   detach
   overlay_ro
   trap - EXIT
@@ -281,6 +287,88 @@ overlay_ro() {
     mount -o remount,ro /overlay
     OVERLAY_WAS_RO=
   fi
+}
+
+# overlay_mount: the NAND overlay at OVL_MNT, created on the free space if
+# missing; UBI attached
+overlay_mount() {
+  attach
+  if [ -z "$(ubi_find_vol overlay)" ]; then
+    echo "I: UBI volume 'overlay' not found"
+    FREE_LEBs=$( cat /sys/class/ubi/ubi0/avail_eraseblocks )
+    ubimkvol /dev/ubi0 -N overlay -t dynamic -S $FREE_LEBs
+    echo "I: UBI volume 'overlay' created"
+  fi
+  echo "I: mount UBI overlay at $OVL_MNT"
+  mount -t ubifs ubi:overlay "$OVL_MNT"
+  mkdir -p "$OVL_MNT/upper" "$OVL_MNT/work"
+}
+
+# overlay_fill: the NAND overlay (mounted at OVL_MNT) gets a full copy of the
+# running overlay (/overlay/upper), then what differs on NAND (overlay_seed);
+# bails out if the copy does not fit
+overlay_fill() {
+  echo "I: cleanup and prepare overlay"
+  rm -rf "$OVL_MNT"/*
+  mkdir -p "$OVL_MNT/work" "$OVL_MNT/upper"
+
+  need=$(du -sk /overlay/upper | cut -f1)
+  free=$(df -k "$OVL_MNT" | awk 'NR == 2 { print $4 }')
+  echo "I: overlay: ${need} KB, NAND overlay: ${free} KB free"
+  if [ "$need" -ge "$free" ]; then
+    echo "E: /overlay/upper (${need} KB) does not fit into the NAND overlay (${free} KB), ABORT" >&2
+    exit 1
+  fi
+  echo "I: copy /overlay/upper to the NAND overlay"
+  tar cf - --xattrs -C /overlay upper | tar xf - --xattrs -C "$OVL_MNT"
+
+  overlay_seed
+}
+
+# overlay_seed: what differs on NAND, in its overlay (OVL_MNT/upper, a file
+# there replaces the one of the rootfs): the hostname with -NAND, the bmcli
+# state, the storage gadgets (if they fit, else a warning)
+overlay_seed() {
+  u="$OVL_MNT/upper"
+
+  h="$(cat /etc/hostname 2> /dev/null || hostname)"
+  case "$h" in
+    *-NAND ) nh="$h" ;;
+    * ) nh="$h-NAND" ;;
+  esac
+  mkdir -p "$u/etc"
+  echo "$nh" > "$u/etc/hostname"
+  if [ -f /etc/hosts ]; then
+    awk -v h="$h" -v nh="$nh" '!/^[[:space:]]*#/ { for (i = 2; i <= NF; i++) if ($i == h) $i = nh } 1' \
+      /etc/hosts > "$u/etc/hosts"
+  fi
+  echo "I: seed: hostname $nh (/etc/hostname, /etc/hosts)"
+
+  for st in /run/cache/bmcli/state /var/lib/bmcli/state; do
+    [ -f "$st" ] || continue
+    mkdir -p "$u/var/lib/bmcli"
+    cp -p "$st" "$u/var/lib/bmcli/state"
+    echo "I: seed: bmcli state from $st"
+    break
+  done
+
+  for g in /mmc/TP2/*.storage-gadget.usbboot; do
+    [ -f "$g" ] || continue
+    dst="$u/opt/bmcli/lib/${g##*/}"
+    if same "$g" "$dst"; then
+      echo "I: seed: ${g##*/} up-to-date"
+      continue
+    fi
+    need=$(( $(stat -c %s "$g") / 1024 + 1024 ))
+    free=$(df -k "$OVL_MNT" | awk 'NR == 2 { print $4 }')
+    if [ "$free" -lt "$need" ]; then
+      echo "W: seed: no room for ${g##*/} (${need} KB, ${free} KB free), SKIP" >&2
+      continue
+    fi
+    mkdir -p "${dst%/*}"
+    cp -p "$g" "$dst"
+    echo "I: seed: storage gadget /opt/bmcli/lib/${g##*/}"
+  done
 }
 
 ubi_find_vol() {
@@ -318,32 +406,13 @@ detach() {
 }
 
 sync_config() {
-  trap 'rs=$?; set +e; ! mountpoint -q /mnt || umount /mnt; detach; exit $rs' EXIT
+  trap 'rs=$?; set +e; ! mountpoint -q "$OVL_MNT" || umount "$OVL_MNT"; detach; exit $rs' EXIT
 
-  attach
-
-  echo "I: find UBI overlay"
-  UBI_VOL="$(ubi_find_vol overlay)"
-  if [ -z "$UBI_VOL" ]; then
-    echo "I: UBI volume 'overlay' not found"
-    #- create overlay on the rest of flash
-    FREE_LEBs=$( cat /sys/class/ubi/ubi0/avail_eraseblocks )
-    ubimkvol /dev/ubi0 -N overlay -t dynamic -S $FREE_LEBs
-    echo "I: UBI volume 'overlay' created"
-    UBI_VOL="$(ubi_find_vol overlay)"
-  fi
-  echo "I: mount UBI overlay"
-  mount -t ubifs ubi:overlay /mnt
-
-  echo "I: cleanup and prepare overlay"
-  rm -rf /mnt/*
-  mkdir -p /mnt/work /mnt/upper
-
-  echo "I: sync current overlay to NAND"
-  tar cf - --exclude "*-" --exclude ".git" --exclude ".etckeeper" --xattrs -C /overlay upper | tar xf - --xattrs -C /mnt
+  overlay_mount
+  overlay_fill
 
   echo "I: umount"
-  umount /mnt
+  umount "$OVL_MNT"
 
   detach
   trap - EXIT

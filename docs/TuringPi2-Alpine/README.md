@@ -46,7 +46,7 @@ Flashing the running SD system to NAND with the tool [`NAND`](#nand):
 NAND unlock   # only needed to update u-boot in /dev/mtd0
 reboot        # a kexec reboot: /dev/mtd0 writable for this boot only
 NAND flash
-NAND sync     # copy the config, flash removed the NAND overlay
+NAND sync     # optional: flash copies the config already
 touch /run/nokexec; reboot   # a reset, locked again; boot from NAND, eg. without SD card
 ```
 
@@ -159,6 +159,18 @@ Possible commands are (short form in brackets)
      else it prints a warning and skips it
    * attaches UBI and formats the NAND if needed (also if volume 0 is not
      `uboot-env`), rewrites `rootfs` only if it differs from the image
+   * remounts `/overlay` read-write while it runs, if read-only (`RO=yes`)
+   * creates the UBI volume `overlay` on the free space if missing, mounts
+     it at `/mnt` and fills it (files in `upper/` replace those of the
+     rootfs):
+     * empties it, then a full copy of `/overlay/upper` (config, root's SSH
+       key, host keys); aborts if that does not fit
+     * `/etc/hostname` and `/etc/hosts` with `-NAND` appended to the hostname
+     * the bmcli state, `/run/cache/bmcli/state` (else
+       `/var/lib/bmcli/state`) as `/var/lib/bmcli/state`
+     * the storage gadgets `/mmc/TP2/*.storage-gadget.usbboot` as
+       `/opt/bmcli/lib/*`, if they exist; one that does not fit is skipped
+       with a warning
 
  * `unlock` (`u`) - unlock bootloader /dev/mtd0 for the next kexec reboot only
    * creates the flag `/run/kexec-unlock`; the kexec hook then leaves out
@@ -178,8 +190,8 @@ Possible commands are (short form in brackets)
 
  * `sync` - will sync MMC overlay to NAND
    * creates the UBI volume `overlay` on all free space, if missing
-   * empties the NAND overlay, then copies `/overlay/upper` without
-     `.git`, `.etckeeper` and `*-` files
+   * fills the NAND overlay as `flash` does (full copy of `/overlay/upper`,
+     hostname, bmcli state, gadgets)
  * `backup` - will backup overlay to `/mmc`
    * as `/mmc/overlay.nand.<date>` and `/mmc/overlay.nand.<date>.tar.zst`
 
