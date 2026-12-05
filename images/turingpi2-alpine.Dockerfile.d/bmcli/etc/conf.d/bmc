@@ -13,6 +13,10 @@
 # ("bmcli board flush"), if it differs
 #BMC_FLUSH_ON_STOP=yes
 
+# seconds to wait for the board lock, held by a running bmcli (eg. msd
+# start), before a sync, restore, save or flush of this service fails
+#BMC_LOCK_WAIT=60
+
 # where the state is kept: changes go to the cache (tmpfs), copied to the
 # persistent file when it is missing or the two are BMCLI_STATE_FLUSH_S
 # seconds apart, and on stop; the read-only default shipped with the image

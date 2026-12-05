@@ -532,6 +532,45 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 1 node power shutdown timeout x 1
   expect "expected seconds"
 
+  #--- the board lock: one switching command at a time
+  if "$LUA" -e 'require("posix.fcntl")' 2> /dev/null; then
+    hold() {  # hold <seconds>: the lock held by another process, until ready
+      rm -f "$tmp/lock.ready"
+      "$LUA" "$tests_dir/lockhold.lua" "$BMCLI_RUN_DIR/lock" "$tmp/lock.ready" "$1" "node power on 4" &
+      holder=$!
+      i=0; while [ ! -e "$tmp/lock.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    }
+    run 0 node power off 2
+    hold 5
+    mock clear
+    run 2 node power on 2
+    expect "E: busy: 'node power on 4' (pid $holder) is switching the board, try again"
+    expect_changes 0
+    # reads and dry runs need no lock
+    run 0 node 2
+    expect "node2 off"
+    run 0 -n node power on 2
+    expect "would: "
+    # usage errors before the lock
+    run 1 node power on
+    expect "give the nodes"
+    # waiting: in vain, then for a holder that lets go in time
+    BMCLI_LOCK_WAIT=0.3 run 2 node msd stop 2
+    expect "(pid $holder) is switching the board, try again (waited 0s)"
+    BMCLI_LOCK_WAIT=x run 1 node power on 2
+    expect "BMCLI_LOCK_WAIT=x, expected seconds"
+    kill "$holder" 2> /dev/null; wait "$holder" 2> /dev/null
+    # a killed holder leaves no lock
+    run 0 node power on 2
+    expect "node2: off -> on"
+    hold 0.5
+    BMCLI_LOCK_WAIT=5 run 0 node power off 2
+    expect "node2: on -> off"
+    wait "$holder" 2> /dev/null
+  else
+    echo "skip: lock tests, no luaposix"
+  fi
+
   #--- power reset: power cycle, rail off, wait, on again
   fresh "$BMCLI_BOARD"
   run 0 node power on 1,2

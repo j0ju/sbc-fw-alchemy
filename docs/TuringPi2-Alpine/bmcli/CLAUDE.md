@@ -105,6 +105,21 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   of a CM5 with NVMe (boot device 0.9 s, gadget kernel up 15.2-15.8 s,
   refresh 19.5 s in all), the events in busybox `logread` as
   `bmcli[PID]`, no "I:" without a tty (then still at `local0.info`).
+- Board lock (12/2026, `lock.lua`): every switching action (actions.lua:
+  power, msd start/stop, usb route/release, inventory refresh, board
+  save/flush/restore/sync) holds a POSIX record lock (fcntl F_SETLK) on
+  `$BMCLI_RUN_DIR/lock` (`/run/bmcli/lock`), taken after the arguments are
+  checked, not in a dry run. Reads take none. A second one: kind busy,
+  exit 2, "busy: 'node msd start 3' (pid N) is switching the board" (the
+  holder writes "PID WHAT" into the file). `BMCLI_LOCK_WAIT=S` waits (polls
+  100 ms); the bmc service waits `BMC_LOCK_WAIT` (60 s). The kernel drops
+  the lock when the process ends (crash too); not inherited by fork, one
+  open per process (closing any fd of the file would drop it), acquire
+  reentrant. Tests: `tests/lockhold.lua` holds it. Tested on a v2.4 board
+  (12/2026, files copied over the image): during `msd start 3` (CM4,
+  20.5 s) `power on 1` busy at once with the holder, status and dry run
+  fine, `BMCLI_LOCK_WAIT=60 power on 1` switched after 21 s; `rc-service
+  bmc restart` fine.
 - Overlay trap (12/2026): files in `/overlay/upper` shadow the image's, eg.
   an old `opt/bmcli/lib/bmcli/ops.lua` (hand copy) made a new image run the
   old code. After flashing, check `/overlay/upper/opt/bmcli` and
@@ -122,8 +137,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   (msd, inventory) refuses when `msd_status()` shows another node, or the
   run file `/run/bmcli/msd` names another node that is on (a start in
   progress, claimed before anything is switched; a stale entry of a node
-  switched off is ignored). No real lock: two starts within milliseconds
-  could still race. Disks: `wait_disks` (as many as the gadget's storage
+  switched off is ignored). Since the board lock (below) two starts can
+  no longer race. Disks: `wait_disks` (as many as the gadget's storage
   interfaces, else list stable 1.5 s). No export on the BMC gadget (removed
   12/2026, not tested on hardware; see Ideas).
 - `node inventory refresh|up NODES` (`ops:inventory`; `inventory NODES` is
@@ -506,7 +521,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - Steps: (1) these notes; (2) DONE (12/2026, mock tests only) `log.lua`,
   cli.lua and ops output through it (changes now `N:`, `-v` also shows
   the waits); (2b) DONE (12/2026, mock tests only) actions.lua, cli.lua
-  renders, error kinds in ops; (3) flock; (4) `api.lua`: listeners, HTTP, router, JSON;
+  renders, error kinds in ops; (3) DONE (12/2026) board lock; (4) `api.lua`: listeners, HTTP, router, JSON;
   (5) auth: checkpassword, sessions, static tokens; (6) `api start`, socket
   handling, `BMC_MODE=api`; (7) client backend; (8) `/metrics`; (9) tests
   on the mock (existing cases once more through the client, same output;

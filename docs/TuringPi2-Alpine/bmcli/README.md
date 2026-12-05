@@ -109,6 +109,14 @@ missing ...`) before it does anything. If the socket cannot be reached (no
 syslogd) it warns once and goes on. Without a terminal only warnings and
 errors are printed, the changes go to syslog.
 
+One switching command at a time: power, msd, usb route/release,
+inventory refresh and the board commands hold a lock (`/run/bmcli/lock`)
+while they run. Another one is refused at once, exit code 2:
+`E: busy: 'node msd start 3' (pid 1234) is switching the board, try
+again`; status, inventory show and dry runs are never refused.
+`BMCLI_LOCK_WAIT=SECONDS` waits for the lock instead; the bmc service
+waits up to `BMC_LOCK_WAIT` (default 60 s, `/etc/conf.d/bmc`).
+
 Exit codes: 0 ok, 1 usage error, 2 hardware or state file error. After a
 node was switched, a state that cannot be saved (eg. read-only overlay) is
 only a warning (`W: state not saved: ...`), the exit code is the switch's;

@@ -21,6 +21,9 @@ description="Turing Pi 2 board management (bmcli)"
 : "${BMC_RESTORE_OPTS:=}"
 : "${BMC_SAVE_ON_STOP:=yes}"
 : "${BMC_FLUSH_ON_STOP:=yes}"
+# the board lock: wait for a running bmcli (eg. msd start) instead of failing
+: "${BMC_LOCK_WAIT:=60}"
+export BMCLI_LOCK_WAIT="$BMC_LOCK_WAIT"
 
 depend() {
   need sysfs dev localmount

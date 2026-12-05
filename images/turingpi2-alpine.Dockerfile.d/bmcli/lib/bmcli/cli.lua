@@ -120,7 +120,10 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files),
              BMCLI_CM4_MSG64 (CM4 storage gadget file, "" = legacy msd),
              BMCLI_CM5_MSG64 (CM5 storage gadget file),
-             BMCLI_RUN_DIR (default /run/bmcli),
+             BMCLI_RUN_DIR (default /run/bmcli; the board lock is
+             its file "lock": one switching command at a time),
+             BMCLI_LOCK_WAIT=S (wait up to S seconds for the lock;
+             default 0: refused at once, "busy"),
              BMCLI_PROGRESS=1|0 (what bmcli is doing on stderr: "N: ..."
              the changes, "power:", "usb:", "usbboot:", "I: ..." the
              waits; default: on if stdout is a terminal),
@@ -722,17 +725,7 @@ function boardcmd.sync(argv, i, ctx)
   for _, x in ipairs(r.en) do out("node%d: en=%d (driven)", x.node, x.en) end
   for _, n in ipairs(r.boot or {}) do out("node%d: boot=0 (driven, was undriven)", n) end
   out("power LED %s%s", r.power_led, r.led_changed and " (set)" or " (unchanged)")
-  -- the saved state follows the hardware: the files merged, the node power
-  -- as detected (nodes in an undefined state keep the saved value)
-  if not ctx.dry and os.getenv("BMCLI_AUTOSAVE") ~= "0" then
-    local s, se = ctx.ops:save()
-    if not s then
-      ctx.log:warning("state not saved: %s", se and se.errmsg or "?")
-    else
-      if s.changed then info(ctx, "state saved to %s", s.cache) end
-      if s.flush_err then ctx.log:warning("state not saved: %s", s.flush_err.errmsg or "?") end
-    end
-  end
+  print_saved(ctx, r.saved)
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
       ctx.log:warning("node%d is %s", s.node, s.power)
@@ -907,6 +900,15 @@ function M.context(ctx, prog)
   local lg, lerr = M.logger(conf, hal_name, prog or "bmcli", ctx.verbose)
   if not lg then return nil, lerr end
   ctx.log, ctx.ops.log = lg, lg
+  -- how long a switching command waits for the board lock (actions.lua)
+  local wait = os.getenv("BMCLI_LOCK_WAIT")
+  if wait and wait ~= "" then
+    local sec = tonumber(wait)
+    if not sec or sec < 0 then
+      return nil, { errmsg = string.format("BMCLI_LOCK_WAIT=%s, expected seconds", wait), exitcode = 1 }
+    end
+    ctx.lock_wait_ms = math.floor(sec * 1000)
+  end
   return ctx
 end
 
