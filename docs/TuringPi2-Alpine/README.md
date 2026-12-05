@@ -35,6 +35,23 @@ Built from `images/turingpi2-alpine.Dockerfile.d/`; open items in
 
  Note: The default secret is the same as from the official firmware. Change it!
 
+### Flash to NAND
+
+Flashing the running SD system to NAND with the tool [`NAND`](#nand):
+
+```
+NAND unlock   # only needed to update u-boot in /dev/mtd0
+reboot
+NAND flash
+NAND sync     # copy the config, flash removed the NAND overlay
+NAND lock
+reboot        # then boot from NAND, eg. without SD card
+```
+
+Note: `flash` removes `rootfs` and `overlay` before it writes the new
+`rootfs`; if this fails, boot from SD and run it again. To boot from NAND by
+hand in u-boot see [uboot.md](uboot.md).
+
 ## Tools
 
 ### minicom
@@ -162,20 +179,7 @@ Possible commands are (short form in brackets)
 
 An unknown command exits with code 1.
 
-Flashing the running SD system to NAND:
-
-```
-NAND unlock   # only needed to update u-boot in /dev/mtd0
-reboot
-NAND flash
-NAND sync     # copy the config, flash removed the NAND overlay
-NAND lock
-reboot        # then boot from NAND, eg. without SD card
-```
-
-Note: `flash` removes `rootfs` and `overlay` before it writes the new
-`rootfs`; if this fails, boot from SD and run it again. To boot from NAND by
-hand in u-boot see [uboot.md](uboot.md).
+For the workflow see [Flash to NAND](#flash-to-nand).
 
 ### `BootToRam`
 
