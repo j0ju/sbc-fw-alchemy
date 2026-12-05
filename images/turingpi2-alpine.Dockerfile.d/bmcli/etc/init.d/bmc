@@ -74,16 +74,24 @@ start() {
   eend $rc "bmcli board sync failed"
 }
 
+# best effort, errors are ignored: stop also runs before a reboot, a kexec
+# and BootToRam (which copies /var/lib/bmcli into RAM)
 stop() {
   bmcd_active && return 0
+  local flush="$BMC_FLUSH_ON_STOP"
   if [ "$BMC_MODE" = restore ] && [ "$BMC_SAVE_ON_STOP" = yes ]; then
     ebegin "Saving the node power state"
-    $BMCLI board save > /dev/null
-    eend $?
-  elif [ "$BMC_FLUSH_ON_STOP" = yes ]; then
+    if $BMCLI board save > /dev/null; then
+      eend 0
+      return 0
+    fi
+    eend 1 "bmcli board save failed, flushing the cached state once more"
+    flush=yes
+  fi
+  if [ "$flush" = yes ]; then
     ebegin "Saving the cached node power state"
     $BMCLI board flush > /dev/null
-    eend $?
+    eend $? "bmcli board flush failed, ignored"
   fi
   return 0
 }
