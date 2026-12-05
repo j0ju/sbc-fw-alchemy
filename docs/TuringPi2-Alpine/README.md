@@ -37,15 +37,17 @@ Built from `images/turingpi2-alpine.Dockerfile.d/`; open items in
 
 ### Flash to NAND
 
+The Turing Pi2 has a NAND flash.
+Instead of A/B booting, we are always booting from eMMC if available. NAND is fallback with minimal config and state.
+
 Flashing the running SD system to NAND with the tool [`NAND`](#nand):
 
 ```
 NAND unlock   # only needed to update u-boot in /dev/mtd0
-reboot
+reboot        # a kexec reboot: /dev/mtd0 writable for this boot only
 NAND flash
 NAND sync     # copy the config, flash removed the NAND overlay
-NAND lock
-reboot        # then boot from NAND, eg. without SD card
+touch /run/nokexec; reboot   # a reset, locked again; boot from NAND, eg. without SD card
 ```
 
 Note: `flash` removes `rootfs` and `overlay` before it writes the new
@@ -158,13 +160,17 @@ Possible commands are (short form in brackets)
    * attaches UBI and formats the NAND if needed (also if volume 0 is not
      `uboot-env`), rewrites `rootfs` only if it differs from the image
 
- * `unlock` (`u`) or `lock` (`l`) - (un)lock bootloader /dev/mtd0
-   * only if booted from SD/MMC: edits `/boot/boot.scr` (`boot_unlocked`)
-     and rebuilds `boot.scr.uimg`
-   * takes effect after the next reboot
+ * `unlock` (`u`) - unlock bootloader /dev/mtd0 for the next kexec reboot only
+   * creates the flag `/run/kexec-unlock`; the kexec hook then leaves out
+     `read-only` on the boot partition and the EEPROM (what U-Boot's
+     `#locked` configuration sets), see [BMC-KExec.md](BMC-KExec.md)
+   * the flag is in `/run`, so the boot after that is locked again; a reset
+     (`/run/nokexec`, power cycle) is always locked
+ * `lock` (`l`) - drops that flag
  * `status` (`stat`, `st`) - status of bootloader /dev/mtd0
-   * `NEXT BOOT` (from `boot.scr.uimg`) and `CURRENT` (an empty write to
-     `/dev/mtd0`), if they differ a reboot is needed
+   * `NEXT BOOT` (from the flag and `/run/nokexec`) and
+     `CURRENT` (an empty write to `/dev/mtd0`), if they differ a reboot is
+     needed
    * lists the UBI volumes with sizes, if the NAND is attached
    * exit code 0 if `/dev/mtd0` is unlocked, 69 if locked
  * `attach` (`a`) - attach NAND UBI

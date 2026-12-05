@@ -2,31 +2,35 @@
 set -eu
 umask 022
 
+# flag for the kexec hook (bmcli's /etc/conf.d/kexec-load): if it exists, the
+# next kexec boots with the boot flash /dev/mtd0 writable; in /run, so it
+# holds for one reboot only
+KEXEC_UNLOCK="${BMC_KEXEC_UNLOCK:-/run/kexec-unlock}"
+
+# unlock: the next kexec reboot only, every later boot is locked again
 unlock() {
-  BOOTDEV="$(busybox mountpoint -n /boot/. | cut -f1 -d" ")"
-  if ( booted_from_mmc ); then
-    mount -o remount -w "$BOOTDEV"
-    sed -i -e '/if env exists boot_unlocked/ i setenv boot_unlocked yes' /boot/boot.scr
-    mkimage -T script -d /boot/boot.scr /boot/boot.scr.uimg > /dev/null
-    mount -o remount -r "$BOOTDEV"
+  if [ ! -x /etc/init.d/kexec-load ]; then
+    echo "E: no kexec-load service, cannot unlock" >&2
+    exit 1
+  fi
+  : > "$KEXEC_UNLOCK"
+  echo "I: /dev/mtd0 unlocked for the next kexec reboot only"
+  if [ -e /run/nokexec ]; then
+    echo "W: /run/nokexec exists, the next reboot is a reset and stays locked" >&2
   fi
   status
 }
 
+# lock: drops the flag of unlock
 lock() {
-  BOOTDEV="$(busybox mountpoint -n /boot/. | cut -f1 -d" ")"
-  if ( booted_from_mmc ); then
-    mount -o remount -w "$BOOTDEV"
-    sed -i -e '/setenv boot_unlocked yes/ d' /boot/boot.scr
-    mkimage -T script -d /boot/boot.scr /boot/boot.scr.uimg > /dev/null
-    mount -o remount -r "$BOOTDEV"
-  fi
+  rm -f "$KEXEC_UNLOCK"
   status
 }
 
 status() {
   : # IDEA: do a null write
   : # according to some meaningful content this did not erase that flash page
+  : # the DTB declares this as read-only MTD so the kernel blocks opening for write
   : #   root @ tpi2bmc > ~ > head -c 64 /dev/mtd0 | hexdump -C
   : #   00000000  16 00 00 ea 65 47 4f 4e  2e 42 54 30 70 7c 4e eb  |....eGON.BT0p|N.|
   : #   00000010  00 60 00 00 53 50 4c 02  00 00 00 00 00 00 00 00  |.`..SPL.........|
@@ -41,13 +45,13 @@ status() {
   : #   00000030  69 2d 74 31 31 33 73 2d  74 75 72 69 6e 67 2d 70  |i-t113s-turing-p|
   : #
   echo "BOOTLOADER"
-  nstate=UNKNOWN
-  if grep ^"setenv boot_unlocked" /boot/boot.scr.uimg; then
+  nstate="LOCKED /dev/mtd0 (boot)"
+  nhow=
+  if [ -e "$KEXEC_UNLOCK" ] && [ ! -e /run/nokexec ]; then
     nstate="UNLOCKED /dev/mtd0 (boot)"
-  else
-    nstate="LOCKED /dev/mtd0 (boot)"
+    nhow=" (kexec reboot, once)"
   fi
-  echo "  NEXT BOOT: $nstate"
+  echo "  NEXT BOOT: $nstate$nhow"
 
   cstate=UNKNOWN
   rs=69
@@ -354,7 +358,9 @@ ${0##*/} ($0)
        flash                    - flashes current system to NAND
                                   NOTE: deletes config(overlay) in NAND
 
-       unlock | lock            - (un)lock bootloader /dev/mtd0
+       unlock                   - unlock bootloader /dev/mtd0 for the
+                                  next (kexec) reboot only
+       lock                     - drop that unlock
        status                   - status of bootloader /dev/mtd0
 
        attach                   - attach NAND UBI
