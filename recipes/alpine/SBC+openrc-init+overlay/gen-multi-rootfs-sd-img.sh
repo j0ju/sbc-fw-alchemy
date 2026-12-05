@@ -7,7 +7,9 @@ umask 022
 #        TARBALL can be given as environment variable, too
 #
 #  * partition 1, $BOOT_FS LABEL=alpine: the multi rootfs layout
-#      /sbin/init (this script's .init, busybox static), /sbin/preinit
+#      /sbin/busybox (busybox static), /sbin/init -> ../boot/mmcblk.preinit
+#      (the init of the layout, in /boot of the image, recipe
+#      alpine/SBC+openrc-init+overlay), /sbin/preinit -> init
 #      /ROOTFS.<version>/root.$ROFSTYPE (ROOTFS.$ROFSTYPE next to ROOTFS)
 #      /ROOTFS.<version>/boot (/boot of ROOTFS)
 #      /CURRENT -> ROOTFS.<version>, /boot -> CURRENT/boot
@@ -163,9 +165,10 @@ dd if=/target/boot/uboot.img bs=1024 seek=8 of="$IMAGE" status=none conv=notrunc
 #--- prepare rootfs with subdirs
 mkdir -p /mnt/sbin /mnt/proc /mnt/dev
 cp /target.busybox.static /mnt/sbin/busybox
-cp "$0".init /mnt/sbin/init
+chmod 755 /mnt/sbin/busybox
+# the init comes with /boot of ROOTFS, so with every ROOTFS.* (OS update)
+ln -s ../boot/mmcblk.preinit /mnt/sbin/init
 ln -s init /mnt/sbin/preinit
-chmod 755 /mnt/sbin/init /mnt/sbin/busybox
 ln -s CURRENT/boot /mnt/boot
 
 ROFS="${SRC%.rootfs.tar.zst}.$ROFSTYPE"
@@ -226,6 +229,10 @@ ln -s "$ROOTDIR" /mnt/CURRENT
 echo "COPY $IMAGE <- $SRC::/boot"
 tar xf "$SRC" -C /mnt/CURRENT --atime-preserve --acls --xattrs ./boot
 echo "$VERSION" > /mnt/CURRENT/boot/build.meta
+if [ ! -x /mnt/CURRENT/boot/mmcblk.preinit ]; then
+  echo "E: $SRC has no executable /boot/mmcblk.preinit (recipe alpine/SBC+openrc-init+overlay), the image would not boot" >&2
+  exit 1
+fi
 echo "COPY $IMAGE <- $ROFS"
 cp "$ROFS" "/mnt/CURRENT/root.$ROFSTYPE"
 

@@ -1,4 +1,18 @@
 #!/sbin/busybox sh
+# init of the multi rootfs layout on SD/MMC (gen-multi-rootfs-sd-img.sh,
+# NAND flash mmc): /boot/mmcblk.preinit of the image, so ROOTFS.*/boot of the
+# card; /sbin/init -> ../boot/mmcblk.preinit (/boot -> CURRENT/boot),
+# /sbin/preinit -> init. Mounts CURRENT/root.* and pivots into it.
+
+# only as the init process: PID 1, started as /sbin/init or /sbin/preinit
+case "$$:$0" in
+  1:/sbin/init | 1:/sbin/preinit ) ;;
+  * )
+    echo "${0##*/}: only as init process (PID 1, /sbin/init or /sbin/preinit), ABORT" >&2
+    exit 69
+    ;;
+esac
+
 set -eu
 
 PS4="${0##*/}[$$]: "

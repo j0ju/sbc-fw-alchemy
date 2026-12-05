@@ -12,7 +12,6 @@ output/x6100-%.sqfs.img: \
 	output/x6100-%.rootfs.tar.zst \
 	output/x6100-%.sqfs \
 	recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh \
-	recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh.init \
 	#
 		$(E) "GENIMAGE $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=))" MULTIBOOT
 		$(Q) mkdir -p output

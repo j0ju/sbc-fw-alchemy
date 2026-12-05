@@ -22,7 +22,6 @@ output/turingpi2-alpin%.img: \
 
 output/turingpi2-alpin%.sqfs.img: output/turingpi2-alpin%.rootfs.tar.zst \
   recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh \
-  recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh.init \
   output/turingpi2-alpin%.sqfs \
   output/turingpi2-alpine.mmc-data.seed.tar \
   #
@@ -35,7 +34,6 @@ output/turingpi2-alpin%.sqfs.img: output/turingpi2-alpin%.rootfs.tar.zst \
 
 output/turingpi2-alpin%.erofs.img: output/turingpi2-alpin%.rootfs.tar.zst \
   recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh \
-  recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh.init \
   output/turingpi2-alpin%.erofs \
   output/turingpi2-alpine.mmc-data.seed.tar \
   #
