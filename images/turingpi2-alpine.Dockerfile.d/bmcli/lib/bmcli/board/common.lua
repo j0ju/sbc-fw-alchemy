@@ -76,7 +76,7 @@ local common = {
         ["0a5c:2712"] = { type = "CM5", dir = "rpiboot-msg64.CM5", env = "BMCLI_CM5_MSG64", legacy = false },
       } },
   },
-  -- the storage gadgets (make output/turingpi2-alpine.usbboot.tar), by
+  -- the storage gadgets (make output/turingpi2-alpine.mmc-data.seed.tar), by
   -- type (RK1, CM4, CM5): the first dir that has gadget_name, the user's
   -- copy on the eMMC before the image's; ".bin": rkdeveloptool db takes a
   -- file as a loader only with ".bin" in its name, else it parses it as an

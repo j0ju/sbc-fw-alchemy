@@ -640,7 +640,7 @@ function ops:rpiboot_dir(drv, id)
   local bin, there = self:gadget(g.type, g.env)
   if g.legacy == false and not there then
     error({ errmsg = string.format("%s (%s): no legacy msd firmware, needs its storage gadget: %s missing "
-      .. "(make output/turingpi2-alpine.usbboot.tar)", g.type or "?", id or "?",
+      .. "(make output/turingpi2-alpine.mmc-data.seed.tar)", g.type or "?", id or "?",
       bin ~= "" and bin or g.env .. "=\"\""), exitcode = 2 })
   end
   if there then

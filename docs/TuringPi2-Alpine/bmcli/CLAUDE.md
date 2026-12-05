@@ -468,7 +468,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - Big image: a firmware variant that ships the storage gadget blobs (CM4
   and RK1, ~23 MB together) in the image, eg. `turingpi2-alpine-big`, so
   `msd`/`inventory` work right after flashing, without copying them to
-  `/mmc/TP2/` by hand (`output/turingpi2-alpine.usbboot.tar`). bmcli
+  `/mmc/TP2/` by hand (`output/turingpi2-alpine.mmc-data.seed.tar`; the
+  flat `output/turingpi2-alpine.img` has them in its mmc-data partition). bmcli
   already looks in the image's `/opt/bmcli/lib` after `/mmc/TP2`. A smaller RK1 loader helps (drop the
   unused `FlashData`/`FlashBoot` entries of `rkboot_pack.py`, which double
   the file).

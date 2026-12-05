@@ -5,7 +5,7 @@ Status: **in use** since 12/2026 as the RK1 storage gadget of bmcli
 `docs/TuringPi2-Alpine/bmcli/README.md`. Built by
 `images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh`
 (`make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`, all gadgets:
-`make output/turingpi2-alpine.usbboot.tar`), on the BMC
+`make output/turingpi2-alpine.mmc-data.seed.tar`), on the BMC
 `/mmc/TP2/RK1.storage-gadget.usbboot.bin`. Started as a proof of concept, verified 2026-11-30 on
 a TuringPi2 **v2.4** board with Turing RK1 (RK3588) modules and an Alpine
 based BMC image (kernel 6.12, then still with `bmcd`/`tpi`).

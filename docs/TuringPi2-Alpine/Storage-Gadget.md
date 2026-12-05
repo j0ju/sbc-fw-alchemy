@@ -92,8 +92,8 @@ CM4. An RK1 PoC with U-Boot `ums` was also measured
   the kexec reboot (`BMC-KExec.md`) nodes in msd keep running and their
   disks come back.
 
-Costs: the gadgets are not in the image (unpack
-`output/turingpi2-alpine.usbboot.tar` into `/mmc/TP2/`), and boot takes longer than the eMMC-only loaders (RK1 U-Boot
+Costs: the gadgets are not in the rootfs (they are in the mmc-data partition of
+`output/turingpi2-alpine.img`, else unpack `output/turingpi2-alpine.mmc-data.seed.tar` into `/mmc`), and boot takes longer than the eMMC-only loaders (RK1 U-Boot
 ums 7.5 s, CM4 legacy msd 15 s).
 
 ## Requirements
@@ -114,7 +114,7 @@ ums 7.5 s, CM4 legacy msd 15 s).
   (installed by `350_bmcli_add_files.sh`).
 - The gadget files `<type>.storage-gadget.usbboot.bin` (type RK1, CM4, CM5) in
   `/mmc/TP2/`, else in `/opt/bmcli/lib/`; all three in
-  `make output/turingpi2-alpine.usbboot.tar` (`BMCLI_CM4_MSG64`,
+  `make output/turingpi2-alpine.mmc-data.seed.tar` (`BMCLI_CM4_MSG64`,
   `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET` override the paths).
 
 ### Node kernels

@@ -30,7 +30,11 @@ Built from `images/turingpi2-alpine.Dockerfile.d/`; open items in
  * It compiles the kernel via buildroot from official sources with a slighly different config.
  * Kernel an modules are then merged with an alpine/armv7 userland.
  * Kernel and read-only rootfs reside in partition 1 / ext4 mounted ad /rom
- * On first boot a second partition is created with filesystem LABEL=mmc-data (f2fs currently) mounted as /mmc
+ * Partition 2, ext4 LABEL=mmc-data mounted as /mmc, comes with the image (`.img`, `.sqfs.img`,
+   `.erofs.img`; the scripts' TARBALL), seeded from
+   `output/turingpi2-alpine.mmc-data.seed.tar` (the storage gadgets in `/mmc/TP2`);
+   on first boot it is grown to the end of the SD card (`/lib/preinit.d/050_grow_mmc_data.once`).
+   Without it (an image made without a seed tarball) it is created on first boot (f2fs).
  * read-write root filesystem is created with overlayfs with base /rom and read-write store /mmc/overlay
 
  Note: The default secret is the same as from the official firmware. Change it!
@@ -318,7 +322,8 @@ I prefer to put my images and content below:
  * `/mmc/RK1` - images and patches for RK1
  * `/mmc/CM4` - images and patches for CM4
  * `/mmc/TP2` - scripts and development, the storage gadgets for `bmcli node msd`
-   (`<type>.storage-gadget.usbboot.bin`, `make output/turingpi2-alpine.usbboot.tar`)
+   (`<type>.storage-gadget.usbboot.bin`, `make output/turingpi2-alpine.mmc-data.seed.tar`,
+   in `output/turingpi2-alpine.img` already)
 
  * `/mmc/overlay` - a symlink to `overlay.CURRENTRUNNINGSCNAPSHOT`
  * `/mmc/overlay.YOUNAMEIT` - overlay directories or snapshots. On dump or copy, copy ACL or XATTRS.

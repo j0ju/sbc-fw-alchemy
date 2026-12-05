@@ -287,10 +287,11 @@ only the node's own boot pin):
      `BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`,
      linked into `/run/bmcli/rpiboot-msg64.CM5/`. There is no legacy msd
      firmware for the BCM2712: without the file `msd` fails.
-   * The storage gadgets all at once: `make output/turingpi2-alpine.usbboot.tar`
+   * The storage gadgets all at once: `make output/turingpi2-alpine.mmc-data.seed.tar`
      builds the three and packs them under the names bmcli looks for
-     (`<type>.storage-gadget.usbboot.bin`); on the BMC
-     `tar -xf turingpi2-alpine.usbboot.tar -C /mmc/TP2`.
+     (`TP2/<type>.storage-gadget.usbboot.bin`); on the BMC
+     `tar -xf turingpi2-alpine.mmc-data.seed.tar -C /mmc`. `output/turingpi2-alpine.img`
+     has them in `/mmc/TP2` already (its mmc-data partition).
    * CM4 otherwise: `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
      legacy msd firmware (`bootcode4.bin`, `start4.elf`, the ones bmcd
      embeds), the VideoCore shows the eMMC as USB storage (`0a5c:0001`).
