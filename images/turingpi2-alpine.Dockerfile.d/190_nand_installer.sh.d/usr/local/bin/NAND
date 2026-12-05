@@ -216,6 +216,199 @@ uboot_can_read() {
   return 1
 }
 
+# flash_mmc [SQFS] [--dont-write-uboot] --yes: from the NAND system, the
+# SD/MMC card (MMC_DEV) made bootable, as gen-multi-rootfs-sd-img.sh makes it; the
+# root image SQFS (default: the UBI volume rootfs, the running NAND system),
+# eg. a copied output/turingpi2-alpine.sqfs; all of /boot from it:
+#  * partition 1, ext4 LABEL=alpine (MMC_ROOT_MB): the multi rootfs layout
+#      /sbin/busybox (/sbin/busybox.static of SQFS), /sbin/init ->
+#      ../boot/mmcblk.preinit, /sbin/preinit -> init, /dev, /proc
+#      /ROOTFS.<version>/root.sqfs (SQFS), /ROOTFS.<version>/boot (/boot of
+#      SQFS, with mmcblk.preinit, version: its build.meta),
+#      /CURRENT -> ROOTFS.<version>, /boot -> CURRENT/boot
+#  * partition 2, ext4 LABEL=mmc-data, the rest of the card: TP2/ with the
+#    storage gadgets (/opt/bmcli/lib), overlay -> overlay.1stboot with a copy
+#    of the NAND overlay (hostname without -NAND, the gadgets not twice, the
+#    mmc service enabled again)
+#  * the NAND system: the mmc service enabled and started, /mmc is the card
+#  * U-Boot (/boot/uboot.img of SQFS) at 8K: on a reset the BROM boots the
+#    card first, its U-Boot boots CURRENT (environment: /uboot.env on the
+#    card); NAND then only by kexec or without the card.
+#    --dont-write-uboot: no U-Boot on the card, a reset boots the U-Boot in
+#    /dev/mtd0 and NAND; the card by NAND kexec mmc or nextboot (README)
+# Everything on MMC_DEV is lost.
+MMC_DEV="${MMC_DEV:-/dev/mmcblk0}"
+MMC_ROOT_MB="${MMC_ROOT_MB:-383}" # as the 384M .sqfs.img: partition 1 from 1M on
+
+flash_mmc() {
+  SQFS= yes= write_uboot=y
+  for a in "$@"; do
+    case "$a" in
+      --yes ) yes=y ;;
+      --dont-write-uboot ) write_uboot= ;;
+      -* ) nand_fail "flash mmc: unknown option $a" ;;
+      * )
+        [ -z "$SQFS" ] || nand_fail "flash mmc: one SQFS only ($SQFS, $a)"
+        SQFS="$a"
+        ;;
+    esac
+  done
+  if [ -z "$yes" ]; then
+    echo "$0: flash ${SQFS:-the NAND system} to $MMC_DEV${write_uboot:+ with U-Boot}, everything on it is lost ? --yes"
+    exit 1
+  fi
+  booted_from_nand || nand_fail "not started from NAND"
+  [ -b "$MMC_DEV" ] || nand_fail "no $MMC_DEV"
+
+  # the mmc service mounts mmc-data of the card to /mmc (enabled on an older
+  # NAND flash): stopped, anything else mounted from the card refuses
+  rc-service -q mmc stop 2> /dev/null || :
+  if grep -q "^$MMC_DEV" /proc/mounts; then
+    ! mountpoint -q /mmc || umount /mmc
+    ! grep "^$MMC_DEV" /proc/mounts || nand_fail "$MMC_DEV still mounted"
+  fi
+
+  MMC_MNT=/run/mmc-flash
+  trap 'rs=$?; set +e; for m in "$MMC_MNT/data" "$MMC_MNT/root" "$MMC_MNT/src"; do ! mountpoint -q "$m" || umount "$m"; done; rmdir "$MMC_MNT/data" "$MMC_MNT/root" "$MMC_MNT/src" "$MMC_MNT" 2> /dev/null; exit $rs' EXIT
+  mkdir -p "$MMC_MNT/src" "$MMC_MNT/root" "$MMC_MNT/data"
+
+  # the root image and its tree (SRC): /boot, busybox.static come from it
+  if [ -n "$SQFS" ]; then
+    [ -f "$SQFS" ] || nand_fail "no file $SQFS"
+    mount -o loop,ro -t squashfs "$SQFS" "$MMC_MNT/src" || nand_fail "$SQFS: no squashfs"
+    SRC="$MMC_MNT/src"
+  else
+    ROOT_VOL="$(ubi_find_vol rootfs)"
+    [ -n "$ROOT_VOL" ] || nand_fail "no UBI volume rootfs"
+    SQFS="/dev/$ROOT_VOL"
+    SRC=/rom # the running NAND system is that volume
+  fi
+  for f in sbin/busybox.static boot/mmcblk.preinit boot/build.meta boot/turing-pi2.itb ${write_uboot:+boot/uboot.img}; do
+    [ -f "$SRC/$f" ] || nand_fail "$SQFS lacks /$f"
+  done
+  # U-Boot from 8K up to the 1st partition (1M)
+  if [ -n "$write_uboot" ] && [ "$(stat -c %s "$SRC/boot/uboot.img")" -gt $(( 1024 * 1024 - 8 * 1024 )) ]; then
+    nand_fail "$SQFS: /boot/uboot.img does not fit between 8K and 1M"
+  fi
+  VERSION="$(cat "$SRC/boot/build.meta")"
+  VERSION="${VERSION##*/}"
+  ROOTDIR="ROOTFS.$VERSION"
+  echo "I: $SQFS: $VERSION"
+
+  echo "I: $MMC_DEV: wipe signatures, partition (${MMC_ROOT_MB}M alpine, rest mmc-data)"
+  for p in "$MMC_DEV"p*; do
+    [ -b "$p" ] && wipefs -q -a "$p"
+  done
+  blkdiscard -f "$MMC_DEV" || echo "W: $MMC_DEV: blkdiscard failed, continuing" >&2
+  wipefs -q -a "$MMC_DEV"
+  sfdisk -q "$MMC_DEV" > /dev/null <<EOF
+label: dos
+1: type=83 start=2048 size=${MMC_ROOT_MB}MiB bootable
+2: type=83
+EOF
+  blockdev --rereadpt "$MMC_DEV" 2> /dev/null || partx -u "$MMC_DEV"
+  mdev -s 2> /dev/null || :
+  P1="${MMC_DEV}p1" P2="${MMC_DEV}p2"
+  for i in 1 2 3 4 5; do
+    [ -b "$P1" ] && [ -b "$P2" ] && break
+    sleep 1
+  done
+  [ -b "$P1" ] && [ -b "$P2" ] || nand_fail "no $P1, $P2 after partitioning"
+
+  echo "I: mkfs $P1 (alpine), $P2 (mmc-data)"
+  mkfs.ext4 -q -F -L alpine "$P1"
+  # -T default: 4K blocks, as gen-multi-rootfs-sd-img.sh
+  mkfs.ext4 -q -F -T default -L mmc-data "$P2"
+  mount -t ext4 "$P1" "$MMC_MNT/root"
+  mount -t ext4 "$P2" "$MMC_MNT/data"
+
+  echo "I: $P1: multi rootfs layout, $ROOTDIR"
+  r="$MMC_MNT/root"
+  mkdir -p "$r/sbin" "$r/proc" "$r/dev" "$r/$ROOTDIR"
+  cp "$SRC/sbin/busybox.static" "$r/sbin/busybox"
+  chmod 755 "$r/sbin/busybox"
+  ln -s ../boot/mmcblk.preinit "$r/sbin/init"
+  ln -s init "$r/sbin/preinit"
+  ln -s CURRENT/boot "$r/boot"
+  ln -s "$ROOTDIR" "$r/CURRENT"
+  cp -a "$SRC/boot" "$r/$ROOTDIR/boot"
+  echo "I: $P1: $ROOTDIR/root.sqfs from $SQFS"
+  cat "$SQFS" > "$r/$ROOTDIR/root.sqfs"
+  cmp -s "$SQFS" "$r/$ROOTDIR/root.sqfs" || nand_fail "$ROOTDIR/root.sqfs differs from $SQFS"
+  ! mountpoint -q "$MMC_MNT/src" || umount "$MMC_MNT/src"
+
+  PARTUUID="$(blkid -s PARTUUID -o value "$P1")"
+  if [ -f "$r/boot/boot.cmd" ]; then
+    echo "I: boot.cmd with rootdev PARTUUID=$PARTUUID"
+    ( cd "$r/boot"
+      sed -i -r -e "/setenv[ ]+rootdev / s/rootdev.*/rootdev PARTUUID=$PARTUUID/" boot.cmd
+      mkimage -A arm -T script -d boot.cmd boot.scr > /dev/null
+    )
+  fi
+
+  echo "I: $P2: storage gadgets to TP2/, NAND overlay to overlay.1stboot"
+  d="$MMC_MNT/data"
+  mkdir -p "$d/TP2" "$d/overlay.1stboot/work"
+  for g in /opt/bmcli/lib/*.storage-gadget.usbboot.bin; do
+    [ -f "$g" ] && cp -p "$g" "$d/TP2/"
+  done
+  ln -s overlay.1stboot "$d/overlay"
+  tar cf - --xattrs --exclude='upper/opt/bmcli/lib/*.storage-gadget.usbboot.bin' -C /overlay upper |
+    tar xf - --xattrs -C "$d/overlay.1stboot"
+  u="$d/overlay.1stboot/upper"
+  h="$(cat "$u/etc/hostname" 2> /dev/null || :)"
+  case "$h" in
+    *-NAND )
+      echo "${h%-NAND}" > "$u/etc/hostname"
+      if [ -f "$u/etc/hosts" ]; then
+        awk -v h="$h" -v nh="${h%-NAND}" '!/^[[:space:]]*#/ { for (i = 2; i <= NF; i++) if ($i == h) $i = nh } 1' \
+          "$u/etc/hosts" > "$u/etc/hosts.new"
+        mv "$u/etc/hosts.new" "$u/etc/hosts"
+      fi
+      echo "I: $P2: hostname ${h%-NAND}"
+      ;;
+  esac
+  # the mmc service enabled again on the card: NAND flash disables it on
+  # NAND by whiteouts of its runlevel links, the SD/MMC system needs /mmc
+  for l in "$u"/etc/runlevels/*/mmc; do
+    [ -c "$l" ] || continue
+    rm -f "$l"
+    echo "I: $P2: mmc service enabled (runlevel ${l#$u/etc/runlevels/})"
+  done
+
+  # U-Boot for a reset from the card: the BROM tries the SD card first, its
+  # U-Boot then boots CURRENT
+  if [ -n "$write_uboot" ]; then
+    u_img="$r/$ROOTDIR/boot/uboot.img"
+    echo "I: U-Boot to $MMC_DEV at 8K ($(strings -n 8 "$u_img" | grep -m1 -E 'U-Boot 20[0-9]+\.[0-9]+ \(' || echo "${u_img##*/}"))"
+    dd if="$u_img" of="$MMC_DEV" bs=1024 seek=8 conv=notrunc,fsync status=none
+    dd if="$MMC_DEV" bs=1024 skip=8 count=$(( ( $(stat -c %s "$u_img") + 1023 ) / 1024 )) 2> /dev/null |
+      head -c "$(stat -c %s "$u_img")" | cmp -s - "$u_img" || nand_fail "U-Boot on $MMC_DEV differs after writing"
+  fi
+
+  sync
+  umount "$MMC_MNT/data" "$MMC_MNT/root"
+  rmdir "$MMC_MNT/data" "$MMC_MNT/root" "$MMC_MNT/src" "$MMC_MNT"
+  trap - EXIT
+  # the NAND system uses the card again: mmc enabled (NAND flash disabled it
+  # by whiteouts, rc-update add replaces them in the NAND overlay) and
+  # started, /mmc is the new mmc-data
+  for l in /rom/etc/runlevels/*/mmc; do
+    [ -L "$l" ] || continue
+    lvl="${l%/mmc}"
+    lvl="${lvl##*/}"
+    rc-update -q add mmc "$lvl" || :
+    echo "I: NAND: mmc service enabled (runlevel $lvl)"
+  done
+  rc-service -q mmc start || echo "W: NAND: mmc service did not start" >&2
+
+  if [ -n "$write_uboot" ]; then
+    echo "I: $MMC_DEV: $ROOTDIR, PARTUUID=$PARTUUID, U-Boot; boot it: reset (touch /run/nokexec; reboot) or NAND kexec mmc --yes"
+  else
+    echo "I: $MMC_DEV: $ROOTDIR, PARTUUID=$PARTUUID, no U-Boot; boot it: NAND kexec mmc --yes, or nextboot (README)"
+  fi
+}
+
 # same SRC DST: true if DST has the content of SRC (files or directories)
 same() {
   if [ -d "$1" ]; then
@@ -280,9 +473,20 @@ overlay_fill() {
 
 # overlay_seed: what differs on NAND, in its overlay (OVL_MNT/upper, a file
 # there replaces the one of the rootfs): the hostname with -NAND, the bmcli
-# state, the storage gadgets (if they fit, else a warning)
+# state, the storage gadgets (if they fit, else a warning), the mmc service
+# disabled (whiteouts of its runlevel links, as rc-update del)
 overlay_seed() {
   u="$OVL_MNT/upper"
+
+  # the NAND system leaves the SD/MMC card alone: no /mmc (the storage gadgets
+  # are in /opt/bmcli/lib, NAND kexec mmc mounts the card itself)
+  for l in /etc/runlevels/*/mmc; do
+    [ -L "$l" ] || continue
+    mkdir -p "$u${l%/*}"
+    rm -f "$u$l"
+    mknod "$u$l" c 0 0
+    echo "I: seed: mmc service disabled (runlevel ${l#/etc/runlevels/}, ${l%/*}/)"
+  done
 
   h="$(cat /etc/hostname 2> /dev/null || hostname)"
   case "$h" in
@@ -548,6 +752,17 @@ ${0##*/} ($0)
                              reads the kernel from it) as UBI rootfs
                              NOTE: deletes config(overlay) in NAND
 
+       flash mmc [SQFS] [--dont-write-uboot] --yes
+                           - from NAND: the NAND system (or the root
+                             image SQFS, eg. a copied .sqfs) to the
+                             SD/MMC card (multi rootfs layout as the
+                             .sqfs.img, mmc-data with gadgets and the
+                             NAND overlay) and its U-Boot at 8K: a
+                             reset boots the card; --dont-write-uboot:
+                             a reset boots NAND, the card by kexec mmc
+                             or nextboot (README)
+                             NOTE: everything on the card is lost
+
        unlock              - unlock bootloader /dev/mtd0 for the
                              next (kexec) reboot only
        lock                - drop that unlock
@@ -575,7 +790,12 @@ case "$CMD" in
   lock   | l )         lock "$@" ;;
 
   status | stat | st ) status "$@" ;;
-  flash | fl )         flash "$@" ;;
+  flash | fl )
+    case "${1:-}" in
+      mmc ) shift; flash_mmc "$@" ;;
+      * )   flash "$@" ;;
+    esac
+    ;;
 
   attach | a )         attach "$@" ;;
   detach | d )         detach "$@" ;;

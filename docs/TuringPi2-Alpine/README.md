@@ -195,6 +195,8 @@ NAND held an erofs around the multi rootfs layout, for a U-Boot that read
 no xz squashfs.
 
 USAGE: `NAND <command>`, without a command it shows the help and the status.
+Bash completion: `/etc/bash_completion.d/turingpi2-NAND.bash` (commands,
+`flash mmc` options and `*.sqfs` images, `kexec mmc`).
 
 Possible commands are (short form in brackets)
 
@@ -223,7 +225,61 @@ Possible commands are (short form in brackets)
      * the storage gadgets `/mmc/TP2/*.storage-gadget.usbboot.bin` as
        `/opt/bmcli/lib/*`, if they exist; one that does not fit is skipped
        with a warning
+     * the `mmc` service disabled (whiteouts of its runlevel links, as
+       `rc-update del`): the NAND system leaves the SD/MMC card alone, no
+       `/mmc`; `kexec mmc` and `flash mmc` mount the card themselves
 
+ * `flash mmc [SQFS] [--dont-write-uboot] --yes` - from the NAND system: the NAND system, or the
+   root image `SQFS` (eg. a copied `output/turingpi2-alpine.sqfs`), to the
+   SD/MMC card (`MMC_DEV`, default `/dev/mmcblk0`), everything on it is lost;
+   without `--yes` it only asks
+   * only if booted from NAND; stops the `mmc` service, unmounts `/mmc`,
+     refuses if anything else of the card is mounted
+   * everything of `/boot` (with `mmcblk.preinit`, version from its
+     `build.meta`) and `/sbin/busybox.static` come from `SQFS`
+   * `wipefs -a` (only known signatures), a dos table: partition 1 ext4
+     `alpine` (`MMC_ROOT_MB`, default 383, as the `.sqfs.img`), partition 2
+     ext4 `mmc-data` on the rest of the card
+   * partition 1 gets the multi rootfs layout of `gen-multi-rootfs-sd-img.sh`:
+     `/sbin/busybox` (`/sbin/busybox.static`), `/sbin/init`
+     (`-> ../boot/mmcblk.preinit`, the init of the layout in `/boot` of the image), `/sbin/preinit -> init`,
+     `ROOTFS.<build.meta>/root.sqfs` (the UBI volume `rootfs`, compared after
+     copying), `ROOTFS.<build.meta>/boot` (`/rom/boot`), `CURRENT`, `/boot`
+   * partition 2: the storage gadgets in `TP2/`, `overlay -> overlay.1stboot`
+     with a copy of the NAND overlay (hostname without `-NAND`, the gadgets
+     not twice, the `mmc` service enabled again: its whiteouts removed)
+   * on the NAND system the `mmc` service enabled again (`rc-update add`,
+     which `flash` disabled) and started: `/mmc` is the new card
+   * U-Boot (`/boot/uboot.img` of `SQFS`) at 8K, compared after writing: a
+     reset boots the card (the BROM tries it first, its U-Boot takes its
+     environment from `/uboot.env` on the card); NAND then only by
+     `NAND kexec --yes` or without the card
+   * `--dont-write-uboot`: no U-Boot on the card, a reset boots U-Boot from
+     `/dev/mtd0` and NAND; the card by `NAND kexec mmc --yes`, or once with
+     `nextboot` (below)
+
+Boot the SD/MMC card once on the next reset, from the U-Boot in `/dev/mtd0`
+(a card without U-Boot, `flash mmc --dont-write-uboot`): U-Boot runs `nextboot` once, deletes it and
+saves its environment (UBI volume `uboot-env`, `/etc/fw_env.config`; on the
+SD/MMC system `NAND attach` first). If the card does not boot, it goes on
+with NAND.
+
+`nextboot` must be a single command: U-Boot sets it again with
+`env set _nextboot ${saved_nextboot}`, which splits a value at `;` (seen:
+`"_nextboot" not defined`, then NAND). So the commands go into a helper
+variable `bootcmd_sd`, set once (it stays), and `nextboot` runs it:
+
+```
+printf '%s\n' \
+  "bootcmd_sd setenv devtype mmc; setenv devnum 0; run bootcmd_partitions; setenv devtype ubi; setenv devnum 0" \
+  "nextboot run bootcmd_sd" > /tmp/env.script
+fw_setenv -s /tmp/env.script    # later: fw_setenv nextboot 'run bootcmd_sd'
+touch /run/nokexec; reboot
+```
+
+A fixed boot order (SD first, NAND as fallback) works the same way in
+`boot_targets_ubi_normalboot` (eg. `nextboot sd ubi_primary ubi_secondary`
+with that command as `bootcmd_sd`); A/B or other boot schemes are an idea.
  * `unlock` (`u`) - unlock bootloader /dev/mtd0 for the next kexec reboot only
    * creates the flag `/run/kexec-unlock`; the kexec hook then leaves out
      `read-only` on the boot partition and the EEPROM (what U-Boot's
