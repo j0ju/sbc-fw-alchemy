@@ -2,9 +2,10 @@
 -- (C) 2026 Joerg Jungermann
 --
 -- syslog over the local socket (default /dev/log), one datagram per
--- message, BSD format: "<PRI>Mmm dd hh:mm:ss ident[pid]: msg". Plain Lua
--- has no sockets: needs luaposix (Alpine lua5.4-posix), without it open()
--- fails and nothing is logged.
+-- message, BSD format: "<PRI>Mmm dd hh:mm:ss ident[pid]: msg", PRI =
+-- facility * 8 + the message's severity. Plain Lua has no sockets: needs
+-- luaposix (Alpine lua5.4-posix), without it open() fails and nothing is
+-- logged. The severities and the thresholds: bmcli.log.
 
 local M = {}
 
@@ -14,19 +15,18 @@ local FACILITIES = {
   local0 = 16, local1 = 17, local2 = 18, local3 = 19,
   local4 = 20, local5 = 21, local6 = 22, local7 = 23,
 }
-local SEVERITIES = {
-  emerg = 0, alert = 1, crit = 2, err = 3, warning = 4, notice = 5, info = 6, informational = 6, debug = 7,
-}
-
--- "local0.info" | "local0" (severity info) -> priority | nil, err
-function M.priority(spec)
-  local fac, sev = (spec or ""):match("^([%w]+)%.?([%w]*)$")
-  local f, s = FACILITIES[fac or ""], SEVERITIES[sev ~= "" and sev or "info"]
-  if not f or not s then
-    return nil, { errmsg = string.format("syslog: unknown facility.severity '%s', eg. local0.info", spec or ""),
+-- "local0" | "local0.notice" -> facility, level (nil if not given) | nil, err
+-- (the level: from which severity on messages are sent, see bmcli.log)
+function M.parse(spec)
+  local fac, lvl = (spec or ""):match("^([%w]+)%.?([%w]*)$")
+  local f = FACILITIES[fac or ""]
+  local l
+  if f and lvl ~= "" then l = require("bmcli.log").level(lvl) end
+  if not f or (lvl and lvl ~= "" and not l) then
+    return nil, { errmsg = string.format("syslog: unknown facility[.level] '%s', eg. local0 or local0.notice", spec or ""),
       exitcode = 2 }
   end
-  return f * 8 + s
+  return f, l
 end
 
 -- whether luaposix is there: true | nil, err
@@ -40,20 +40,20 @@ function M.available()
   return true
 end
 
--- opts: path (default /dev/log), priority (default local0.info), ident
--- returns log(msg) | nil, err
+-- opts: path (default /dev/log), facility (number, default local0), ident
+-- returns send(msg, severity) (severity default 6, info) | nil, err
 function M.open(opts)
   local av, aerr = M.available()
   if not av then return nil, aerr end
   local socket, unistd = require("posix.sys.socket"), require("posix.unistd")
   local path = opts.path or "/dev/log"
-  local pri = opts.priority or M.priority("local0.info")
+  local fac = opts.facility or FACILITIES.local0
   local tag = string.format("%s[%d]", opts.ident or "bmcli", unistd.getpid())
   local fd, err = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM, 0)
   if not fd then return nil, { errmsg = "syslog: " .. tostring(err), exitcode = 2 } end
   local addr = { family = socket.AF_UNIX, path = path }
-  return function(msg)
-    local line = string.format("<%d>%s %s: %s", pri, os.date("%b %e %H:%M:%S"), tag, msg)
+  return function(msg, severity)
+    local line = string.format("<%d>%s %s: %s", fac * 8 + (severity or 6), os.date("%b %e %H:%M:%S"), tag, msg)
     local ok, serr = socket.sendto(fd, line, addr)
     if not ok then return nil, { errmsg = "syslog: " .. path .. ": " .. tostring(serr), exitcode = 2 } end
     return true

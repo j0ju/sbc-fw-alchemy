@@ -302,10 +302,10 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect "node1 partial  on*   0"
     BMCLI_PROGRESS=1 run 0 -v node power shutdown 1
     expect "en released (partial, link up), en pressed 1000ms, link down after"
-    expect "I: power: node1 button (en) pressed 1000ms"
+    expect "N: power: node1 button (en) pressed 1000ms"
     expect "I: node1: waiting for its link to drop (timeout 60s)"
     expect "I: node1: link down after "
-    expect "I: power: node1 on -> off (rail adopted, rail off, en=0)"
+    expect "N: power: node1 on -> off (rail adopted, rail off, en=0)"
     expect "rail adopted, rail off"
     run 0 node 1
     expect "node1 off"
@@ -638,8 +638,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
     BMCLI_PROGRESS=1 BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -v node msd start 3
     expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
     expect "mass-storage-gadget64 loaded"
-    expect "I: usbboot: node3 rpiboot 0a5c:2711 after "
-    expect "I: usbboot: node3 kernel up, "
+    expect "N: usbboot: node3 rpiboot 0a5c:2711 after "
+    expect "N: usbboot: node3 kernel up, "
     if mock log | grep -q "rpiboot -d $tmp/run/rpiboot-msg64"; then ok; else current="msd msg64 dir"; fail "$(mock log | grep rpiboot)"; fi
     current="msd msg64 link"
     if [ "$(readlink "$tmp/run/rpiboot-msg64/bootfiles.bin")" = "$tmp/msg64.bin" ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64")"; fi
@@ -883,33 +883,33 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect_not "msd"
     expect_file "$BMCLI_STATE_CACHE" "node1_type=RK1"
     expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
-    # progress: "I: ..." as it goes, on a terminal (here forced); not
-    # when stdout is no terminal
+    # progress: "N: ..." the changes, "I: ..." the waits, as it goes, on a
+    # terminal (here forced); not when stdout is no terminal
     expect_not "I: node1: off, booting it into msd"
     BMCLI_PROGRESS=1 run 0 node inventory refresh 1
     expect "I: node1: off, booting it into msd to read the module"
-    expect "I: usb: node1 to the BMC, boot pin set"
-    expect "I: power: node1 off -> on (rail on, en=1)"
+    expect "N: usb: node1 to the BMC, boot pin set"
+    expect "N: power: node1 off -> on (rail on, en=1)"
     expect "I: node1: waiting for its USB boot device (timeout 15s)"
-    expect "I: usb: node1 boot pin released"
-    expect "I: usbboot: node1 rockusb 2207:350b after "
+    expect "N: usb: node1 boot pin released"
+    expect "N: usbboot: node1 rockusb 2207:350b after "
     expect "I: node1: waiting for its disks (timeout 30s)"
-    expect "I: usbboot: node1 usbplug up, "
+    expect "N: usbboot: node1 usbplug up, "
     expect "I: node1: reading the module (rockusb)"
-    expect "I: power: node1 on -> off (rail off, en=0)"
-    expect "I: usb: node1 out of msd, boot pin released"
+    expect "N: power: node1 on -> off (rail off, en=0)"
+    expect "N: usb: node1 out of msd, boot pin released"
     expect_not "up to"
     expect "node1: RK1 RK3588, disks mmcblk0:31.3GB"
     # msd start and stop: the same lines
     BMCLI_PROGRESS=1 run 0 node msd start 1
-    expect "I: usb: node1 to the BMC, boot pin set"
-    expect "I: power: node1 off -> on"
-    expect "I: usbboot: node1 usbplug up, "
+    expect "N: usb: node1 to the BMC, boot pin set"
+    expect "N: power: node1 off -> on"
+    expect "N: usbboot: node1 usbplug up, "
     expect "node1: msd /dev/sda"
     BMCLI_PROGRESS=1 run 0 node msd stop 1
-    expect "I: power: node1 on -> off"
-    expect "I: usb: node1 out of msd, boot pin released"
-    # syslog: the changes only (no waits), "<local0.info>... bmcli[pid]: ..."
+    expect "N: power: node1 on -> off"
+    expect "N: usb: node1 out of msd, boot pin released"
+    # syslog: the changes only (no waits), "<local0.notice>... bmcli[pid]: ..."
     if "$LUA" -e 'require("posix.sys.socket")' 2> /dev/null; then
       rm -f "$tmp/log.sock" "$tmp/log.txt"
       "$LUA" "$tests_dir/syslogd.lua" "$tmp/log.sock" "$tmp/log.txt" 10 &
@@ -919,7 +919,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
       expect_not "I: "
       kill "$logd" 2> /dev/null; wait "$logd" 2> /dev/null
       cp "$tmp/log.txt" "$tmp/out"
-      expect "<134>"
+      expect "<133>"
       expect "bmcli["
       expect "]: usb: node1 to the BMC, boot pin set"
       expect "]: power: node1 off -> on (rail on, en=1)"
@@ -939,9 +939,24 @@ for BMCLI_BOARD in v2_4 v2_5; do
       expect "<189>"
       expect "]: power: node2 off -> on"
       run 0 node power off 2
+      # facility.level: from info on also the waits, as info (local0 = 16)
+      printf 'syslog=yes\nsyslog_facility=local0.info\nsyslog_socket=%s\n' "$tmp/log.sock" > "$BMCLI_CONF"
+      rm -f "$tmp/log.sock" "$tmp/log.txt"
+      "$LUA" "$tests_dir/syslogd.lua" "$tmp/log.sock" "$tmp/log.txt" 10 &
+      logd=$!
+      i=0; while [ ! -S "$tmp/log.sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+      run 0 node inventory refresh 1
+      kill "$logd" 2> /dev/null; wait "$logd" 2> /dev/null
+      cp "$tmp/log.txt" "$tmp/out"
+      expect "<133>"
+      expect "<134>"
+      expect "]: node1: waiting for its USB boot device"
+      printf 'syslog=yes\nsyslog_facility=local0.loud\n' > "$BMCLI_CONF"
+      run 2 node
+      expect "unknown facility[.level] 'local0.loud'"
       printf 'syslog=yes\nsyslog_facility=nosuch\n' > "$BMCLI_CONF"
       run 2 node
-      expect "unknown facility.severity 'nosuch'"
+      expect "unknown facility[.level] 'nosuch'"
       # syslog on, luaposix missing: refused before anything is done
       printf 'syslog=yes\nsyslog_socket=%s\n' "$tmp/none.sock" > "$BMCLI_CONF"
       LUA_CPATH_5_4="$tmp/nosuch/?.so" run 2 node power on 2
@@ -963,6 +978,21 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect_not "I: "
     BMCLI_PROGRESS=1 run 0 node power reset 1
     expect_not "I: "
+    expect_not "N: "
+    # log levels: BMCLI_LOG_LEVEL instead of terminal/progress; -v raises
+    # stderr to info also without a terminal
+    BMCLI_PROGRESS=1 BMCLI_LOG_LEVEL=notice run 0 node inventory refresh 1
+    expect "N: power: node1 off -> on"
+    expect_not "I: "
+    BMCLI_PROGRESS=0 run 0 -v node inventory refresh 1
+    expect "I: node1: waiting for its USB boot device"
+    expect "N: usb: node1 to the BMC, boot pin set"
+    BMCLI_PROGRESS=1 BMCLI_LOG_LEVEL=warn run 0 node inventory refresh 1
+    expect_not "N: "
+    expect_not "I: "
+    BMCLI_LOG_LEVEL=loud run 2 node
+    expect "unknown log level 'loud'"
+    expect "(env BMCLI_LOG_LEVEL)"
     # CM4 with the storage gadget: from its USB strings; one in msd stays
     mock sata 3 1
     : > "$tmp/msg64.bin"

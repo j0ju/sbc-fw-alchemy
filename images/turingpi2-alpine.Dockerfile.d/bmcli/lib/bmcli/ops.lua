@@ -13,15 +13,16 @@ function ops.new(hal, profile)
   return setmetatable({ hal = hal, p = profile }, ops)
 end
 
--- what a long operation is doing, as it goes: ops.on_note(msg, event) if
--- the caller set it (the CLI prints it on a terminal, events also to
--- syslog), else nothing. note: a wait or a step, no prefix; event: a
--- change, "power: ...", "usb: ...", "usbboot: ..." (not in a dry run)
+-- what a long operation is doing, as it goes, to ops.log (a bmcli.log
+-- logger) if the caller set it, else nothing. note: a wait or a step, no
+-- prefix, severity info; event: a change, "power: ...", "usb: ...",
+-- "usbboot: ...", severity notice (info in a dry run: nothing changed)
 function ops:note(fmt, ...)
-  if self.on_note then self.on_note(string.format(fmt, ...), false) end
+  if self.log then self.log:info(fmt, ...) end
 end
 function ops:event(fmt, ...)
-  if self.on_note then self.on_note(string.format(fmt, ...), not self.hal.name:find("dryrun")) end
+  if not self.log then return end
+  if self.hal.name:find("dryrun") then self.log:info(fmt, ...) else self.log:notice(fmt, ...) end
 end
 
 local function trim(s) return s and (s:gsub("%s+$", "")) end

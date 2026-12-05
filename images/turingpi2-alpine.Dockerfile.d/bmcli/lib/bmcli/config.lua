@@ -7,10 +7,15 @@
 --   hal=linux|mock         how bmcli reaches the board (BMCLI_HAL wins)
 --   board=v2_4|v2_5        the revision, instead of detecting it
 --                          (BMCLI_BOARD wins)
---   syslog=yes|no          the changes (power:, usb:, usbboot:) to syslog,
---                          default yes with hal=linux (BMCLI_SYSLOG wins)
+--   log_level=LEVEL        stderr from this syslog severity on (emerg ..
+--                          debug), default warning, info on a terminal
+--                          (BMCLI_LOG_LEVEL wins)
+--   syslog=yes|no          the changes (power:, usb:, usbboot:), warnings
+--                          and errors to syslog, default yes with
+--                          hal=linux (BMCLI_SYSLOG wins)
 --   syslog_socket=PATH     default /dev/log (BMCLI_SYSLOG_SOCKET wins)
---   syslog_facility=F.S    default local0.info (BMCLI_SYSLOG_FACILITY wins)
+--   syslog_facility=F[.L]  facility, and from which severity on, default
+--                          local0.notice (BMCLI_SYSLOG_FACILITY wins)
 -- A missing file is no error.
 
 local config = {}

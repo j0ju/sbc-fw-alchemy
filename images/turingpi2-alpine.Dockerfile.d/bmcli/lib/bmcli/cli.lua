@@ -8,14 +8,16 @@ local CLI = require("bmcli.CLI")
 local board = require("bmcli.board")
 local config = require("bmcli.config")
 local ops_mod = require("bmcli.ops")
+local log = require("bmcli.log")
 local state = require("bmcli.state")
 local syslog = require("bmcli.syslog")
 
 local M = {}
 
 local function out(fmt, ...) io.stdout:write(string.format(fmt, ...), "\n") end
+-- details only -v asks for, at info
 local function info(ctx, fmt, ...)
-  if ctx.verbose then io.stderr:write("I: ", string.format(fmt, ...), "\n") end
+  if ctx.verbose then ctx.log:info(fmt, ...) end
 end
 
 -- "@@@@" stands for the node command: "bmcli node" or, called as Node, "Node"
@@ -118,13 +120,16 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_CM4_MSG64 (CM4 storage gadget file, "" = legacy msd),
              BMCLI_CM5_MSG64 (CM5 storage gadget file),
              BMCLI_RUN_DIR (default /run/bmcli),
-             BMCLI_PROGRESS=1|0 (what bmcli is doing, "I: ..." on stderr:
-             the changes, "power:", "usb:", "usbboot:", and the waits;
-             default: on if stdout is a terminal),
-             BMCLI_SYSLOG=yes|no (the changes to syslog; default yes with
-             the linux hal), BMCLI_SYSLOG_SOCKET (default /dev/log),
-             BMCLI_SYSLOG_FACILITY (default local0.info); in the config
-             file: syslog=, syslog_socket=, syslog_facility=]]
+             BMCLI_PROGRESS=1|0 (what bmcli is doing on stderr: "N: ..."
+             the changes, "power:", "usb:", "usbboot:", "I: ..." the
+             waits; default: on if stdout is a terminal),
+             BMCLI_LOG_LEVEL=emerg|alert|crit|err|warning|notice|info|debug
+             (stderr; default warning, info with progress or -v),
+             BMCLI_SYSLOG=yes|no (the changes, warnings and errors to
+             syslog; default yes with the linux hal), BMCLI_SYSLOG_SOCKET
+             (default /dev/log), BMCLI_SYSLOG_FACILITY=FACILITY[.LEVEL]
+             (default local0.notice); in the config file: log_level=,
+             syslog=, syslog_socket=, syslog_facility=]]
 
 local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing]"
 
@@ -203,11 +208,11 @@ local function after_change(ctx, nodes)
     -- read-only overlay) is only a warning, the exit code is the switch's
     local r, se = ctx.ops:save(nodes)
     if not r then
-      io.stderr:write("W: state not saved: ", se and se.errmsg or "?", "\n")
+      ctx.log:warning("state not saved: %s", se and se.errmsg or "?")
     else
       if r.changed then info(ctx, "state saved to %s", r.cache) end
       if r.flush_err then
-        io.stderr:write("W: state not saved: ", r.flush_err.errmsg or "?", "\n")
+        ctx.log:warning("state not saved: %s", r.flush_err.errmsg or "?")
       elseif r.flushed then
         info(ctx, "state flushed to %s", r.path)
       elseif r.why and r.why ~= "unchanged" then
@@ -310,7 +315,7 @@ local function switch(ctx, list, what, fn)
       changed = changed or r.changed
       if r.changed then touched[#touched + 1] = n end
     else
-      io.stderr:write("E: ", e.errmsg, "\n")
+      ctx.log:err("%s", e.errmsg)
       first_err = first_err or e
       changed = true
     end
@@ -361,7 +366,7 @@ function power.shutdown(argv, i, ctx)
   if not list then return nil, le end
   return switch(ctx, list, "shutdown", function(n)
     local r, se = ctx.ops:shutdown(n, opts)
-    if r and r.forced then io.stderr:write("W: node", n, ": did not go off in time, power cut\n") end
+    if r and r.forced then ctx.log:warning("node%s: did not go off in time, power cut", n) end
     return r, se
   end)
 end
@@ -411,7 +416,7 @@ function print_status(ctx, list)
     local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
     local rail = fmt(s.rail) .. (s.inherited and "*" or "")
     out("%s", row("node" .. n, s.power, rail, en, fmt(s.latch), usbmode(u.device), fmt(u.boot), note))
-    if s.en_err and v then io.stderr:write("W: node", n, ": ", s.en_err, "\n") end
+    if s.en_err and v then ctx.log:warning("node%s: %s", n, s.en_err) end
   end
   if v then
     info(ctx, "board %s, hal %s, power LED %s", st.board, ctx.ops.hal.name, fmt(st.power_led and st.power_led:gsub("%s+$", "")))
@@ -669,7 +674,7 @@ function inventory.show(argv, i, ctx)
   end
   io.stdout:flush()
   for _, n in ipairs(missing) do
-    io.stderr:write(string.format("W: node%d: no inventory stored ('inventory refresh %d' collects it)\n", n, n))
+    ctx.log:warning("node%d: no inventory stored ('inventory refresh %d' collects it)", n, n)
   end
   if shown == 0 then return err("inventory show: nothing stored for the nodes given") end
   return true
@@ -699,14 +704,14 @@ function inventory.refresh(argv, i, ctx)
         inv.serial and (", serial " .. inv.serial) or "", inv.mac and (", MAC " .. inv.mac) or "",
         inv.disks ~= "" and inv.disks or "-")
       if inv.model or inv.flash then info(ctx, "node%d: %s", n, inv.model or inv.flash) end
-      if inv.warning then io.stderr:write("W: node", n, ": ", inv.warning, "\n") end
+      if inv.warning then ctx.log:warning("node%s: %s", n, inv.warning) end
       if saved and saved.flush_err then
-        io.stderr:write("W: state not saved: ", saved.flush_err.errmsg or "?", "\n")
+        ctx.log:warning("state not saved: %s", saved.flush_err.errmsg or "?")
       end
     else
-      io.stderr:write("E: ", saved.errmsg, "\n")
+      ctx.log:err("%s", saved.errmsg)
       if saved.forgot then
-        io.stderr:write("W: node", n, ": stale ", saved.forgot, " removed from the state\n")
+        ctx.log:warning("node%s: stale %s removed from the state", n, saved.forgot)
       end
       first_err = first_err or saved
     end
@@ -779,7 +784,7 @@ function boardcmd.save(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
   local r, e = ctx.ops:save(nil, { force = true })
   if not r then return nil, e end
-  for _, s in ipairs(r.skipped) do io.stderr:write("W: not saved, undefined state: ", s, "\n") end
+  for _, s in ipairs(r.skipped) do ctx.log:warning("not saved, undefined state: %s", s) end
   if r.flush_err then return nil, r.flush_err end
   out("saved to %s%s", r.path, r.flushed and "" or " (unchanged)")
   return true
@@ -804,7 +809,7 @@ function boardcmd.restore(argv, i, ctx)
     return true
   end
   info(ctx, "restoring from %s", r.source)
-  if r.warning then io.stderr:write("W: ", r.warning, "\n") end
+  if r.warning then ctx.log:warning("%s", r.warning) end
   local changed = false
   for _, res in ipairs(r.results) do
     print_power(ctx, res)
@@ -821,17 +826,17 @@ function boardcmd.sync(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
   local r, e = ctx.ops:sync()
   if not r then return nil, e end
-  if r.warning then io.stderr:write("W: ", r.warning, "\n") end
+  if r.warning then ctx.log:warning("%s", r.warning) end
   for _, n in ipairs(r.adopted or {}) do out("node%d: rail on by the latch, regulator enabled (adopted)", n) end
   for _, x in ipairs(r.en) do out("node%d: en=%d (driven)", x.node, x.en) end
   for _, n in ipairs(r.boot or {}) do out("node%d: boot=0 (driven, was undriven)", n) end
   out("power LED %s%s", r.power_led, r.led_changed and " (set)" or " (unchanged)")
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
-      io.stderr:write(string.format("W: node%d is %s\n", s.node, s.power))
+      ctx.log:warning("node%d is %s", s.node, s.power)
     end
     if s.mismatch then
-      io.stderr:write(string.format("W: node%d %s\n", s.node, s.mismatch))
+      ctx.log:warning("node%d %s", s.node, s.mismatch)
     end
   end
   return true
@@ -924,6 +929,58 @@ function M.complete(words)
   return c
 end
 
+--- logging ---
+
+-- the logger (bmcli.log) of a CLI run:
+--  * stderr from warning on; from info on (what a long operation is doing,
+--    as it goes) on a terminal, with BMCLI_PROGRESS=1 (0: as no terminal)
+--    or with -v; BMCLI_LOG_LEVEL / log_level= set it instead (-v still
+--    raises it to info)
+--  * syslog: on by default with the linux hal (syslog=, BMCLI_SYSLOG),
+--    from notice on (the changes: "power:", "usb:", "usbboot:"; warnings,
+--    errors), syslog_facility=FACILITY[.LEVEL] (BMCLI_SYSLOG_FACILITY,
+--    default local0.notice), syslog_socket= (BMCLI_SYSLOG_SOCKET, default
+--    /dev/log); without luaposix every command is refused, no syslogd
+--    listening is one warning per run
+-- returns logger | nil, err
+function M.logger(conf, hal_name, prog, verbose)
+  local lg = log.new()
+  local lvl, lsrc = config.get(conf, "log_level", "BMCLI_LOG_LEVEL", nil)
+  local level
+  if lvl then
+    local le
+    level, le = log.level(lvl)
+    if not level then
+      le.errmsg = le.errmsg .. " (" .. lsrc .. ")"
+      return nil, le
+    end
+  else
+    local progress = os.getenv("BMCLI_PROGRESS")
+    local show = progress == "1" or (progress ~= "0" and os.execute("test -t 1"))
+    level = show and log.SEVERITIES.info or log.SEVERITIES.warning
+  end
+  if verbose and level < log.SEVERITIES.info then level = log.SEVERITIES.info end
+  local stderr = lg:add(log.stderr(level))
+
+  local use_syslog = config.get(conf, "syslog", "BMCLI_SYSLOG", hal_name == "linux" and "yes" or "no")
+  if use_syslog == "yes" then
+    local fac, slevel = syslog.parse(config.get(conf, "syslog_facility", "BMCLI_SYSLOG_FACILITY", "local0.notice"))
+    if not fac then return nil, slevel end
+    local av, aerr = syslog.available()
+    if not av then return nil, aerr end
+    lg:add(log.syslog(slevel or log.SEVERITIES.notice, {
+      path = config.get(conf, "syslog_socket", "BMCLI_SYSLOG_SOCKET", "/dev/log"),
+      facility = fac,
+      ident = prog,
+      -- to stderr only, whatever its level: syslog is lost for this run
+      on_error = function(msg) stderr.write(log.SEVERITIES.warning, msg) end,
+    }))
+  elseif use_syslog ~= "no" then
+    return nil, { errmsg = string.format("syslog=%s, expected yes or no", use_syslog), exitcode = 2 }
+  end
+  return lg
+end
+
 --- entry ---
 
 -- argv: the arguments; prog: the name bmcli was called by (multicall)
@@ -976,46 +1033,9 @@ function M.main(argv, prog)
   if not profile then return nil, perr end
   if ctx.dry then hal = require("bmcli.hal.dryrun")(hal) end
   ctx.ops = ops_mod.new(hal, profile)
-  -- on a terminal: what a long operation is doing, as it goes ("I: ..." on
-  -- stderr), else nothing there (the changes go to syslog only);
-  -- BMCLI_PROGRESS=1|0 forces it on or off
-  local progress = os.getenv("BMCLI_PROGRESS")
-  local show = progress == "1" or (progress ~= "0" and os.execute("test -t 1"))
-  -- the changes among them (power:, usb:, usbboot:) also to syslog: on by
-  -- default with the linux hal; opened at the first one
-  local use_syslog = config.get(conf, "syslog", "BMCLI_SYSLOG", hal_name == "linux" and "yes" or "no")
-  local log
-  if use_syslog == "yes" then
-    local pri, perr = syslog.priority(config.get(conf, "syslog_facility", "BMCLI_SYSLOG_FACILITY", "local0.info"))
-    if not pri then return nil, perr end
-    local path = config.get(conf, "syslog_socket", "BMCLI_SYSLOG_SOCKET", "/dev/log")
-    -- without luaposix nothing could be logged: refuse before anything is
-    -- done; no syslogd listening is one warning per run
-    local av, aerr = syslog.available()
-    if not av then return nil, aerr end
-    local send, failed
-    log = function(msg)
-      if failed then return end
-      local ok, e
-      if not send then send, e = syslog.open({ path = path, priority = pri, ident = prog }) end
-      if send then ok, e = send(msg) end
-      if not ok then
-        failed = true
-        io.stderr:write("W: ", e and e.errmsg or "syslog failed", "\n")
-      end
-    end
-  elseif use_syslog ~= "no" then
-    return nil, { errmsg = string.format("syslog=%s, expected yes or no", use_syslog), exitcode = 2 }
-  end
-  if show or log then
-    ctx.ops.on_note = function(msg, event)
-      if show then
-        io.stdout:flush()
-        io.stderr:write("I: ", msg, "\n")
-      end
-      if event and log then log(msg) end
-    end
-  end
+  local lg, lerr = M.logger(conf, hal_name, prog, ctx.verbose)
+  if not lg then return nil, lerr end
+  ctx.log, ctx.ops.log = lg, lg
   return CLI.action(M.commands, rest, 1, ctx)
 end
 

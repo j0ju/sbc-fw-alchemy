@@ -65,41 +65,49 @@ line, no hardware access), so completion follows the command tables and
 understands abbreviations typed before.
 
 On a terminal (stdout a tty) bmcli says what it is doing as it goes, on
-stderr: the changes it makes, prefixed `power:`, `usb:` or `usbboot:`, and
-the waits (no prefix, with their timeout), eg.
+stderr: the changes it makes (`N:`, severity notice), prefixed `power:`,
+`usb:` or `usbboot:`, and the waits (`I:`, info, no prefix, with their
+timeout), eg.
 
 ```
 # bmcli node inventory refresh 3
 I: node3: off, booting it into msd to read the module
-I: usb: node3 to the BMC, boot pin set
-I: power: node3 off -> on (rail on, en=1)
+N: usb: node3 to the BMC, boot pin set
+N: power: node3 off -> on (rail on, en=1)
 I: node3: waiting for its USB boot device (timeout 15s)
-I: usb: node3 boot pin released
-I: usbboot: node3 rpiboot 0a5c:2711 after 1.2s, loading
+N: usb: node3 boot pin released
+N: usbboot: node3 rpiboot 0a5c:2711 after 1.2s, loading
 I: node3: waiting for its disks (timeout 30s)
-I: usbboot: node3 kernel up, 18.4 seconds, 2 disks
+N: usbboot: node3 kernel up, 18.4 seconds, 2 disks
 I: node3: reading the module (rpiboot)
-I: power: node3 on -> off (rail off, en=0)
-I: usb: node3 out of msd, boot pin released
+N: power: node3 on -> off (rail off, en=0)
+N: usb: node3 out of msd, boot pin released
 node3: CM4 BCM2711, RAM 8GB, ...
 ```
 
 `usbboot: ... up` is the time from power on until the disks are there:
 `kernel` for a storage gadget, else the loader (`usbplug`, `msd firmware`).
-`BMCLI_PROGRESS=1` shows the lines also into a pipe, `BMCLI_PROGRESS=0`
-never.
 
-The changes (the prefixed lines, not the waits) also go to syslog, as
-`bmcli[PID]` (or `Node[PID]`), facility `local0.info`, over `/dev/log`;
-by default with the linux hal, also without a terminal. In
-`/etc/bmcli/bmcli.conf`: `syslog=yes|no`, `syslog_socket=/dev/log`,
-`syslog_facility=local0.info` (environment: `BMCLI_SYSLOG`,
-`BMCLI_SYSLOG_SOCKET`, `BMCLI_SYSLOG_FACILITY`). Needs luaposix
-(`lua5.4-posix`, in the image): with syslog on and luaposix missing bmcli
-refuses every command (`E: syslog is on, but luaposix is missing ...`)
-before it does anything. If the socket cannot be reached (no syslogd) it
-warns once and goes on. Without a terminal nothing of this is printed,
-the changes only go to syslog.
+Messages carry the syslog severities: `E:` err (and worse), `W:` warning,
+`N:` notice, `I:` info, `D:` debug. stderr shows warning and worse, on a
+terminal also notice and info; `BMCLI_PROGRESS=1` does that also into a
+pipe, `BMCLI_PROGRESS=0` never; `-v` always shows info and adds details.
+`BMCLI_LOG_LEVEL` or `log_level=` in `/etc/bmcli/bmcli.conf` set the level
+instead (`emerg`, `alert`, `crit`, `err`, `warning`, `notice`, `info`,
+`debug`; `-v` still raises it to info).
+
+The changes, warnings and errors (notice and worse, not the waits) also go
+to syslog, as `bmcli[PID]` (or `Node[PID]`), facility `local0`, over
+`/dev/log`, with their severity; by default with the linux hal, also
+without a terminal. In `/etc/bmcli/bmcli.conf`: `syslog=yes|no`,
+`syslog_socket=/dev/log`, `syslog_facility=local0.notice` (the facility
+and from which severity on: `local0.info` adds the waits; environment:
+`BMCLI_SYSLOG`, `BMCLI_SYSLOG_SOCKET`, `BMCLI_SYSLOG_FACILITY`). Needs
+luaposix (`lua5.4-posix`, in the image): with syslog on and luaposix
+missing bmcli refuses every command (`E: syslog is on, but luaposix is
+missing ...`) before it does anything. If the socket cannot be reached (no
+syslogd) it warns once and goes on. Without a terminal only warnings and
+errors are printed, the changes go to syslog.
 
 Exit codes: 0 ok, 1 usage error, 2 hardware or state file error. After a
 node was switched, a state that cannot be saved (eg. read-only overlay) is
