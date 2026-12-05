@@ -50,7 +50,7 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
     (bmcd tarball target, `build_bmcd.sh`); `interfaces.d/ge0`, `ge1` see
     VLANs above
 * [README.md](README.md): `flash IMG NODE` is documented, the image has
-  `FlashNode` (other options); `PatchNode`, `BootToRam` still "TBD"; check
+  `FlashNode` (other options); `PatchNode` still "TBD"; check
   `MMC` against `OS` (both in the overlay recipe)
 * (/) chrony
   * start with no ressource and add them dynamically via chronyc ?

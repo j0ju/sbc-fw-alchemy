@@ -1,0 +1,10 @@
+# /etc/conf.d/BootToRam, Turing Pi 2 additions, see /usr/local/bin/BootToRam
+#
+# bmc: stopped before the switch, its stop writes the node state to
+# /var/lib/bmcli, copied into RAM, so bmcli there knows the last state; not
+# started in RAM
+RAM_STOP="$RAM_STOP bmc"
+RAM_DISABLE="$RAM_DISABLE bmc"
+RAM_COPY="$RAM_COPY var/lib/bmcli"
+
+#KEEP_NETWORK=yes

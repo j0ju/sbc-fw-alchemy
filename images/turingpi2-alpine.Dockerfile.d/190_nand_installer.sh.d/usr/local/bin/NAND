@@ -501,15 +501,19 @@ kexec_check() {
   fi
 }
 
-# kexec_mmc: from the NAND system back to the system on SD/MMC with kexec,
-# after a check that there is a bootable one
+# kexec_mmc: from the NAND system, or from RAM (BootToRam), back to the
+# system on SD/MMC with kexec, after a check that there is a bootable one
 kexec_mmc() {
   if [ "${1:-}" != --yes ]; then
     echo "$0: kexec to MMC ? --yes"
     exit 1
   fi
-  if ! mount | grep ubi | grep -q erofs; then
-    echo "E: not started from NAND, a plain reboot stays on SD/MMC, ABORT" >&2
+  if mount | grep ubi | grep -q erofs; then
+    : started from NAND
+  elif losetup -a 2> /dev/null | grep -q '(/run/live/rom.sqfs)'; then
+    : running from RAM, BootToRam: a plain reboot would be a reset
+  else
+    echo "E: not started from NAND or RAM (BootToRam), a plain reboot stays on SD/MMC, ABORT" >&2
     exit 1
   fi
   kexec_check
@@ -583,25 +587,25 @@ ${0##*/} ($0)
     Tool to flash current running SD image to NAND.
 
     Commands:
-       flash                    - flashes current system to NAND
-                                  NOTE: deletes config(overlay) in NAND
+       flash               - flashes current system to NAND
+                             NOTE: deletes config(overlay) in NAND
 
-       unlock                   - unlock bootloader /dev/mtd0 for the
-                                  next (kexec) reboot only
-       lock                     - drop that unlock
-       status                   - status of bootloader /dev/mtd0
+       unlock              - unlock bootloader /dev/mtd0 for the
+                             next (kexec) reboot only
+       lock                - drop that unlock
+       status              - status of bootloader /dev/mtd0
 
-       attach                   - attach NAND UBI
-       detach                   - detach NAND UBI
+       attach              - attach NAND UBI
+       detach              - detach NAND UBI
 
-       sync                     - will sync MMC overlay to NAND
+       sync                - will sync MMC overlay to NAND
 
-       kexec --yes              - checks the NAND system, then reboots
-                                  into it with kexec
-       kexec mmc --yes          - from NAND: checks the system on SD/MMC,
-                                  then reboots into it with kexec
+       kexec               - checks the NAND system, then reboots
+                           into it with kexec
+       kexec mmc           - from NAND: checks the system on SD/MMC,
+                           then reboots into it with kexec
 
-       backup                   -  will backup overlay
+       backup              -  will backup overlay
 
 EOF
 }

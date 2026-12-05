@@ -1763,6 +1763,21 @@ expect "bmcli board save"
 expect_not "board flush"
 bmc_stop "BMC_MODE=restore BMC_SAVE_ON_STOP=no"
 expect "bmcli board flush"
+# a failed save: the cached state flushed once more, stop still succeeds
+printf '#!/bin/sh\necho "bmcli $*" >&2\n[ "$2" != save ]\n' > "$tmp/stub/bmcli"
+bmc_stop "BMC_MODE=restore BMC_FLUSH_ON_STOP=no"
+expect "bmcli board save"
+expect "eend 1"
+expect "bmcli board flush"
+expect "eend 0"
+printf '#!/bin/sh\necho "bmcli $*" >&2\nexit 1\n' > "$tmp/stub/bmcli"
+current="init.d/bmc stop: flush fails"
+PATH="$tmp/stub:$PATH" sh -c '
+  ebegin() { :; }; eend() { :; }; ewarn() { :; }; eerror() { :; }
+  BMCLI="$0"
+  . "$1" > /dev/null
+  stop' "$tmp/stub/bmcli" "$tests_dir/../etc/init.d/bmc" > /dev/null 2>&1 && ok || fail "stop returned non-zero"
+printf '#!/bin/sh\necho "bmcli $*" >&2\n' > "$tmp/stub/bmcli"
 
 #--- node usb: route bmc (both revisions), release (v2.4 only)
 for BMCLI_BOARD in v2_4 v2_5; do

@@ -211,9 +211,11 @@ Possible commands are (short form in brackets)
      root=/dev/ubiblockN_M rootfstype=erofs`), and `reboot`
    * a kexec reboot of the NAND system stays on NAND; back to SD:
      `NAND kexec mmc --yes`, or a reset (`touch /run/nokexec; reboot`)
- * `kexec mmc --yes` - from the NAND system back to the system on SD/MMC, with kexec
+ * `kexec mmc --yes` - from the NAND system, or from RAM (`BootToRam`), back to the
+   system on SD/MMC, with kexec
    * without `--yes` it only asks
-   * only if booted from NAND and with kexec (no `/run/nokexec`)
+   * only if booted from NAND or running from RAM, and with kexec (no
+     `/run/nokexec`)
    * checks the SD/MMC partitions for a bootable system: `/sbin/preinit`,
      `/CURRENT/root.*fs`, `/CURRENT/boot/turing-pi2.itb`
    * then `/run/kexec-root/`: that FIT and `root=PARTUUID=...` of the
@@ -232,7 +234,27 @@ For this it copies the current squashfs image to RAM and pivot_roots into it wit
 
 NOTE: this needs a lot of RAM, best have a small image and zram-init/zram-swap enabled.
 
-...TBD...
+Afterwards nothing of the boot medium is mounted: the SD/MMC card (or NAND)
+can be checked, repartitioned or flashed. Settings in `/etc/conf.d/BootToRam`:
+
+* `KEEP_NETWORK=yes` (default): the network stays configured as it is. The
+  DHCP clients (udhcpc) are killed with KILL, so they neither release their
+  lease nor remove the addresses, and are not restarted: in RAM a DHCP lease
+  is not renewed. The networking service does nothing there (`start_pre` and
+  `stop_pre` exit 0 in the RAM `/etc/conf.d/networking`). `/etc/resolv.conf`
+  is taken along. `no`: the network is taken down and set up again in RAM.
+* `RAM_COPY`: directories copied from `/overlay/upper` into RAM, default
+  `etc home root usr/local`
+* `RAM_STOP`: services stopped before that copy
+* `RAM_DISABLE`: services not started in RAM, default `mmc`
+
+The Turing Pi 2 image adds `bmc` to `RAM_STOP` and `RAM_DISABLE` and
+`var/lib/bmcli` to `RAM_COPY`: `bmc stop` writes the node state to
+`/var/lib/bmcli`, which bmcli in RAM then finds; the board is not synced again.
+
+Back to the system on SD/MMC: `NAND kexec mmc --yes` (kexec, keeps the node
+power). A plain `reboot` in RAM is a reset: the kexec hook finds no
+`/rom/mnt/boot/turing-pi2.itb` there.
 
 ### `MMC`
 

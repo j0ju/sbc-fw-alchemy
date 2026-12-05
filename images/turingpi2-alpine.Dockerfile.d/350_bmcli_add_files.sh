@@ -55,6 +55,9 @@ install -D -m 0644 "$BMCLI_SRC/etc/bash_completion.d/turingpi2-bmcli.bash" \
 install -D -m 0755 "$BMCLI_SRC/etc/init.d/bmc" /target/etc/init.d/bmc
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/bmc" /target/etc/conf.d/bmc
 mkdir -p /target/var/lib/bmcli /target/etc/bmcli
+# BootToRam (recipe alpine/SBC+openrc-init+overlay): bmc stopped before the
+# switch to RAM, its state taken along, not started in RAM
+install -D -m 0644 "$BMCLI_SRC/etc/conf.d/BootToRam" /target/etc/conf.d/BootToRam
 # config: hal and board, all commented out (linux, detected)
 install -m 0644 "$BMCLI_SRC/etc/bmcli/bmcli.conf" /target/etc/bmcli/bmcli.conf
 

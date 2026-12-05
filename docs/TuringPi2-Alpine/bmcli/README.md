@@ -528,7 +528,7 @@ Nothing is written when the content did not change, to save flash writes.
 | `BMC_MODE` | start | stop |
 |---|---|---|
 | `sync` (default) | detect the board, log the node state, `board sync`: en lines driven to match the rails, LEDs set; no power change | `board flush` (`BMC_FLUSH_ON_STOP=yes`) |
-| `restore` | `board restore $BMC_RESTORE_OPTS`, then `board sync` | `board save` (`BMC_SAVE_ON_STOP=yes`), else `board flush` as in `sync` |
+| `restore` | `board restore $BMC_RESTORE_OPTS`, then `board sync` | `board save` (`BMC_SAVE_ON_STOP=yes`), if that fails or else `board flush` as in `sync` |
 
 A sync is needed after every boot: after a kexec the en lines are undriven
 inputs and the power LED is off. It does nothing while bmcd is running or
@@ -536,7 +536,9 @@ enabled, both would fight over the lines. The image enables it unless
 `BMC_ENABLE=no`; `rcbmc` (from `update-rc`) calls it too. Stop runs on reboot
 and poweroff too (default runlevel left before `mount-ro`), so the cached state
 reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
-`RO=yes`) the flush fails with a warning. Other modes (eg. an API daemon) may follow.
+`RO=yes`) the flush fails with a warning. Stop never fails: errors are
+shown, then ignored. BootToRam stops it before the switch to RAM and does not
+start it there (`/etc/conf.d/BootToRam`). Other modes (eg. an API daemon) may follow.
 
 For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,
 `/dev/ttyS1..4`) to `115200 raw -echo` in `start_post()`: in tty defaults a
