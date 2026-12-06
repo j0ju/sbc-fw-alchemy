@@ -521,7 +521,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   renders, error kinds in ops; (3) DONE (12/2026) board lock;
   (4) DONE (12/2026) `api.lua`, `http.lua`, see "API server" below;
   (5) DONE (12/2026) auth, see "API auth" below; (6) DONE (12/2026) `api
-  start`, socket handling, `BMC_API=yes`; (7) client backend; (8) `/metrics`; (9) tests
+  start`, socket handling, `BMC_API=yes`; (7) DONE (12/2026, unix socket
+  only) client, see "API client" below; client backend; (8) `/metrics`; (9) tests
   on the mock (existing cases once more through the client, same output;
   409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
   `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
@@ -566,6 +567,22 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   planned: restore + API works), start-stop-daemon with pidfile,
   `--wait 1000`. Tests: `tests/apistart.lua` (process level). On tp24:
   service start/stop, stale socket after kill -9, syslog lines.
+- API client (step 7, 12/2026): `client.lua`, an actions.lua look-alike
+  (`client.new(path, cli.commands, actions)`: routed calls through the
+  socket, the others from actions.lua via __index); cli.lua calls
+  `ctx.actions.x` (M.context sets the local module, `M.use_api` in M.main
+  swaps in the client; the server's per-request contexts never do). The
+  route of a call: the one whose `req` fits, shortest path. JSON undone:
+  integral floats -> integers, keys "1".."n" -> integer keys. The answer
+  log: `dry` lines (api.lua marks them) to stdout, the rest to the local
+  stderr backend only (no second syslog line); `each` per result node
+  after the answer; the error answer carries `exitcode`. Probe: ECONNREFUSED
+  = stale (warning, local), EACCES etc. = quietly local. Test in run.sh:
+  22 commands local vs through a mock server, identical transcripts. On
+  tp24: `bmcli node` == `bmcli -L node`, power on/off 3 via the daemon,
+  one syslog line per change. Not done: a remote client over TCP
+  (`api_url=`, token): ctx needs the board profile from `GET /v1` and no
+  local HAL; later, with the web UI work.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),

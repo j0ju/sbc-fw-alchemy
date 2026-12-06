@@ -124,6 +124,13 @@ local USAGE_API = [[
                               api_log=, api_log_level=, api_tokens_file=,
                               api_auth_cmd=, api_cookie_secure=]]
 
+local USAGE_CLIENT = [[
+When an API server answers on $BMCLI_RUN_DIR/api.sock (bmcli api start,
+BMC_API=yes), the node and board status commands go through it (it runs
+one switch at a time); board save, flush, restore and sync stay local.
+-L, --local (or BMCLI_LOCAL=1): never through the API. A socket nobody
+answers on: a warning, then local.]]
+
 local USAGE_ENV = [[
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_STATE, BMCLI_STATE_CACHE, BMCLI_STATE_FLUSH_S,
@@ -148,7 +155,7 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              (default local0.notice); in the config file: log_level=,
              syslog=, syslog_socket=, syslog_facility=]]
 
-local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing]"
+local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing] [-L|--local]"
 
 -- multicall: called by this name, bmcli works on that subtree only
 M.MULTICALL = { Node = "node" }
@@ -159,8 +166,8 @@ local function usage(prog)
     return string.format("Usage: %s %s CLASS ACTION [DATA|NODES]\n\n%s\n\n%s",
       prog, OPTIONS, (USAGE_NODE:gsub("@@@@", prog)), USAGE_ENV)
   end
-  return string.format("Usage: bmcli %s OBJECT [CLASS] [ACTION] [DATA|NODES]\n\n%s\n\n%s\n\n%s\n\n%s",
-    OPTIONS, (USAGE_NODE:gsub("@@@@", "node")), USAGE_BOARD, USAGE_API, USAGE_ENV)
+  return string.format("Usage: bmcli %s OBJECT [CLASS] [ACTION] [DATA|NODES]\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s",
+    OPTIONS, (USAGE_NODE:gsub("@@@@", "node")), USAGE_BOARD, USAGE_API, USAGE_CLIENT, USAGE_ENV)
 end
 
 local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
@@ -411,7 +418,7 @@ end
 local function show_status(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
-  print_status(ctx, actions.status(ctx, request(ctx)))
+  print_status(ctx, ctx.actions.status(ctx, request(ctx)))
   return true
 end
 
@@ -431,7 +438,7 @@ local function power_action(want, values)
   return function(argv, i, ctx)
     local opts, e = parse_args(argv, i, ctx, { values = values, table = power, action = want })
     if not opts then return nil, e end
-    local res, ae = actions.power(ctx, request(ctx, { action = want, delay_ms = opts.delay_ms,
+    local res, ae = ctx.actions.power(ctx, request(ctx, { action = want, delay_ms = opts.delay_ms,
       timeout_ms = opts.timeout_ms }), print_switched(ctx))
     if res then print_saved(ctx, res.saved) end
     return done(res, ae)
@@ -461,7 +468,7 @@ local function disk_list(disks)
 end
 
 local function msd_start(ctx)
-  return done(actions.msd_start(ctx, request(ctx), function(r)
+  return done(ctx.actions.msd_start(ctx, request(ctx), function(r)
     if r.dry then
       out("node%d: msd (dry run)", r.node)
     else
@@ -484,7 +491,7 @@ function msd.DEFAULT(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = msd, action = "start" })
   if not opts then return nil, e end
   if ctx.nodes and #ctx.nodes > 0 then return msd_start(ctx) end
-  local res = actions.status(ctx, request(ctx))
+  local res = ctx.actions.status(ctx, request(ctx))
   res.inventory = nil
   print_status(ctx, res)
   return true
@@ -493,7 +500,7 @@ end
 function msd.stop(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = msd, action = "stop" })
   if not opts then return nil, e end
-  return done(actions.msd_stop(ctx, request(ctx), function(r)
+  return done(ctx.actions.msd_stop(ctx, request(ctx), function(r)
     out("node%d: msd stopped%s", r.node, #r.actions > 0 and (" (" .. table.concat(r.actions, ", ") .. ")") or "")
   end))
 end
@@ -510,7 +517,7 @@ usb.DEFAULT = show_status
 function usb.route(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { flags = { "bmc" }, table = usb, action = "route" })
   if not opts then return nil, e end
-  return done(actions.usb_route(ctx, request(ctx, { target = opts.bmc and "bmc" or nil }), function(r)
+  return done(ctx.actions.usb_route(ctx, request(ctx, { target = opts.bmc and "bmc" or nil }), function(r)
     local what = r.hub and " (the hub: nodes 1-4)" or ""
     local line
     if not r.changed then
@@ -525,7 +532,7 @@ end
 function usb.release(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = usb, action = "release" })
   if not opts then return nil, e end
-  return done(actions.usb_release(ctx, request(ctx), function(r)
+  return done(ctx.actions.usb_release(ctx, request(ctx), function(r)
     local line
     if r.changed then
       line = string.format("node%d: usb released (%s)", r.node, table.concat(r.actions, ", "))
@@ -550,7 +557,7 @@ local inventory = {
 local function inventory_status(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
-  local res = actions.inventory_list(ctx, request(ctx))
+  local res = ctx.actions.inventory_list(ctx, request(ctx))
   print_inventory(res.nodes, res.inventory)
   return true
 end
@@ -567,7 +574,7 @@ local SHOW_KEYS = { "type", "chip", "model", "revision", "ram", "serial", "mac",
 function inventory.show(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx)
   if not opts then return nil, e end
-  local res, ae = actions.inventory_show(ctx, request(ctx))
+  local res, ae = ctx.actions.inventory_show(ctx, request(ctx))
   if not res then return nil, ae end
   local shown = 0
   for _, n in ipairs(res.nodes) do
@@ -618,7 +625,7 @@ end
 function inventory.refresh(argv, i, ctx)
   local opts, e = parse_args(argv, i, ctx, { table = inventory, action = "refresh" })
   if not opts then return nil, e end
-  return done(actions.inventory_refresh(ctx, request(ctx), function(item)
+  return done(ctx.actions.inventory_refresh(ctx, request(ctx), function(item)
     local n, inv = item.node, item.inventory
     if inv then
       out("node%d: %s%s%s%s%s, disks %s", n, inv.type or "unknown",
@@ -671,7 +678,7 @@ function node.DEFAULT(argv, i, ctx)
     end
     j = j + 1
   end
-  print_status(ctx, actions.status(ctx, request(ctx)))
+  print_status(ctx, ctx.actions.status(ctx, request(ctx)))
   return true
 end
 
@@ -684,7 +691,7 @@ local boardcmd = {}
 
 function boardcmd.status(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local res = actions.board_status(ctx, request(ctx))
+  local res = ctx.actions.board_status(ctx, request(ctx))
   out("board: %s (%s)", res.board, res.model)
   local b = res.boot
   out("boot: %s%s%s", b.kind == "kexec" and "kexec" or "u-boot (no kexec marker)",
@@ -697,7 +704,7 @@ boardcmd.DEFAULT = boardcmd.status
 
 function boardcmd.save(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local res, e = actions.board_save(ctx)
+  local res, e = ctx.actions.board_save(ctx)
   if not res then return nil, e end
   for _, s in ipairs(res.skipped) do ctx.log:warning("not saved, undefined state: %s", s) end
   if e then return nil, e end
@@ -708,7 +715,7 @@ end
 -- the cached state to the persistent file, if it differs (bmc service stop)
 function boardcmd.flush(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local res, e = actions.board_flush(ctx)
+  local res, e = ctx.actions.board_flush(ctx)
   if not res then return nil, e end
   out("%s%s", res.path, res.flushed and ": flushed" or (" (" .. res.why .. ")"))
   return true
@@ -717,7 +724,7 @@ end
 function boardcmd.restore(argv, i, ctx)
   local opts, e = CLI.parse_into_table({ stagger = tonumber(os.getenv("BMCLI_STAGGER_MS") or "") or 1000 }, argv, i)
   if not opts then return nil, e end
-  local res, re = actions.board_restore(ctx, opts)
+  local res, re = ctx.actions.board_restore(ctx, opts)
   if not res then return nil, re end
   if not res.source then
     out("no state file, nothing restored")
@@ -731,7 +738,7 @@ end
 
 function boardcmd.sync(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
-  local r, e = actions.board_sync(ctx)
+  local r, e = ctx.actions.board_sync(ctx)
   if not r then return nil, e end
   if r.warning then ctx.log:warning("%s", r.warning) end
   for _, n in ipairs(r.adopted or {}) do out("node%d: rail on by the latch, regulator enabled (adopted)", n) end
@@ -1046,6 +1053,7 @@ function M.context(ctx, prog)
   if ctx.dry then hal = require("bmcli.hal.dryrun")(hal, ctx.dry_out) end
   ctx.ops = ops_mod.new(hal, profile)
   ctx.conf, ctx.hal_name = conf, hal_name
+  ctx.actions = ctx.actions or actions
   local lg, lerr = (ctx.logger or M.logger)(conf, hal_name, prog or "bmcli", ctx.verbose)
   if not lg then return nil, lerr end
   ctx.log, ctx.ops.log = lg, lg
@@ -1063,6 +1071,23 @@ end
 
 --- entry ---
 
+-- through the API server, if one answers on the socket (client.lua): not
+-- for "api" itself, not with -L / BMCLI_LOCAL=1, not without luaposix and
+-- cjson
+function M.use_api(ctx, rest)
+  if ctx.local_only or os.getenv("BMCLI_LOCAL") == "1" then return end
+  if CLI.match(CLI.keys(M.commands), rest[1] or "", M.commands.PRIORITY) == "api" then return end
+  if not (pcall(require, "cjson") and pcall(require, "posix.sys.socket")) then return end
+  local client = require("bmcli.client")
+  local path = client.socket_path()
+  local how = client.probe(path)
+  if how == "stale" then
+    ctx.log:warning("%s: no API server answers, running locally (-L: always)", path)
+  elseif how == "up" then
+    ctx.actions = client.new(path, M.commands, actions)
+  end
+end
+
 -- argv: the arguments; prog: the name bmcli was called by (multicall)
 function M.main(argv, prog)
   prog = prog or "bmcli"
@@ -1073,6 +1098,7 @@ function M.main(argv, prog)
     if #rest == 0 and (a == "-n" or a == "--dry-run") then ctx.dry = true
     elseif #rest == 0 and (a == "-v" or a == "--verbose") then ctx.verbose = true
     elseif #rest == 0 and (a == "-t" or a == "--timing") then ctx.timing = true
+    elseif #rest == 0 and (a == "-L" or a == "--local") then ctx.local_only = true
     elseif #rest == 0 and (a == "-h" or a == "--help" or a == "-") then rest[#rest + 1] = "help"
     elseif #rest == 0 and a:find("^%-") then return nil, { errmsg = "unknown option '" .. a .. "'", exitcode = 1 }
     else rest[#rest + 1] = a end
@@ -1098,6 +1124,7 @@ function M.main(argv, prog)
 
   local _, cerr = M.context(ctx, prog)
   if cerr then return nil, cerr end
+  M.use_api(ctx, rest)
   return CLI.action(M.commands, rest, 1, ctx)
 end
 

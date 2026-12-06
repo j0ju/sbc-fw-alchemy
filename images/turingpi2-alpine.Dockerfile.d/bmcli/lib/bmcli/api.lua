@@ -244,7 +244,7 @@ function api.handle(req, env)
   local collected = {}
   local dry = truthy(params.dry)
   local ctx, cerr = env.context({ dry = dry, dry_out = function(line)
-    collected[#collected + 1] = { level = "info", message = line }
+    collected[#collected + 1] = { level = "info", message = line, dry = true }
   end })
   if not ctx then return fail(500, "failed", cerr and cerr.errmsg or "no context") end
   ctx.log:add({ name = "answer", level = logm.SEVERITIES.info, write = function(sev, msg)
@@ -276,7 +276,7 @@ function api.handle(req, env)
   if ae then
     local kind = actions.kind(ae)
     return answer(api.STATUS[kind] or 500, { ok = false, result = res, log = collected,
-      error = { kind = kind, message = ae.errmsg, limit = ae.limit, holder = ae.holder } })
+      error = { kind = kind, message = ae.errmsg, exitcode = ae.exitcode, limit = ae.limit, holder = ae.holder } })
   end
   return answer(200, { ok = true, result = res, log = collected })
 end

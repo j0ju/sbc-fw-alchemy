@@ -606,6 +606,16 @@ default `log syslog`); its pid in `/run/bmcli/api.pid`, early errors in
 # curl -s -u admin http://tp24:8080/v1/board
 ```
 
+A local `bmcli` goes through the server when one answers on
+`$BMCLI_RUN_DIR/api.sock` (default `/run/bmcli/api.sock`): the node
+commands and the board status, same output, same exit codes; the server
+runs one switch at a time and logs the changes to syslog (as `bmcli-api`).
+`board save|flush|restore|sync` stay local (the board lock keeps them
+apart). `-L`/`--local` or `BMCLI_LOCAL=1`: always local. A socket nobody
+answers on (a killed server): a warning, then local. Without the rights to
+open it (not root): local, quietly. `BMCLI_LOCK_WAIT` applies to local
+runs only: through the API a busy board answers at once.
+
 Routes: `GET /v1` lists them. Answers: `{"ok", "result", "log", "error":
 {"kind", "message"}}`; error kinds as HTTP status: usage 400, unauthorized
 401, forbidden 403, notfound 404, busy/state 409, unsupported 422 (eg. msd

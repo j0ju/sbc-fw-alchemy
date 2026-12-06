@@ -121,6 +121,71 @@ for BMCLI_BOARD in v2_4 v2_5; do
     if "$LUA" "$tests_dir/auth.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
     [ -n "$VERBOSE" ] && cat "$tmp/out"
     fresh "$BMCLI_BOARD"
+
+    #--- client: the same commands local and through an API server on the
+    # socket, the same output and exit codes
+    client_cmds='node
+node power 1
+node power on 1,2
+node power on 1
+node power off 2
+-n node power off 1
+node power reset delay 0 1
+node power on 9
+node msd start 1,3
+node msd 3
+node msd
+node msd stop 3
+node usb route bmc 2
+node usb
+node usb release 2
+node inventory
+node inventory show 4
+node inventory refresh 2
+node inventory show 2
+board
+board sync
+node power off all'
+    client_run() { # <tag>: every command, output to $tmp/client.<tag>
+      : > "$tmp/client.$1"
+      printf '%s\n' "$client_cmds" | while IFS= read -r c; do
+        # shellcheck disable=SC2086
+        "$LUA" "$bmcli" $c > "$tmp/client.out" 2> "$tmp/client.err"
+        echo "\$ bmcli $c [exit $?]"
+        # the uptime of the host goes on
+        sed 's/, up [0-9]*s$/, up Ns/' "$tmp/client.out"
+        sed 's/^/stderr: /' "$tmp/client.err"
+      done >> "$tmp/client.$1"
+    }
+    fresh "$BMCLI_BOARD"
+    BMCLI_LOCAL=1 client_run local
+    fresh "$BMCLI_BOARD"
+    sock="$BMCLI_RUN_DIR/api.sock"
+    mkdir -p "$BMCLI_RUN_DIR"
+    BMCLI_SYSLOG=no "$LUA" "$bmcli" api start loglevel info listen "unix:$sock" 2> "$tmp/client.server" &
+    server=$!
+    i=0
+    while [ ! -S "$sock" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    client_run api
+    current="client: same output local and through the API"
+    if diff -u "$tmp/client.local" "$tmp/client.api" > "$tmp/out"; then ok; else fail "differs"; fi
+    current="client: the commands went through the API"
+    grep -c "unix POST /v1/node/power/on" "$tmp/client.server" > "$tmp/out"
+    if [ "$(cat "$tmp/out")" -ge 2 ]; then ok; else cat "$tmp/client.server" >> "$tmp/out"; fail "no access lines"; fi
+    current="client: board sync stays local"
+    if ! grep -q "board/sync" "$tmp/client.server"; then ok; else fail "board sync through the API"; fi
+    current="client: -L runs locally"
+    lines=$(wc -l < "$tmp/client.server")
+    "$LUA" "$bmcli" -L node power 1 > "$tmp/out" 2>&1
+    if [ "$(wc -l < "$tmp/client.server")" -eq "$lines" ]; then ok; else fail "-L went through the API"; fi
+    kill "$server"; wait "$server" 2> /dev/null
+    # a stale socket: bound, nobody listening -> a warning, local
+    SOCK="$sock" "$LUA" -e 'local s = require("posix.sys.socket"); local fd = s.socket(s.AF_UNIX, s.SOCK_STREAM, 0)
+      assert(s.bind(fd, { family = s.AF_UNIX, path = os.getenv("SOCK") }))'
+    run 0 node power 1
+    expect "no API server answers, running locally"
+    rm -f "$sock"
+    fresh "$BMCLI_BOARD"
   else
     echo "skip: api tests, no lua5.4-cjson or luaposix"
   fi
