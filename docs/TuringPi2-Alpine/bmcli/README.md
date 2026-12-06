@@ -2,17 +2,21 @@
 
 `bmcli` controls the Turing Pi 2 (v2.4, v2.5) from its BMC. It is meant to
 replace `bmcd`/`tpi` on the Alpine image in the long run. It is written in
-Lua 5.4 and is **not a daemon**: it writes sysfs and sets GPIO lines through
-the libgpiod v2 tools, then exits.
+Lua 5.4. A command writes sysfs and sets GPIO lines through the libgpiod v2
+tools, then exits; `bmcli api start` serves the same commands as a REST API
+(see REST API), and the bmc service runs it by default, so a local `bmcli`
+goes through that server.
 
-Status: proof of concept, node power and board state only.
+Status: in use on the lab boards (v2.4, v2.5): node power, USB routing, msd
+(node storage on the BMC), inventory, board state, kexec reboot, REST API
+with `/metrics`. Not yet: a remote client, a web UI.
 
 * code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`
 * install: `images/turingpi2-alpine.Dockerfile.d/150_bmcli_install_pkgs.sh`
   (packages) and `350_bmcli_add_files.sh` (files, sources from
   `350_bmcli_add_files.sh.d`, a symlink to `bmcli/`), together with
   `RECIPE alpine/SBC+kexec`
-* plan and hardware findings: Claude project "bmcli", `claude/bmcli-plan.md`
+* hardware findings, decisions and open ideas: `CLAUDE.md` next to this file
 
 ## Usage
 
@@ -47,10 +51,12 @@ bmcli board                     # board, boot (kexec or u-boot), node status
 bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
 bmcli board restore             # apply saved state, see below
-bmcli board sync                # front panel power LED from actual state
+bmcli board sync                # en lines and power LED from the actual state, state saved
 bmcli -n node power off all     # dry run, prints what it would do
 bmcli -t node power on 2        # with timing
 bmcli -v board                  # with rail, en, latch shadow, LED, line errors
+bmcli -L node power on 2        # local, never through the API server
+bmcli api start                 # the REST API on /run/bmcli/api.sock, see REST API
 ```
 
 The old order `node ID ACTION` is refused with the new form as a hint
@@ -142,9 +148,11 @@ again`; status, inventory show and dry runs are never refused.
 waits up to `BMC_LOCK_WAIT` (default 60 s, `/etc/conf.d/bmc`).
 
 Exit codes: 0 ok, 1 usage error, 2 hardware or state file error. After a
-node was switched, a state that cannot be saved (eg. read-only overlay) is
-only a warning (`W: state not saved: ...`), the exit code is the switch's;
-`board save` still fails.
+node was switched, a state that cannot be saved is only a warning, the exit
+code is the switch's: `W: state not saved: ...` (the cache), or `W: state
+not flushed to /var/lib/bmcli/state: ...` (the cache has it, the copy to the
+persistent file failed, eg. a read-only overlay); `board save` still fails.
+Through the API these come from the server, marked `W: api: ...`.
 
 ## Status columns
 
@@ -578,6 +586,13 @@ Nothing is written when the content did not change, to save flash writes.
 | `sync` (default) | detect the board, log the node state, `board sync`: en lines driven to match the rails, LEDs set; no power change | `board flush` (`BMC_FLUSH_ON_STOP=yes`) |
 | `restore` | `board restore $BMC_RESTORE_OPTS`, then `board sync` | `board save` (`BMC_SAVE_ON_STOP=yes`), if that fails or else `board flush` as in `sync` |
 
+`BMC_API=yes` (the default, both modes) starts the REST API (below) as a
+daemon in place of the `board sync` step, after a restore: the daemon syncs
+the board, then serves. On stop the daemon is stopped first, then the save or
+flush. `rc-service bmc reload` sends it SIGUSR1: it executes itself again
+(new code after an update, same pid, synced again). `BMC_API=no`: the
+`board sync` step, no server.
+
 A sync is needed after every boot: after a kexec the en lines are undriven
 inputs and the power LED is off. It does nothing while bmcd is running or
 enabled, both would fight over the lines. The image enables it unless
@@ -586,12 +601,7 @@ and poweroff too (default runlevel left before `mount-ro`), so the cached state
 reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
 `RO=yes`) the flush fails with a warning. Stop never fails: errors are
 shown, then ignored. BootToRam stops it before the switch to RAM and does not
-start it there (`/etc/conf.d/BootToRam`). `BMC_API=yes` (default, both modes; `no`: the sync step as before): the
-REST API (below) as a daemon, started in place of the sync step (after the
-restore): the daemon syncs the board, then serves. On stop the daemon is
-stopped first, then the save or flush. `rc-service bmc reload` sends it
-SIGUSR1: it executes itself again (new code after an update, same pid,
-synced again).
+start it there (`/etc/conf.d/BootToRam`).
 
 For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,
 `/dev/ttyS1..4`) to `115200 raw -echo` in `start_post()`: in tty defaults a
@@ -609,8 +619,9 @@ lines were driven, the power LED was set again.
 SIGTERM. SIGUSR1: it closes its listeners and executes itself again (same
 pid), the sync included: that one should change nothing, a warning if it
 did; if the exec fails it logs it and serves on. The service runs it with
-`BMC_API=yes`, the default (`/etc/conf.d/bmc`, `BMC_API_OPTS`, default `log syslog`);
-its pid in `/run/bmcli/api.pid`, early errors in `/run/bmcli/api.err`.
+`BMC_API=yes`, the default (`/etc/conf.d/bmc`, `BMC_API_OPTS`, default
+`log syslog`); its pid in `/run/bmcli/api.pid`, early errors in
+`/run/bmcli/api.err`.
 
 The server owns the state: through the socket a client shows what the
 server reported marked `api: `, eg. `W: api: state not flushed to
@@ -631,11 +642,24 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
   a line per request (peer, method, path, status, user, ms; never
   passwords or tokens). In stderr mode the changes also go to syslog, as
   with the CLI.
-- Login over TCP (`/v1/login`, Basic, Bearer, static tokens): see the
-  plan notes in `CLAUDE.md`; users are checked by PAM (service
-  `bmcli-api`, `/etc/pam.d/bmcli-api`) through
-  `/opt/bmcli/libexec/bmcli-checkpassword-pam`; static tokens in
-  `/etc/bmcli/static.token.db` (0600, `user:token:scopes`).
+- Login over TCP (the unix socket needs none). Every request but
+  `/v1/login` needs one of:
+  - Basic auth (`curl -u user`): user and password checked by PAM
+    (service `bmcli-api`, `/etc/pam.d/bmcli-api`, `pam_unix`) through
+    `/opt/bmcli/libexec/bmcli-checkpassword-pam`; full access. A wrong
+    password costs ~3 s.
+  - A session: `POST /v1/login` with `{"user":..,"password":..}` (PAM as
+    above) answers a token and sets the cookie `bmcli_session` (HttpOnly,
+    SameSite=Strict, Secure with `api_cookie_secure=yes`); send the cookie
+    or `Authorization: Bearer TOKEN`. Expires after 30 min idle, 12 h at
+    most; `POST /v1/logout` ends it. Sessions live in `/run/bmcli/sessions`
+    (gone at reboot).
+  - A static token (`Authorization: Bearer TOKEN`) from
+    `/etc/bmcli/static.token.db` (0600 root, edited by hand, lines
+    `user:token:scopes`, `#` comments; scopes comma separated): only the
+    paths below its scopes (`node` = `/v1/node` and below, `board`,
+    `metrics` = `/metrics`, `*` all; `/v1`, the route list, always), 403
+    for the others.
 
 ```
 # curl -s --unix-socket /run/bmcli/api.sock http://bmc/v1/node/power?nodes=3

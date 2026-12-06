@@ -178,8 +178,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 ## Layers: hal, board, config (12/2026)
 
 - hal = how bmcli reaches the hardware (`hal/linux.lua` local sysfs and
-  GPIO, `hal/mock.lua` tests, `hal/dryrun.lua` wraps one; the planned API
-  client plugs in at the ops level instead, see "REST API (planned)").
+  GPIO, `hal/mock.lua` tests, `hal/dryrun.lua` wraps one; the API client
+  plugs in at the actions level instead, see "REST API").
   actions.lua (12/2026): the commands as data, between cli and ops: a
   request (nodes, options) in, plain data out (tests/actions.lua checks:
   no functions, metatables, cycles), nothing printed; errors with `kind`
@@ -437,7 +437,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
      its source switch, the hub's enumeration time after the route switch,
      the timings.
 
-## REST API (planned, decisions of the user 12/2026, nothing built yet)
+## REST API (decisions of the user 12/2026; built in steps 1-12)
 
 - Level: CLI shaped resources, not hal calls (hal RPC would hand out root
   read/write/exec and needs hundreds of round trips for one `msd start`).
@@ -479,16 +479,16 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   line per request at info (method, path, status, user, duration; never
   passwords, tokens or cookies).
 - `bmcli api start [listen unix:PATH|ADDR:PORT ...] [log syslog|stderr]
-  [loglevel LEVEL]` (default log stderr); in the `bmc` service as
-  `BMC_MODE=api` (bmc starts the API last on start, stops it first on stop,
-  so its own sync/restore/save run locally). The server forces
-  `BMCLI_HAL=linux` (never its own client).
+  [loglevel LEVEL] [nosync]` (default log stderr); planned as
+  `BMC_MODE=api`, built as `BMC_API=yes` (default since 8214fae, see the
+  follow-ups below). The server never uses its own client (its contexts
+  keep the local actions).
 - Unix socket `/run/bmcli/api.sock`: its file mode is the auth (no
   `SO_PEERCRED` in luaposix). On start: socket answers -> refuse, else
   stale -> remove. Removed on SIGTERM/SIGINT. A local bmcli uses the API
   client when the socket exists (serialisation by the server); stale socket
   -> local with a warning; `--local` as escape hatch.
-- Lock: flock for switching actions (server and local CLI, closes the msd
+- Lock: a POSIX record lock (fcntl, see "Board lock") for switching actions (server and local CLI, closes the msd
   start race); read requests run in parallel.
 - Auth over TCP (TLS later by an external proxy):
   * PAM via the checkpassword interface (fd 3: `user\0password\0time\0`,
@@ -525,11 +525,14 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   only) client, see "API client" below; (8) DONE (12/2026) `/metrics`
   (`metrics.lua`: actions.status, inventory, /sys/class/net/nodeN via
   hal.read, missing files left out; RAM binary units, disks 1e9; tested
-  on tp24 through the daemon); client backend; (8) `/metrics`; (9) tests
-  on the mock (existing cases once more through the client, same output;
-  409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
-  `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
-  `update-rc`; (11) DONE (12/2026) hardware v2.4 and v2.5; (12) docs; (13) web UI.
+  on tp24 through the daemon); (9) DONE (12/2026) tests on the mock
+  (existing cases once more through the client, same output; 409/422,
+  auth, sessions, tokens, stale socket, metrics); (10) DONE (12/2026)
+  packaging: `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
+  `update-rc`; (11) DONE (12/2026) hardware v2.4 and v2.5; follow-ups
+  (branch bmcli-api/10-reexec-sync, below); (12) DONE (12/2026) docs
+  pass; then (user, 12/2026) a basic pentest of the core, merge to main,
+  (13) a web UI PoC, then production use on a third board.
 - API server (step 4, 12/2026): `http.lua` (HTTP subset over a luaposix
   fd: Content-Length only, `Expect: 100-continue` answered, 16 KiB head,
   64 KiB body, 10 s), `api.lua`: `api.routes(cli.commands)` from the `API`
@@ -624,7 +627,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   the socket, kill -9 + restart removes the stale one. `usb release` is
   not available on v2.5 (exit 2, same through the API); msd stop leaves
   the hub to the BMC (set back by hand).
-- Step 10 (12/2026, user requests after step 11): the client shows the
+- Follow-ups after step 11 (12/2026, user requests; branch
+  bmcli-api/10-reexec-sync, not plan step 10): the client shows the
   server's reports marked "api: " (W:/E:, server also logs state
   problems); -v route line first ("hal X, board Y (model), through the API
   unix:PATH" | "local (...)"); `api start` syncs first (in a forked child:
@@ -724,7 +728,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   already looks in the image's `/opt/bmcli/lib` after `/mmc/TP2`. A smaller RK1 loader helps (drop the
   unused `FlashData`/`FlashBoot` entries of `rkboot_pack.py`, which double
   the file).
-- Remote API client: planned, see "REST API (planned)" above.
+- Remote API client (over TCP, `api_url=`, token): not done, see "API
+  client" under "REST API".
 - USB-A port in msd/inventory (user idea, 12/2026, not to implement yet):
   after the node booted via msd, switch the USB routing from the BMC to the
   USB-A port and detect what is plugged in (eg. a USB stick on node 1: not
@@ -781,7 +786,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - `bmc` service (default runlevel, replaces the former bmcli service): modes
   `sync` (default: detect, log, `board sync`; tested, no side effects on a
   running RK1 and CM4 over a kexec reboot) and `restore` (restore on start,
-  save on stop). Planned: `BMC_MODE=api`, see "REST API (planned)".
+  save on stop). `BMC_API=yes` (default): the API daemon in place of the
+  sync step, see "REST API".
 - Node console ttys: `/etc/conf.d/bmc` sets `/dev/ttyS1..4` to
   `115200 raw -echo` in `start_post()` (tty defaults give nothing when read).
   Move into the script or bmcli once the UART per node is known for v2.5.
