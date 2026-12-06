@@ -86,7 +86,7 @@ helper script):
 | node N - BMC, USB boot | device + boot pin | BMC host | `Flashing(N, Bmc)` / `flash` | `msd N` | **[tested]**: bmcli msd |
 | node N - USB-A | host | device on the USB-A port (stick, keyboard), VBUS on | `Node(N, AlternativePort)` / `-n N host` | `otg N` | **[open]** in our lab |
 | node N - USB-A | device | a host on the USB-A port (PC, A-to-A cable) | `UsbA(N)` / `-n N device` | `extusb N` | **[open]**; bmcd switches the port's VBUS on here too: two hosts' 5 V on one cable, check before use |
-| node N - BMC | host | BMC as device | `Node(N, Bmc)` / `-n N -b host` | - | **[open]**, probably not possible: the switch's BMC end is EHCI1 (host only); only if USB0 were wired there too |
+| node N - BMC | host | BMC as device | `Node(N, Bmc)` / `-n N -b host` | - | **[tested]: not possible**: the switch's BMC end is EHCI1 (host only), the musb (USB0) is on neither end of the switch, see [BMC-Reverse-USB-Storage-POC.md](BMC-Reverse-USB-Storage-POC.md) |
 
 Limits: exactly one node has a USB link at a time (the mux), the others
 none. Several nodes in msd at once: not possible (bmcli refuses,
@@ -285,7 +285,8 @@ usb.links = {
    "host"`), port power on.
 3. v2.4 node as host towards the BMC (`Node(N, Bmc)`): with the node as
    host and routed to the BMC, does musb's UDC see anything? Expected: no
-   (EHCI1 at the BMC end).
+   (EHCI1 at the BMC end); **answered**: no, see
+   [BMC-Reverse-USB-Storage-POC.md](BMC-Reverse-USB-Storage-POC.md).
 4. v2.5 USB-C: a PC as host of all four nodes (msd from a PC with
    rpiboot/rkdeveloptool), and whether the hub needs VBUS from the PC.
 5. v2.5 node 1's USB-A port: VBUS, both roles, and the mixed PG0/PG1
