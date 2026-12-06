@@ -223,6 +223,22 @@ function api.handle(req, env)
     if req.method ~= "GET" then return fail(405, "usage", "use GET", nil) end
     return describe(env)
   end
+  -- Prometheus (metrics.lua): text, read only
+  if path == "/metrics" then
+    if req.method ~= "GET" then
+      local s, h, b = fail(405, "usage", "use GET")
+      h.allow = "GET"
+      return s, h, b
+    end
+    local ctx, cerr = env.context({})
+    if not ctx then return fail(500, "failed", cerr and cerr.errmsg or "no context") end
+    local ok, text = pcall(require("bmcli.metrics").collect, ctx)
+    if not ok then
+      ctx.log:err("metrics: %s", tostring(text))
+      return fail(500, "failed", "metrics: " .. tostring(text))
+    end
+    return 200, { ["content-type"] = require("bmcli.metrics").CONTENT_TYPE }, text
+  end
   local route = env.routes[path]
   if not route then return fail(404, "notfound", "no such resource: " .. req.path) end
   if req.method ~= route.method then

@@ -616,6 +616,13 @@ answers on (a killed server): a warning, then local. Without the rights to
 open it (not root): local, quietly. `BMCLI_LOCK_WAIT` applies to local
 runs only: through the API a busy board answers at once.
 
+`GET /metrics`: the board in the Prometheus text format (power, rail,
+en, USB mode and boot pin, msd, USB route, the stored inventory with RAM
+and disk bytes, the node switch ports: link, speed, rx/tx counters; scrape
+duration). Read only, no lock. Over TCP with a static token of scope
+`metrics` (eg. `prometheus:TOKEN:metrics` in `/etc/bmcli/static.token.db`,
+`authorization: { credentials: TOKEN }` in the scrape config).
+
 Routes: `GET /v1` lists them. Answers: `{"ok", "result", "log", "error":
 {"kind", "message"}}`; error kinds as HTTP status: usage 400, unauthorized
 401, forbidden 403, notfound 404, busy/state 409, unsupported 422 (eg. msd

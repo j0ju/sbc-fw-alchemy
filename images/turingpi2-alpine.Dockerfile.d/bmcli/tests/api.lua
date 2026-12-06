@@ -145,6 +145,33 @@ if hpid then os.execute("kill " .. hpid .. " 2> /dev/null; sleep 0.2") end
 st, a = call("POST", "/v1/node/power/off", '{"nodes":[2]}')
 check(st == 200 and a.result.nodes[1].after == "off", "POST power off 2")
 
+-- /metrics: Prometheus text
+local function metrics()
+  local req = { method = "GET", target = "/metrics", path = "/metrics", query = {}, headers = {}, body = "" }
+  local mst, mh, mb = api.handle(req, env)
+  return mst, mh, mb
+end
+call("POST", "/v1/node/power/on", '{"nodes":[3]}')
+local mst, mh, mb = metrics()
+check(mst == 200 and mh["content-type"]:find("^text/plain; version=0.0.4"), "GET /metrics: 200, text 0.0.4")
+local bad
+for line in mb:gmatch("[^\n]+") do
+  if not line:find("^# HELP [%w_]+ .+$") and not line:find("^# TYPE [%w_]+ %a+$")
+    and not line:find('^[%a_][%w_]*{?[^}]*}? %-?[%d.e+-]+$') then
+    bad = bad or line
+  end
+end
+check(not bad, "metrics: every line valid (" .. tostring(bad) .. ")")
+check(mb:find('bmcli_board_info{board="' .. board .. '",', 1, true), "metrics: board info")
+check(mb:find('bmcli_node_power_on{node="3"} 1', 1, true) and mb:find('bmcli_node_power_on{node="1"} 0', 1, true),
+  "metrics: power of node 3 on, node 1 off")
+check(mb:find('bmcli_node_power_state{node="3",state="on"} 1', 1, true), "metrics: power state")
+check(mb:find("bmcli_scrape_duration_seconds ", 1, true), "metrics: scrape duration")
+call("POST", "/v1/node/power/off", '{"nodes":[3]}')
+local preq = { method = "POST", target = "/metrics", path = "/metrics", query = {}, headers = {}, body = "" }
+local pst, ph = api.handle(preq, env)
+check(pst == 405 and ph.allow == "GET", "POST /metrics: 405")
+
 -- JSON of node maps
 check(api.encode({ [1] = "a", [3] = "b" }):find('"3":"b"'), "sparse node map as object")
 check(api.encode({ "a", "b" }) == '["a","b"]', "array stays an array")

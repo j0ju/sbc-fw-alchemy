@@ -522,7 +522,10 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   (4) DONE (12/2026) `api.lua`, `http.lua`, see "API server" below;
   (5) DONE (12/2026) auth, see "API auth" below; (6) DONE (12/2026) `api
   start`, socket handling, `BMC_API=yes`; (7) DONE (12/2026, unix socket
-  only) client, see "API client" below; client backend; (8) `/metrics`; (9) tests
+  only) client, see "API client" below; (8) DONE (12/2026) `/metrics`
+  (`metrics.lua`: actions.status, inventory, /sys/class/net/nodeN via
+  hal.read, missing files left out; RAM binary units, disks 1e9; tested
+  on tp24 through the daemon); client backend; (8) `/metrics`; (9) tests
   on the mock (existing cases once more through the client, same output;
   409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
   `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
