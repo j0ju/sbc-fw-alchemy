@@ -586,6 +586,13 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   one syslog line per change. Not done: a remote client over TCP
   (`api_url=`, token): ctx needs the board profile from `GET /v1` and no
   local HAL; later, with the web UI work.
+- Power output (12/2026, user's format, branch bmcli-api/09-power-output):
+  `print_power` prints a block per node, `nodeN:`, `  STATE: NEW # < OLD`
+  (`# < OLD` only when changed), `  CHANGED: YES|NO`, `  ACTIONS:` with -v,
+  `  TIME:` with -t. A change can keep the state (reset: on # < on; en
+  driven again: off # < off). tests/run.sh: `expect_power N STATE [OLD]
+  [ACTIONS]`, -v on the commands whose actions are checked. The bmc
+  service's `log_lines` drops the blocks with `CHANGED: NO`.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),

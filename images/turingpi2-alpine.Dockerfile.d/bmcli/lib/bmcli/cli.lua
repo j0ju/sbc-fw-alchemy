@@ -216,14 +216,17 @@ end
 --- renderers: results of actions.lua as text ---
 
 local function print_power(ctx, r)
-  local line
+  -- a block per node: the state (and the one before, if it changed),
+  -- whether it changed; -v: what was done, -t: how long it took
+  out("node%d:", r.node)
   if r.changed then
-    line = string.format("node%d: %s -> %s (%s)", r.node, r.before, r.after, table.concat(r.actions, ", "))
+    out("  STATE: %s # < %s", r.after, r.before)
   else
-    line = string.format("node%d: %s (unchanged)", r.node, r.after)
+    out("  STATE: %s", r.after)
   end
-  if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
-  out("%s", line)
+  out("  CHANGED: %s", r.changed and "YES" or "NO")
+  if ctx.verbose and r.changed and #(r.actions or {}) > 0 then out("  ACTIONS: %s", table.concat(r.actions, ", ")) end
+  if ctx.timing then out("  TIME: %dms", r.ms or 0) end
 end
 
 -- what after_change saved (actions.lua): warnings, -v details

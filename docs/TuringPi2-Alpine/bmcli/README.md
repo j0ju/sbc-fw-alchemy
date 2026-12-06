@@ -59,6 +59,30 @@ The old order `node ID ACTION` is refused with the new form as a hint
 `Node` (a symlink to bmcli in `/opt/bmcli/bin`, both linked into `/usr/local/bin`) is `bmcli node`, only that subtree:
 `Node power on 2`, `Node 1-2`, `Node msd stop 1`, `Node help`.
 
+`power on|off|reset|shutdown` and `board restore` print a block per
+node: its state (on, off, partial, unknown), after `# <` the state before
+if it changed, and whether it changed; `-v` adds what was done, `-t` the
+time:
+
+```
+# bmcli node power on 1,3
+node1:
+  STATE: on # < off
+  CHANGED: YES
+node3:
+  STATE: on
+  CHANGED: NO
+# bmcli -v node power off 1
+node1:
+  STATE: off # < on
+  CHANGED: YES
+  ACTIONS: rail off, en=0
+```
+
+A changed node can keep its state: `reset` (on, on) or the enable line
+driven again (`STATE: off # < off`). The bmc service logs only the blocks
+that changed.
+
 Bash completion for both: `/etc/bash_completion.d/turingpi2-bmcli.bash`. The
 candidates come from bmcli itself (`bmcli __complete WORDS...`, one per
 line, no hardware access), so completion follows the command tables and

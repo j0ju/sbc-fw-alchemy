@@ -42,11 +42,17 @@ bmcd_active() {
   rc-service -q bmcd status 2> /dev/null || rc-update show default 2> /dev/null | grep -qw bmcd
 }
 
-# logs bmcli output, without the "(unchanged)" lines
+# logs bmcli output, without the "(unchanged)" lines and the node blocks
+# of a power command that changed nothing ("nodeN:" ... "  CHANGED: NO")
 log_lines() {
-  while IFS= read -r l; do
-    case "$l" in *"(unchanged)"*|"") ;; *) einfo "  $l" ;; esac
-  done
+  awk '
+    function flush() { if (blk != "" && !same) printf "%s", blk; blk = ""; same = 0 }
+    /^node[0-9]+:$/ { flush(); blk = $0 "\n"; next }
+    blk != "" && /^  / { blk = blk $0 "\n"; if ($0 == "  CHANGED: NO") same = 1; next }
+    { flush() }
+    /\(unchanged\)/ || /^$/ { next }
+    { print }
+    END { flush() }' | while IFS= read -r l; do einfo "  $l"; done
 }
 
 start_pre() {
