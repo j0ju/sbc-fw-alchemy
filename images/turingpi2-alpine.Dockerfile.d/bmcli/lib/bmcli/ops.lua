@@ -1161,10 +1161,11 @@ function ops:save(nodes, opts)
     end
     t = merged
   else
-    -- a snapshot of the power state; other keys (inventory) are kept
+    -- a snapshot of the power state; other keys (inventory) are kept, so
+    -- is the saved power of a node in an undefined state (skipped)
     local old = state.load_saved(self.hal)
     for k, v in pairs(old or {}) do
-      if k ~= "board" and not k:find("^node%d+_power$") then t[k] = v end
+      if k ~= "board" and (not k:find("^node%d+_power$") or t[k] == nil) then t[k] = v end
     end
   end
   local r, err = state.save(self.hal, t, nil, opts)

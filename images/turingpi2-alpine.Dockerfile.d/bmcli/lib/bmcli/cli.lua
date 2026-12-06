@@ -831,6 +831,17 @@ function boardcmd.sync(argv, i, ctx)
   for _, x in ipairs(r.en) do out("node%d: en=%d (driven)", x.node, x.en) end
   for _, n in ipairs(r.boot or {}) do out("node%d: boot=0 (driven, was undriven)", n) end
   out("power LED %s%s", r.power_led, r.led_changed and " (set)" or " (unchanged)")
+  -- the saved state follows the hardware: the files merged, the node power
+  -- as detected (nodes in an undefined state keep the saved value)
+  if not ctx.dry and os.getenv("BMCLI_AUTOSAVE") ~= "0" then
+    local s, se = ctx.ops:save()
+    if not s then
+      ctx.log:warning("state not saved: %s", se and se.errmsg or "?")
+    else
+      if s.changed then info(ctx, "state saved to %s", s.cache) end
+      if s.flush_err then ctx.log:warning("state not saved: %s", s.flush_err.errmsg or "?") end
+    end
+  end
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
       ctx.log:warning("node%d is %s", s.node, s.power)

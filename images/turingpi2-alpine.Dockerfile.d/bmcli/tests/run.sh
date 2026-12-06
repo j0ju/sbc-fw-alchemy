@@ -135,7 +135,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 0 node power on 2
   expect "node2: off -> on (rail on, en=1)"
   expect_changes 3            # rail, en, power LED
-  expect_file "$BMCLI_STATE" "node2_power=on"
+  # into the cache (board sync above created the persistent file: not due)
+  expect_file "$BMCLI_STATE_CACHE" "node2_power=on"
   mock clear
   run 0 node power on 2
   expect "node2: on (unchanged)"
@@ -232,7 +233,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   mkdir -p "$tmp/var/lib/bmcli"
   printf 'node1_power=on\nnode4_power=off\n' > "$BMCLI_STATE"
   run 0 -v board restore
-  expect "restoring from $BMCLI_STATE"
+  expect "restoring from $BMCLI_STATE_DEFAULT, $BMCLI_STATE"
   expect "node1: off -> on"
   expect "node4: on -> off"
   expect_not "node2:"
@@ -258,6 +259,44 @@ for BMCLI_BOARD in v2_4 v2_5; do
   printf 'board=v9_9\n' > "$BMCLI_STATE"
   run 0 board restore
   expect "state was saved on board v9_9"
+
+  #--- state files merged: image default, persistent, cache (a later file
+  # wins, "key=" removes); board sync saves it with the hardware's power
+  fresh "$BMCLI_BOARD"
+  mkdir -p "$tmp/etc/bmcli" "$tmp/var/lib/bmcli" "$tmp/run/cache/bmcli"
+  printf 'node1_power=on\nnode3_type=CM4\nnode4_type=RK1\nnode4_ram=8GB\n' > "$BMCLI_STATE_DEFAULT"
+  printf 'node2_power=on\nnode3_type=CM5\n' > "$BMCLI_STATE"
+  printf 'node3_ram=8GB\nnode4_type=\nnode4_ram=\n' > "$BMCLI_STATE_CACHE"
+  run 0 -v board restore stagger 0
+  expect "restoring from $BMCLI_STATE_DEFAULT, $BMCLI_STATE, $BMCLI_STATE_CACHE"
+  expect "node1: off -> on"
+  expect "node2: off -> on"
+  run 0 node inventory
+  expect "node3 CM5"
+  expect "node4 -      -"
+  run 0 node power off 1,2
+  # the files as an earlier boot left them, the nodes off on the hardware
+  printf 'node1_power=on\nnode2_power=on\nnode3_ram=8GB\nnode4_type=\nnode4_ram=\n' > "$BMCLI_STATE_CACHE"
+  run 0 board sync
+  expect_file "$BMCLI_STATE_CACHE" "node1_power=off"
+  expect_file "$BMCLI_STATE_CACHE" "node2_power=off"
+  expect_file "$BMCLI_STATE_CACHE" "node3_type=CM5"
+  expect_file "$BMCLI_STATE_CACHE" "node3_ram=8GB"
+  expect_file "$BMCLI_STATE_CACHE" "node4_type="
+  expect_file "$BMCLI_STATE_CACHE" "node4_ram="
+  run 0 node inventory
+  expect "node4 -      -"
+  run 0 node power on 3
+  run 0 board sync
+  expect_file "$BMCLI_STATE_CACHE" "node3_power=on"
+  # a dry run and BMCLI_AUTOSAVE=0 save nothing
+  run 0 node power off 3
+  printf 'node3_power=on\n' > "$BMCLI_STATE_CACHE"
+  run 0 -n board sync
+  expect_file "$BMCLI_STATE_CACHE" "node3_power=on"
+  BMCLI_AUTOSAVE=0 run 0 board sync
+  expect_file "$BMCLI_STATE_CACHE" "node3_power=on"
+  fresh "$BMCLI_BOARD"
 
   #--- reboot persistence (expected behaviour, see hal/mock.lua)
   fresh "$BMCLI_BOARD"
@@ -1142,7 +1181,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect_file "$BMCLI_STATE_CACHE" "node1_ram=16GB"
     # an empty mac= (or a gadget without it): no MAC
     if grep -q node1_mac "$BMCLI_STATE_CACHE"; then current="inventory: empty mac="; fail "node1_mac set"; else ok; fi
-    if grep -q node1_flash "$BMCLI_STATE_CACHE"; then current="inventory: RK1 old keys replaced"; fail "node1_flash kept"; else ok; fi
+    # removed: gone, or "node1_flash=" while the persistent file still has it
+    if grep -q "node1_flash=." "$BMCLI_STATE_CACHE"; then current="inventory: RK1 old keys replaced"; fail "node1_flash kept"; else ok; fi
     run 0 -v node 1
     expect "node1 off      off   0  "
     # msd with the RK1 gadget: all disks

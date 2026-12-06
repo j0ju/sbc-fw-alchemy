@@ -504,13 +504,20 @@ node1_power=on
 node2_power=off
 ```
 
-It is kept in three places, read in this order:
+It is kept in three places, merged in this order: a later file wins key by
+key, an empty value (`key=`) removes the key:
 
 | file | env | |
 |---|---|---|
-| `/run/cache/bmcli/state` | `BMCLI_STATE_CACHE` | cache (tmpfs): every change goes here, no flash wear |
-| `/var/lib/bmcli/state` | `BMCLI_STATE` | persistent, on the SD card |
 | `/etc/bmcli/state` | `BMCLI_STATE_DEFAULT` | read-only image default |
+| `/var/lib/bmcli/state` | `BMCLI_STATE` | persistent, on the SD card |
+| `/run/cache/bmcli/state` | `BMCLI_STATE_CACHE` | cache (tmpfs): every change goes here (the whole merged state), no flash wear |
+
+A key that goes away (eg. the inventory of an emptied slot) is written as
+`key=` while an earlier file still has it. `board sync` (the bmc service
+on every start) saves the merged state with the node power as the hardware
+has it; a node in an undefined state (partial, unknown) keeps its saved
+value.
 
 The cache is copied to the persistent file ("flushed") when the two differ and
 * after a change, if the persistent file is missing or the mtimes of the
@@ -522,10 +529,10 @@ The cache is copied to the persistent file ("flushed") when the two differ and
 
 A change within the 30 minutes stays in the cache until then (`-v` says
 `state not flushed ...: not due`). After a reboot the cache is gone, the
-persistent file is read again. A file edited by hand in `/var/lib/bmcli`
-is used only once there is no cache (`rm /run/cache/bmcli/state`).
+persistent file is read again. A key edited by hand in `/var/lib/bmcli`
+is hidden by the same key in the cache (`rm /run/cache/bmcli/state`).
 
-`board restore` reads the first of them that exists. If none exists, it
+`board restore` reads the merged state. If none exists, it
 changes nothing. Nodes missing from the file are left alone. Nodes switched on
 wait `stagger` ms (default 1000) after the previous one, to spread the inrush.
 Nothing is written when the content did not change, to save flash writes.
