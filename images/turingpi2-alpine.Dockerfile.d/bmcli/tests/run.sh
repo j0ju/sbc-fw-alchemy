@@ -192,6 +192,24 @@ node power off all'
     "$LUA" "$bmcli" -L node power 1 > "$tmp/out" 2>&1
     if [ "$(wc -l < "$tmp/client.server")" -eq "$lines" ]; then ok; else fail "-L went through the API"; fi
     kill "$server"; wait "$server" 2> /dev/null
+    # the state is the server's: a failed flush in its log, not the client's
+    current="client: the server logs state problems, the client not"
+    mkdir -p "$tmp/rodir"; chmod 555 "$tmp/rodir"
+    BMCLI_STATE="$tmp/rodir/sub/state" BMCLI_SYSLOG=no "$LUA" "$bmcli" api start listen "unix:$sock" \
+      2> "$tmp/client.server" &
+    server=$!
+    i=0
+    while [ ! -S "$sock" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    BMCLI_STATE="$tmp/rodir/sub/state" BMCLI_PROGRESS=1 "$LUA" "$bmcli" node power on 1 > "$tmp/out" 2>&1
+    kill "$server"; wait "$server" 2> /dev/null
+    if grep -q "state not" "$tmp/out"; then fail "client warns"
+    elif ! grep -q "W: state not flushed to $tmp/rodir/sub/state: mkdir" "$tmp/client.server"; then
+      cat "$tmp/client.server" >> "$tmp/out"; fail "server log lacks the warning"
+    else ok; fi
+    current="client: a local run warns: not flushed"
+    BMCLI_STATE="$tmp/rodir/sub/state" "$LUA" "$bmcli" node power off 1 > "$tmp/out" 2>&1
+    if grep -q "^W: state not flushed to $tmp/rodir/sub/state: mkdir.*denied$" "$tmp/out"; then ok; else fail "no warning"; fi
+    chmod 755 "$tmp/rodir"
     # a stale socket: bound, nobody listening -> a warning, local
     SOCK="$sock" "$LUA" -e 'local s = require("posix.sys.socket"); local fd = s.socket(s.AF_UNIX, s.SOCK_STREAM, 0)
       assert(s.bind(fd, { family = s.AF_UNIX, path = os.getenv("SOCK") }))'
@@ -1396,10 +1414,10 @@ node power off all'
   : > "$tmp/ro"
   BMCLI_STATE="$tmp/ro/state" run 0 -v node power on 1
   expect_power 1 on off "rail on, en=1"
-  expect "W: state not saved:"
+  expect "W: state not flushed to $tmp/ro/state:"
   BMCLI_STATE="$tmp/ro/state" run 0 node power reset delay 0 1
   expect_power 1 on on
-  expect "W: state not saved:"
+  expect "W: state not flushed to $tmp/ro/state:"
   # an explicit save still fails
   BMCLI_STATE="$tmp/ro/state" run 2 board save
   rm -f "$tmp/ro"

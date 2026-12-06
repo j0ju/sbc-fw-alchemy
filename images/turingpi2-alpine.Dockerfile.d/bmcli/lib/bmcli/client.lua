@@ -11,6 +11,8 @@
 --    dry run prints them; the other lines to the local stderr backend at
 --    their severity (the server has sent them to syslog already)
 --  * each(item) per node item of the result, after the answer
+--  * the state is the server's: saved and flush_error dropped (the server
+--    logs its save problems)
 --  * JSON undone: integral numbers back to integers, object keys "1".."n"
 --    back to integer keys (node maps)
 
@@ -151,6 +153,14 @@ function M:call(name, ctx, req, each)
   if not st then return nil, a end
   replay(ctx, a.log)
   local res = a.result
+  -- the state is the server's: it logs its save problems, its paths mean
+  -- nothing here
+  if type(res) == "table" then
+    res.saved = nil
+    for _, item in ipairs(type(res.nodes) == "table" and res.nodes or {}) do
+      if type(item) == "table" then item.flush_error = nil end
+    end
+  end
   if each and type(res) == "table" and type(res.nodes) == "table" then
     for _, item in ipairs(res.nodes) do
       if type(item) == "table" then each(item) end

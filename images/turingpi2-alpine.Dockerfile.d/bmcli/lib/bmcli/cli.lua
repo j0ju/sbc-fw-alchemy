@@ -238,7 +238,8 @@ local function print_saved(ctx, s)
   end
   if s.changed then info(ctx, "state saved to %s", s.cache) end
   if s.flush_error then
-    ctx.log:warning("state not saved: %s", s.flush_error.errmsg or "?")
+    -- the cache has it, the copy to the persistent file failed
+    ctx.log:warning("state not flushed to %s: %s", s.path or "?", s.flush_error.errmsg or "?")
   elseif s.flushed then
     info(ctx, "state flushed to %s", s.path)
   elseif s.why and s.why ~= "unchanged" then
@@ -638,7 +639,7 @@ function inventory.refresh(argv, i, ctx)
       if inv.model or inv.flash then info(ctx, "node%d: %s", n, inv.model or inv.flash) end
       if inv.warning then ctx.log:warning("node%s: %s", n, inv.warning) end
       if item.flush_error then
-        ctx.log:warning("state not saved: %s", item.flush_error.errmsg or "?")
+        ctx.log:warning("state not flushed: %s", item.flush_error.errmsg or "?")
       end
     else
       ctx.log:err("%s", item.error.errmsg)
@@ -888,6 +889,7 @@ function apicmd.start(argv, i, ctx)
   local env = {
     routes = api.routes(M.commands),
     auth = A,
+    log = slog,
     context = function(opts)
       return M.context({ dry = opts.dry, dry_out = opts.dry_out, logger = logger }, "bmcli-api")
     end,

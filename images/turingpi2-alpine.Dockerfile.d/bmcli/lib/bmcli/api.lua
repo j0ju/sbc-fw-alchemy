@@ -169,6 +169,25 @@ end
 
 local function truthy(v) return v == true or v == "1" or v == "true" or v == "yes" end
 
+-- the state is the server's: problems saving it go to the server's log
+-- (env.log: stderr or syslog), not into the answer's log; the result keeps
+-- them as data (saved, flush_error), client.lua drops them
+local function state_log(lg, res)
+  if not lg or type(res) ~= "table" then return end
+  local s = res.saved
+  if type(s) == "table" then
+    if s.error then lg:warning("state not saved: %s", s.error.errmsg or "?") end
+    if s.flush_error then
+      lg:warning("state not flushed to %s: %s", s.path or "?", s.flush_error.errmsg or "?")
+    end
+  end
+  for _, it in ipairs(type(res.nodes) == "table" and res.nodes or {}) do
+    if type(it) == "table" and type(it.flush_error) == "table" then
+      lg:warning("state not flushed: %s", it.flush_error.errmsg or "?")
+    end
+  end
+end
+
 -- the fields of a request: the query, then (POST) the JSON body object
 -- returns params | nil, status, headers, body (the refusal)
 local function fields(req, post)
@@ -191,7 +210,8 @@ end
 
 -- env: routes (api.routes), context(opts) -> ctx | nil, err (a fresh ctx
 -- per request; opts: dry, dry_out), auth (auth.lua object: check, login,
--- logout; nil: no authentication). Sets req.user.
+-- logout; nil: no authentication), log (the server's logger: state save
+-- problems). Sets req.user.
 -- returns status, headers, body
 function api.handle(req, env)
   if not cjson_ok then return 500, { ["content-type"] = "text/plain" }, "lua5.4-cjson is missing\n" end
@@ -289,6 +309,7 @@ function api.handle(req, env)
     ctx.log:err("internal error: %s", tostring(res))
     return fail(500, "failed", "internal error: " .. tostring(res))
   end
+  state_log(env.log, res)
   if ae then
     local kind = actions.kind(ae)
     return answer(api.STATUS[kind] or 500, { ok = false, result = res, log = collected,
