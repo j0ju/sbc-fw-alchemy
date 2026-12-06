@@ -172,7 +172,7 @@ local function truthy(v) return v == true or v == "1" or v == "true" or v == "ye
 -- the state is the server's: problems saving it go to the server's log
 -- (env.log: stderr or syslog), not into the answer's log; the result keeps
 -- them as data (saved, flush_error), client.lua drops them
-local function state_log(lg, res)
+function api.state_log(lg, res)
   if not lg or type(res) ~= "table" then return end
   local s = res.saved
   if type(s) == "table" then
@@ -309,7 +309,7 @@ function api.handle(req, env)
     ctx.log:err("internal error: %s", tostring(res))
     return fail(500, "failed", "internal error: " .. tostring(res))
   end
-  state_log(env.log, res)
+  api.state_log(env.log, res)
   if ae then
     local kind = actions.kind(ae)
     return answer(api.STATUS[kind] or 500, { ok = false, result = res, log = collected,
@@ -418,16 +418,18 @@ local function connection(fd, peer, opts)
   end
 end
 
--- serves the listener fds until SIGTERM or SIGINT. opts: handle(req) ->
+-- serves the listener fds until SIGTERM or SIGINT (returns true) or SIGUSR1
+-- (returns "reexec": the caller execs itself again). opts: handle(req) ->
 -- status, headers, body; log (bmcli.log logger: access lines at info);
 -- unix (paths to remove at the end); timeout_ms, max_body; on_ready()
 function api.serve(fds, opts)
   local poll = require("posix.poll")
   local signal = require("posix.signal")
   local wait = require("posix.sys.wait")
-  local stop = false
+  local stop, reexec = false, false
   signal.signal(signal.SIGTERM, function() stop = true end)
   signal.signal(signal.SIGINT, function() stop = true end)
+  signal.signal(signal.SIGUSR1, function() stop, reexec = true, true end)
   signal.signal(signal.SIGPIPE, signal.SIG_IGN)
   local pfds = {}
   for _, fd in ipairs(fds) do pfds[fd] = { events = { IN = true } } end
@@ -445,6 +447,7 @@ function api.serve(fds, opts)
               for _, l in ipairs(fds) do unistd.close(l) end
               signal.signal(signal.SIGTERM, signal.SIG_DFL)
               signal.signal(signal.SIGINT, signal.SIG_DFL)
+              signal.signal(signal.SIGUSR1, signal.SIG_DFL)
               local ok, e = pcall(connection, cfd, peer_name(addr), opts)
               if not ok then opts.log:err("connection: %s", tostring(e)) end
               unistd.close(cfd)
@@ -464,14 +467,15 @@ function api.serve(fds, opts)
   end
   for _, fd in ipairs(fds) do unistd.close(fd) end
   for _, p in ipairs(opts.unix or {}) do os.remove(p) end
-  return true
+  return reexec and "reexec" or true
 end
 
 -- the server: opens the listeners (o.listen: specs as api.parse_listen
 -- takes them; parent dirs of unix sockets made 0755; stale sockets
 -- removed), then serves until SIGTERM / SIGINT, removes its sockets.
 -- o: listen, log (server logger), env (api.handle's), on_ready
--- returns true | nil, err (nothing could be opened, all closed again)
+-- returns true | "reexec" (SIGUSR1) | nil, err (nothing could be opened,
+-- all closed again)
 function api.run(o)
   local stat = require("posix.sys.stat")
   local fds, unix = {}, {}
@@ -497,8 +501,12 @@ function api.run(o)
     if spec.unix then unix[#unix + 1] = spec.unix end
   end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
-  api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
+  local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
     on_ready = o.on_ready })
+  if r == "reexec" then
+    o.log:notice("api: SIGUSR1, executing itself again")
+    return "reexec"
+  end
   o.log:notice("api: stopped")
   return true
 end

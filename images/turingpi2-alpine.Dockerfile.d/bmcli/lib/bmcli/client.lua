@@ -11,8 +11,9 @@
 --    dry run prints them; the other lines to the local stderr backend at
 --    their severity (the server has sent them to syslog already)
 --  * each(item) per node item of the result, after the answer
---  * the state is the server's: saved and flush_error dropped (the server
---    logs its save problems)
+--  * what the server reported (its log, its errors) is marked "api: ";
+--    cli.lua marks the warnings it renders from the server's results
+--    (state save problems, node errors) the same way (ctx.via_api)
 --  * JSON undone: integral numbers back to integers, object keys "1".."n"
 --    back to integer keys (node maps)
 
@@ -49,13 +50,13 @@ function M.probe(path)
   local stat = require("posix.sys.stat")
   local st = stat.lstat(path)
   if not st or stat.S_ISSOCK(st.st_mode) == 0 then return "none" end
-  local fd, _, errnum = connect(path)
+  local fd, ce, errnum = connect(path)
   if fd then
     require("posix.unistd").close(fd)
     return "up"
   end
   if errnum == require("posix.errno").ECONNREFUSED then return "stale" end
-  return "none"
+  return "none", tostring(ce)
 end
 
 -- JSON back to the data actions.lua returns
@@ -111,7 +112,11 @@ local function build(route, path, ctx, req)
   return path, { ["content-type"] = "application/json" }, api.encode(p)
 end
 
--- the answer's log, as a local run shows it
+-- what the server reported is marked so: "W: api: ..."
+M.MARK = "api: "
+
+-- the answer's log, as a local run shows it, marked as the server's (the
+-- dry run lines go to stdout as they are)
 local function replay(ctx, lines)
   local stderr = ctx.log and ctx.log:backend("stderr")
   for _, l in ipairs(lines or {}) do
@@ -119,7 +124,7 @@ local function replay(ctx, lines)
       io.stdout:write(l.message, "\n")
     elseif stderr then
       local sev = log.SEVERITIES[l.level] or log.SEVERITIES.info
-      if sev <= stderr.level then stderr.write(sev, l.message) end
+      if sev <= stderr.level then stderr.write(sev, M.MARK .. l.message) end
     end
   end
 end
@@ -153,14 +158,6 @@ function M:call(name, ctx, req, each)
   if not st then return nil, a end
   replay(ctx, a.log)
   local res = a.result
-  -- the state is the server's: it logs its save problems, its paths mean
-  -- nothing here
-  if type(res) == "table" then
-    res.saved = nil
-    for _, item in ipairs(type(res.nodes) == "table" and res.nodes or {}) do
-      if type(item) == "table" then item.flush_error = nil end
-    end
-  end
   if each and type(res) == "table" and type(res.nodes) == "table" then
     for _, item in ipairs(res.nodes) do
       if type(item) == "table" then each(item) end
@@ -168,7 +165,7 @@ function M:call(name, ctx, req, each)
   end
   if a.ok then return res end
   local e = a.error or {}
-  return res, { errmsg = e.message or ("api: HTTP " .. st), kind = e.kind, exitcode = e.exitcode or 1,
+  return res, { errmsg = M.MARK .. (e.message or ("HTTP " .. st)), kind = e.kind, exitcode = e.exitcode or 1,
     limit = e.limit, holder = e.holder }
 end
 

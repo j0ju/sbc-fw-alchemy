@@ -167,7 +167,8 @@ node power off all'
         echo "\$ bmcli $c [exit $?]"
         # the uptime of the host goes on
         sed 's/, up [0-9]*s$/, up Ns/' "$tmp/client.out"
-        sed 's/^/stderr: /' "$tmp/client.err"
+        # what the server reported is marked "api: "
+        sed 's/^\([A-Z]\): api: /\1: /; s/^/stderr: /' "$tmp/client.err"
       done >> "$tmp/client.$1"
     }
     fresh "$BMCLI_BOARD"
@@ -187,22 +188,47 @@ node power off all'
     if [ "$(cat "$tmp/out")" -ge 2 ]; then ok; else cat "$tmp/client.server" >> "$tmp/out"; fail "no access lines"; fi
     current="client: board sync stays local"
     if ! grep -q "board/sync" "$tmp/client.server"; then ok; else fail "board sync through the API"; fi
+    current="client: the server synced the board before serving"
+    if head -1 "$tmp/client.server" | grep -q "^N: api: board synced"; then ok
+    else cat "$tmp/client.server" >> "$tmp/out"; fail "no sync line first"; fi
+    current="client: what the server reported is marked api:"
+    "$LUA" "$bmcli" node inventory show 4 > "$tmp/out" 2>&1
+    if grep -q "^E: api: inventory show:" "$tmp/out"; then ok; else fail "no mark"; fi
+    current="client: -v names the route"
+    "$LUA" "$bmcli" -v node power 1 > "$tmp/out" 2>&1
+    if grep -q "^I: hal mock, board $BMCLI_BOARD (.*), through the API unix:$sock$" "$tmp/out"; then ok; else fail "no route line"; fi
+    current="client: -v -L names the route"
+    "$LUA" "$bmcli" -v -L node power 1 > "$tmp/out" 2>&1
+    if grep -q "^I: hal mock, board $BMCLI_BOARD (.*), local (-L)$" "$tmp/out"; then ok; else fail "no route line"; fi
+    current="client: SIGUSR1: the server executes itself again, same pid, a sync that changes nothing"
+    kill -USR1 "$server"
+    i=0
+    while ! grep -q "executing itself again" "$tmp/client.server" && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    i=0
+    while [ "$(grep -c "api: serving" "$tmp/client.server")" -lt 2 ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    "$LUA" "$bmcli" node power 1 > "$tmp/out" 2>&1
+    if kill -0 "$server" 2> /dev/null && [ "$(grep -c "api: serving" "$tmp/client.server")" -eq 2 ] \
+       && [ "$(grep -c "api: board synced" "$tmp/client.server")" -eq 2 ] \
+       && ! grep -q "logic issue" "$tmp/client.server" \
+       && [ "$(grep -c "unix GET /v1/node?nodes=1 " "$tmp/client.server")" -ge 3 ]; then ok
+    else cat "$tmp/client.server" >> "$tmp/out"; fail "no re-exec"; fi
     current="client: -L runs locally"
     lines=$(wc -l < "$tmp/client.server")
     "$LUA" "$bmcli" -L node power 1 > "$tmp/out" 2>&1
     if [ "$(wc -l < "$tmp/client.server")" -eq "$lines" ]; then ok; else fail "-L went through the API"; fi
     kill "$server"; wait "$server" 2> /dev/null
-    # the state is the server's: a failed flush in its log, not the client's
-    current="client: the server logs state problems, the client not"
+    # the state is the server's: a failed flush in its log and, marked, at the client
+    current="client: state problems: the server logs them, the client shows them marked"
     mkdir -p "$tmp/rodir"; chmod 555 "$tmp/rodir"
     BMCLI_STATE="$tmp/rodir/sub/state" BMCLI_SYSLOG=no "$LUA" "$bmcli" api start listen "unix:$sock" \
       2> "$tmp/client.server" &
     server=$!
     i=0
     while [ ! -S "$sock" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    BMCLI_STATE="$tmp/rodir/sub/state" "$LUA" "$bmcli" node power off 1 > /dev/null 2>&1
     BMCLI_STATE="$tmp/rodir/sub/state" BMCLI_PROGRESS=1 "$LUA" "$bmcli" node power on 1 > "$tmp/out" 2>&1
     kill "$server"; wait "$server" 2> /dev/null
-    if grep -q "state not" "$tmp/out"; then fail "client warns"
+    if ! grep -q "^W: api: state not flushed to $tmp/rodir/sub/state: mkdir" "$tmp/out"; then fail "client: no marked warning"
     elif ! grep -q "W: state not flushed to $tmp/rodir/sub/state: mkdir" "$tmp/client.server"; then
       cat "$tmp/client.server" >> "$tmp/out"; fail "server log lacks the warning"
     else ok; fi
@@ -1536,7 +1562,7 @@ complete() {
 }
 complete "api board help node " bmcli
 complete "start " bmcli api
-complete "listen log loglevel " bmcli api start
+complete "listen log loglevel nosync " bmcli api start
 complete "" bmcli api start listen
 complete "help inventory msd power status usb 1 2 3 4 all " bmcli node
 complete "help inventory msd power status usb 1 2 3 4 all " bmcli -v node

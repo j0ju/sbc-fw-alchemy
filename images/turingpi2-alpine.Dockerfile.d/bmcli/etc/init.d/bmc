@@ -11,12 +11,17 @@
 #            default), then sync; on stop: "bmcli board save"
 # On stop, in both modes: "bmcli board flush" (BMC_FLUSH_ON_STOP=yes), the
 # state cached in /run/cache/bmcli to /var/lib/bmcli, if it differs.
-# BMC_API=yes: after that, "bmcli api start" as a daemon (the REST API,
-# listeners from api_listen= in /etc/bmcli/bmcli.conf, default the unix
-# socket /run/bmcli/api.sock), stopped first. bmcli itself keeps no line
-# requested.
+# BMC_API=yes (both modes): "bmcli api start" as a daemon in place of the
+# sync step (after a restore): it syncs the board, then serves the REST API
+# (listeners from api_listen= in /etc/bmcli/bmcli.conf, default the unix
+# socket /run/bmcli/api.sock; a local bmcli goes through it). The server
+# owns the state. On stop the daemon is stopped first. reload: SIGUSR1, the
+# daemon executes itself again (new code, same pid), synced again.
+# bmcli itself keeps no line requested.
 
 description="Turing Pi 2 board management (bmcli)"
+extra_started_commands="reload"
+description_reload="BMC_API=yes: the API daemon executes itself again (SIGUSR1)"
 
 : "${BMCLI:=/opt/bmcli/bin/bmcli}"
 : "${BMC_MODE:=sync}"
@@ -27,6 +32,8 @@ description="Turing Pi 2 board management (bmcli)"
 : "${BMC_LOCK_WAIT:=60}"
 : "${BMC_API:=no}"
 : "${BMC_API_OPTS:=log syslog}"
+# BMC_API=yes: seconds to wait for the unix socket (the sync runs before)
+: "${BMC_API_WAIT:=30}"
 api_pidfile=/run/bmcli/api.pid
 api_errfile=/run/bmcli/api.err
 export BMCLI_LOCK_WAIT="$BMC_LOCK_WAIT"
@@ -66,13 +73,37 @@ start_pre() {
   esac
 }
 
-# the API daemon; its early errors (before its logger) in $api_errfile
+# the API daemon (it syncs the board first); its early errors (before its
+# logger) in $api_errfile. Waits for the socket at most $BMC_API_WAIT s.
 api_start() {
-  ebegin "Starting the bmcli API"
+  ebegin "Starting the bmcli API (board sync first)"
   mkdir -p /run/bmcli
   start-stop-daemon --start --background --make-pidfile --pidfile "$api_pidfile" \
     --stderr "$api_errfile" --wait 1000 --exec "$BMCLI" -- api start $BMC_API_OPTS
-  eend $? "bmcli api start failed: $(cat "$api_errfile" 2> /dev/null)"
+  eend $? "bmcli api start failed: $(cat "$api_errfile" 2> /dev/null)" || return 1
+  local sock="${BMCLI_RUN_DIR:-/run/bmcli}/api.sock" i=0 pid
+  pid="$(cat "$api_pidfile" 2> /dev/null)"
+  while [ ! -S "$sock" ] && [ "$i" -lt $((BMC_API_WAIT * 10)) ]; do
+    kill -0 "$pid" 2> /dev/null || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if ! kill -0 "$pid" 2> /dev/null; then
+    eerror "bmcli api start exited: $(cat "$api_errfile" 2> /dev/null)"
+    return 1
+  fi
+  [ -S "$sock" ] || ewarn "no socket $sock after ${BMC_API_WAIT}s (api_listen without it?)"
+  return 0
+}
+
+reload() {
+  if [ "$BMC_API" != yes ] || [ ! -f "$api_pidfile" ]; then
+    eerror "no API daemon (BMC_API=yes)"
+    return 1
+  fi
+  ebegin "Reloading the bmcli API (it executes itself again)"
+  start-stop-daemon --signal USR1 --pidfile "$api_pidfile"
+  eend $?
 }
 
 api_stop() {
@@ -103,13 +134,17 @@ start() {
     eend $rc "bmcli board restore failed"
   fi
 
+  # the daemon syncs the board itself before it serves
+  if [ "$BMC_API" = yes ]; then
+    api_start
+    return
+  fi
+
   ebegin "Syncing the board state"
   out="$($BMCLI board sync 2>&1)"
   rc=$?
   printf '%s\n' "$out" | log_lines
   eend $rc "bmcli board sync failed"
-
-  [ "$BMC_API" = yes ] && api_start
   return 0
 }
 

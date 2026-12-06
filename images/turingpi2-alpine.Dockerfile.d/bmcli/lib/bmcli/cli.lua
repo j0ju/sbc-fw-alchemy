@@ -112,9 +112,11 @@ local USAGE_BOARD = [[
   help                        this text]]
 
 local USAGE_API = [[
-  api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL]
-                              serve the REST API (JSON, /v1/...) until
-                              SIGTERM; SPEC: unix:PATH (default
+  api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL] [nosync]
+                              board sync (not with nosync), then serve the
+                              REST API (JSON, /v1/...) until SIGTERM
+                              (SIGUSR1: execute itself again, sync
+                              included); SPEC: unix:PATH (default
                               unix:$BMCLI_RUN_DIR/api.sock, mode 0600, no
                               login) or ADDR:PORT, [ADDR6]:PORT, :PORT
                               (login: Basic or session via PAM, or a static
@@ -128,8 +130,10 @@ local USAGE_CLIENT = [[
 When an API server answers on $BMCLI_RUN_DIR/api.sock (bmcli api start,
 BMC_API=yes), the node and board status commands go through it (it runs
 one switch at a time); board save, flush, restore and sync stay local.
--L, --local (or BMCLI_LOCAL=1): never through the API. A socket nobody
-answers on: a warning, then local.]]
+What the server reported is marked "api: " (eg. "W: api: state not
+flushed to ..."); -v names the route first ("hal linux, board v2_4 (...),
+through the API unix:..."). -L, --local (or BMCLI_LOCAL=1): never through
+the API. A socket nobody answers on: a warning, then local.]]
 
 local USAGE_ENV = [[
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
@@ -229,21 +233,26 @@ local function print_power(ctx, r)
   if ctx.timing then out("  TIME: %dms", r.ms or 0) end
 end
 
+-- "api: " before what the server reported (through the API: its state,
+-- its node errors), "" for a local run
+local function srv(ctx) return ctx.via_api and "api: " or "" end
+
 -- what after_change saved (actions.lua): warnings, -v details
 local function print_saved(ctx, s)
   if not s then return end
+  local m = srv(ctx)
   if s.error then
-    ctx.log:warning("state not saved: %s", s.error.errmsg or "?")
+    ctx.log:warning("%sstate not saved: %s", m, s.error.errmsg or "?")
     return
   end
-  if s.changed then info(ctx, "state saved to %s", s.cache) end
+  if s.changed then info(ctx, "%sstate saved to %s", m, s.cache) end
   if s.flush_error then
     -- the cache has it, the copy to the persistent file failed
-    ctx.log:warning("state not flushed to %s: %s", s.path or "?", s.flush_error.errmsg or "?")
+    ctx.log:warning("%sstate not flushed to %s: %s", m, s.path or "?", s.flush_error.errmsg or "?")
   elseif s.flushed then
-    info(ctx, "state flushed to %s", s.path)
+    info(ctx, "%sstate flushed to %s", m, s.path)
   elseif s.why and s.why ~= "unchanged" then
-    info(ctx, "state not flushed to %s: %s", s.path, s.why)
+    info(ctx, "%sstate not flushed to %s: %s", m, s.path, s.why)
   end
 end
 
@@ -251,7 +260,7 @@ end
 local function print_switched(ctx)
   return function(item)
     if item.error then
-      ctx.log:err("%s", item.error.errmsg)
+      ctx.log:err("%s%s", srv(ctx), item.error.errmsg)
       return
     end
     if item.forced then ctx.log:warning("node%s: did not go off in time, power cut", item.node) end
@@ -637,14 +646,14 @@ function inventory.refresh(argv, i, ctx)
         inv.serial and (", serial " .. inv.serial) or "", inv.mac and (", MAC " .. inv.mac) or "",
         inv.disks ~= "" and inv.disks or "-")
       if inv.model or inv.flash then info(ctx, "node%d: %s", n, inv.model or inv.flash) end
-      if inv.warning then ctx.log:warning("node%s: %s", n, inv.warning) end
+      if inv.warning then ctx.log:warning("%snode%s: %s", srv(ctx), n, inv.warning) end
       if item.flush_error then
-        ctx.log:warning("state not flushed: %s", item.flush_error.errmsg or "?")
+        ctx.log:warning("%sstate not flushed: %s", srv(ctx), item.flush_error.errmsg or "?")
       end
     else
-      ctx.log:err("%s", item.error.errmsg)
+      ctx.log:err("%s%s", srv(ctx), item.error.errmsg)
       if item.forgot then
-        ctx.log:warning("node%s: stale %s removed from the state", n, item.forgot)
+        ctx.log:warning("%snode%s: stale %s removed from the state", srv(ctx), n, item.forgot)
       end
     end
   end))
@@ -800,7 +809,7 @@ boardcmd.API = { status = { method = "GET", call = "board_status" } }
 --- the API server ---
 
 local apicmd = {
-  ARGS = { start = { "listen", "log", "loglevel" } },
+  ARGS = { start = { "listen", "log", "loglevel", "nosync" } },
   VALUES = { listen = true, log = true, loglevel = true },
 }
 function apicmd.DEFAULT(argv, i)
@@ -813,18 +822,39 @@ local function words(s)
   return t
 end
 
+-- the command line again, for SIGUSR1: execs itself (same pid, for the
+-- service's pidfile; BMCLI_API_REEXEC=1 tells it); returns only on a failure
+local function reexec()
+  local unistd = require("posix.unistd")
+  local interp, script = arg and arg[-1], arg and arg[0]
+  if not interp or not script then return "no interpreter or script in arg" end
+  require("posix.stdlib").setenv("BMCLI_API_REEXEC", "1")
+  local argt = { [0] = interp, script }
+  for k = 1, #arg do argt[#argt + 1] = arg[k] end
+  local _, e = unistd.execp(interp, argt)
+  return tostring(e)
+end
+
 -- bmcli api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL]
+-- [nosync]: a board sync first (not with nosync; after SIGUSR1 too, where
+-- it should change nothing: a warning if it did), then the API until
+-- SIGTERM; SIGUSR1: executes itself again (new code)
 function apicmd.start(argv, i, ctx)
   if ctx.dry then return err("api start: no dry run here, a request asks for one (dry=1)") end
   local o = { listen = {} }
   while argv[i] do
     local w, me = CLI.match(apicmd.ARGS.start, argv[i])
     if me then return nil, me end
-    if not w then return err("unexpected '" .. argv[i] .. "', expected listen, log or loglevel") end
-    local v = argv[i + 1]
-    if not v then return err(w .. ": expected a value") end
-    if w == "listen" then o.listen[#o.listen + 1] = v else o[w] = v end
-    i = i + 2
+    if not w then return err("unexpected '" .. argv[i] .. "', expected listen, log, loglevel or nosync") end
+    if w == "nosync" then
+      o.nosync = true
+      i = i + 1
+    else
+      local v = argv[i + 1]
+      if not v then return err(w .. ": expected a value") end
+      if w == "listen" then o.listen[#o.listen + 1] = v else o[w] = v end
+      i = i + 2
+    end
   end
   local conf, run_dir = ctx.conf or {}, os.getenv("BMCLI_RUN_DIR") or "/run/bmcli"
   if #o.listen == 0 then
@@ -894,7 +924,45 @@ function apicmd.start(argv, i, ctx)
       return M.context({ dry = opts.dry, dry_out = opts.dry_out, logger = logger }, "bmcli-api")
     end,
   }
-  return api.run({ listen = o.listen, log = slog, env = env })
+  -- the board as the hardware has it, the state saved: the server owns it.
+  -- In a child: what the HAL loads (caches) stays out of the server, its
+  -- requests start fresh
+  local again = os.getenv("BMCLI_API_REEXEC") == "1"
+  if not o.nosync then
+    local unistd, wait = require("posix.unistd"), require("posix.sys.wait")
+    local pid = unistd.fork()
+    if pid == 0 then
+      local sctx, se = M.context({ logger = logger }, "bmcli-api")
+      local r, ye
+      if sctx then r, ye = actions.board_sync(sctx) else ye = se end
+      if not r then
+        slog:err("api: board sync failed: %s", ye and ye.errmsg or "?")
+      else
+        if r.warning then slog:warning("api: %s", r.warning) end
+        for _, n in ipairs(r.adopted or {}) do slog:notice("api: node%d: rail on by the latch, regulator enabled", n) end
+        for _, x in ipairs(r.en or {}) do slog:notice("api: node%d: en=%d (driven)", x.node, x.en) end
+        for _, n in ipairs(r.boot or {}) do slog:notice("api: node%d: boot=0 (driven, was undriven)", n) end
+        api.state_log(slog, r)
+        slog:notice("api: board synced, power LED %s%s", tostring(r.power_led), r.led_changed and " (set)" or "")
+        if again and r.changed then
+          slog:warning("api: the sync after executing itself again changed the board (a logic issue?)")
+        end
+      end
+      io.stdout:flush(); io.stderr:flush()
+      unistd._exit(r and 0 or 1)
+    elseif pid then
+      wait.wait(pid)
+    else
+      slog:err("api: board sync: fork failed")
+    end
+  end
+  require("posix.stdlib").setenv("BMCLI_API_REEXEC", nil)
+  while true do
+    local r, e = api.run({ listen = o.listen, log = slog, env = env })
+    if r ~= "reexec" then return r, e end
+    local why = reexec()
+    slog:err("api: executing itself failed (%s), serving on", why)
+  end
 end
 
 local function help(_, _, ctx)
@@ -1079,18 +1147,26 @@ end
 -- through the API server, if one answers on the socket (client.lua): not
 -- for "api" itself, not with -L / BMCLI_LOCAL=1, not without luaposix and
 -- cjson
+-- returns how it runs, for -v: "through the API unix:PATH" | "local (...)"
 function M.use_api(ctx, rest)
-  if ctx.local_only or os.getenv("BMCLI_LOCAL") == "1" then return end
-  if CLI.match(CLI.keys(M.commands), rest[1] or "", M.commands.PRIORITY) == "api" then return end
-  if not (pcall(require, "cjson") and pcall(require, "posix.sys.socket")) then return end
+  if ctx.local_only then return "local (-L)" end
+  if os.getenv("BMCLI_LOCAL") == "1" then return "local (BMCLI_LOCAL=1)" end
+  if CLI.match(CLI.keys(M.commands), rest[1] or "", M.commands.PRIORITY) == "api" then return "local" end
+  if not (pcall(require, "cjson") and pcall(require, "posix.sys.socket")) then
+    return "local (no lua5.4-cjson or luaposix for the API client)"
+  end
   local client = require("bmcli.client")
   local path = client.socket_path()
-  local how = client.probe(path)
+  local how, why = client.probe(path)
   if how == "stale" then
     ctx.log:warning("%s: no API server answers, running locally (-L: always)", path)
+    return "local (no API server answers on " .. path .. ")"
   elseif how == "up" then
     ctx.actions = client.new(path, M.commands, actions)
+    ctx.via_api = path
+    return "through the API unix:" .. path
   end
+  return why and ("local (" .. path .. ": " .. why .. ")") or "local"
 end
 
 -- argv: the arguments; prog: the name bmcli was called by (multicall)
@@ -1129,7 +1205,9 @@ function M.main(argv, prog)
 
   local _, cerr = M.context(ctx, prog)
   if cerr then return nil, cerr end
-  M.use_api(ctx, rest)
+  local route = M.use_api(ctx, rest)
+  -- -v: how this run goes
+  info(ctx, "hal %s, board %s (%s), %s", ctx.hal_name, ctx.ops.p.name, ctx.ops.p.model, route)
   return CLI.action(M.commands, rest, 1, ctx)
 end
 

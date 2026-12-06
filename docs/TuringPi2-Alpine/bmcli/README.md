@@ -586,8 +586,12 @@ and poweroff too (default runlevel left before `mount-ro`), so the cached state
 reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
 `RO=yes`) the flush fails with a warning. Stop never fails: errors are
 shown, then ignored. BootToRam stops it before the switch to RAM and does not
-start it there (`/etc/conf.d/BootToRam`). With `BMC_API=yes` it also runs
-the REST API (below) as a daemon, started after the sync, stopped first.
+start it there (`/etc/conf.d/BootToRam`). `BMC_API=yes` (both modes): the
+REST API (below) as a daemon, started in place of the sync step (after the
+restore): the daemon syncs the board, then serves. On stop the daemon is
+stopped first, then the save or flush. `rc-service bmc reload` sends it
+SIGUSR1: it executes itself again (new code after an update, same pid,
+synced again).
 
 For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,
 `/dev/ttyS1..4`) to `115200 raw -echo` in `start_post()`: in tty defaults a
@@ -599,11 +603,21 @@ lines were driven, the power LED was set again.
 
 ## REST API
 
-`bmcli api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL]`
-serves the node and board commands as JSON over HTTP until SIGTERM. The
-service runs it with `BMC_API=yes` (`/etc/conf.d/bmc`, `BMC_API_OPTS`,
-default `log syslog`); its pid in `/run/bmcli/api.pid`, early errors in
-`/run/bmcli/api.err`.
+`bmcli api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL]
+[nosync]` first runs a board sync (as `bmcli board sync`; not with
+`nosync`), then serves the node and board commands as JSON over HTTP until
+SIGTERM. SIGUSR1: it closes its listeners and executes itself again (same
+pid), the sync included: that one should change nothing, a warning if it
+did; if the exec fails it logs it and serves on. The service runs it with
+`BMC_API=yes` (`/etc/conf.d/bmc`, `BMC_API_OPTS`, default `log syslog`);
+its pid in `/run/bmcli/api.pid`, early errors in `/run/bmcli/api.err`.
+
+The server owns the state: through the socket a client shows what the
+server reported marked `api: `, eg. `W: api: state not flushed to
+/var/lib/bmcli/state: ...` (the server logs it too), `E: api: ...` for an
+error. `bmcli -v` names the route first: `I: hal linux, board v2_4
+(Turing Pi 2 (v2.4)), through the API unix:/run/bmcli/api.sock` or
+`local (-L)`, `local (no API server answers on ...)`.
 
 - Listeners: `api_listen=` in `/etc/bmcli/bmcli.conf` (space separated),
   default `unix:/run/bmcli/api.sock` (mode 0600, root only: no login).
