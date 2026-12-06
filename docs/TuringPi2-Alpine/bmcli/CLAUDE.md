@@ -493,11 +493,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - Auth over TCP (TLS later by an external proxy):
   * PAM via the checkpassword interface (fd 3: `user\0password\0time\0`,
     exit 0 ok, 1 bad, 111 temporary): `auth_cmd=`, default
-    `checkpassword-pam -s bmcli-api -- /bin/true`, `/etc/pam.d/bmcli-api`
-    with `pam_unix`. checkpassword-pam (2003) is not in Alpine: build it in
-    the image chroot, else an own ~60 line C helper with the same
-    interface. Tests: a shell script speaking the protocol. Delay after a
-    failed login.
+    our helper (see "API auth"), `/etc/pam.d/bmcli-api` with `pam_unix`.
+    Delay after a failed login.
   * Basic auth stays (curl, CLI client).
   * Sessions: `POST /v1/login` -> 32 random bytes hex, a file per session
     in `/run/bmcli/sessions/` (root only), cookie `HttpOnly;
@@ -522,8 +519,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   cli.lua and ops output through it (changes now `N:`, `-v` also shows
   the waits); (2b) DONE (12/2026, mock tests only) actions.lua, cli.lua
   renders, error kinds in ops; (3) DONE (12/2026) board lock;
-  (4) DONE (12/2026) `api.lua`, `http.lua`, see "API server" below; (4) `api.lua`: listeners, HTTP, router, JSON;
-  (5) auth: checkpassword, sessions, static tokens; (6) `api start`, socket
+  (4) DONE (12/2026) `api.lua`, `http.lua`, see "API server" below;
+  (5) DONE (12/2026) auth, see "API auth" below; (6) `api start`, socket
   handling, `BMC_MODE=api`; (7) client backend; (8) `/metrics`; (9) tests
   on the mock (existing cases once more through the client, same output;
   409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
@@ -543,6 +540,21 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   writes empty tables as {}, no array mark): empty -> [], node maps ->
   objects, keys sorted. Tested on a v2.4 board by a Lua snippet (no `api
   start` yet): GET /v1, node status, power on/off 3, 422 for msd 1,3.
+- API auth (step 5, 12/2026): `auth.lua`, `env.auth` of `api.handle`
+  (`check`, `login`, `logout`). checkpassword-pam (2003) is not in Alpine:
+  own helper `src/bmcli-checkpassword-pam.c` (~90 lines, same interface,
+  `SERVICE [PROG ARGS]`, pam_authenticate + pam_acct_mgmt), compiled in
+  `150_bmcli_install_pkgs.sh` (gcc, musl-dev, linux-pam-dev as a virtual
+  package, removed again) to `/opt/bmcli/libexec/`. Alpine's linux-pam
+  has no `/etc/pam.d` (only `/usr/lib/pam.d/base-*`): 350 creates it with
+  `bmcli-api`. Unix socket: no auth (user "unix"). Static token users are
+  not checked against `/etc/passwd`: a token always gives its scopes, a
+  PAM login always full access (so a db-only user can only use tokens).
+  A token user is set before a 403, so the access log names it. Tests:
+  `tests/auth.lua` with `tests/checkpassword.lua` (admin / s3cret, user
+  "broken" -> 111). On tp24 (TCP, real PAM, a local user): Basic, login,
+  cookie, Bearer, logout, scopes; a wrong password takes ~3 s (pam_unix
+  ~2 s + fail_delay_ms 1 s).
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),

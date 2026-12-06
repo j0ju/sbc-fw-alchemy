@@ -169,19 +169,54 @@ end
 
 local function truthy(v) return v == true or v == "1" or v == "true" or v == "yes" end
 
+-- the fields of a request: the query, then (POST) the JSON body object
+-- returns params | nil, status, headers, body (the refusal)
+local function fields(req, post)
+  local params = {}
+  for k, v in pairs(req.query or {}) do params[k] = v end
+  if post then
+    local ctype = ((req.headers or {})["content-type"] or ""):match("^%s*([^;%s]*)"):lower()
+    if ctype ~= "application/json" then
+      return nil, fail(415, "usage", "send Content-Type: application/json")
+    end
+    if req.body and req.body:find("%S") then
+      local body, derr = api.decode(req.body)
+      if body == nil and derr then return nil, fail(400, "usage", "JSON: " .. derr) end
+      if type(body) ~= "table" or (#body > 0) then return nil, fail(400, "usage", "JSON: expected an object") end
+      for k, v in pairs(body) do params[k] = v end
+    end
+  end
+  return params
+end
+
 -- env: routes (api.routes), context(opts) -> ctx | nil, err (a fresh ctx
--- per request; opts: dry, dry_out), auth(req) -> true | nil, status, msg
--- (default: allowed). Sets req.user if auth says who.
+-- per request; opts: dry, dry_out), auth (auth.lua object: check, login,
+-- logout; nil: no authentication). Sets req.user.
 -- returns status, headers, body
 function api.handle(req, env)
   if not cjson_ok then return 500, { ["content-type"] = "text/plain" }, "lua5.4-cjson is missing\n" end
   local path = req.path:gsub("/+$", "")
   if env.auth then
-    local ok, st, msg, hdr = env.auth(req)
+    if path == "/v1/login" then
+      if req.method ~= "POST" then return fail(405, "usage", "use POST") end
+      local params, st, h, b = fields(req, true)
+      if not params then return st, h, b end
+      local s2, obj, hdr = env.auth:login(req, params)
+      return answer(s2, obj, hdr)
+    end
+    local ok, st, msg, hdr = env.auth:check(req, path)
     if not ok then
-      local s, h, b = fail(st or 401, st == 403 and "forbidden" or "unauthorized", msg or "authentication required")
+      local s, h, b = fail(st or 401, st == 403 and "forbidden" or (st == 503 and "failed" or "unauthorized"),
+        msg or "authentication required")
       for k, v in pairs(hdr or {}) do h[k] = v end
       return s, h, b
+    end
+    if path == "/v1/logout" then
+      if req.method ~= "POST" then return fail(405, "usage", "use POST") end
+      local params, st2, h2, b2 = fields(req, true)
+      if not params then return st2, h2, b2 end
+      local s2, obj, hdr2 = env.auth:logout(req)
+      return answer(s2, obj, hdr2)
     end
   end
   if path == "/v1" then
@@ -196,21 +231,8 @@ function api.handle(req, env)
     return s, h, b
   end
 
-  -- the fields: query, then the JSON body
-  local params = {}
-  for k, v in pairs(req.query or {}) do params[k] = v end
-  if route.method == "POST" then
-    local ctype = ((req.headers or {})["content-type"] or ""):match("^%s*([^;%s]*)"):lower()
-    if ctype ~= "application/json" then
-      return fail(415, "usage", "send Content-Type: application/json")
-    end
-    if req.body and req.body:find("%S") then
-      local body, derr = api.decode(req.body)
-      if body == nil and derr then return fail(400, "usage", "JSON: " .. derr) end
-      if type(body) ~= "table" or (#body > 0) then return fail(400, "usage", "JSON: expected an object") end
-      for k, v in pairs(body) do params[k] = v end
-    end
-  end
+  local params, fst, fh, fb = fields(req, route.method == "POST")
+  if not params then return fst, fh, fb end
   local known = { nodes = true, dry = true }
   for _, w in ipairs(route.seconds or {}) do known[w] = true end
   for _, f in ipairs(route.fields or {}) do known[f] = true end

@@ -112,6 +112,11 @@ for BMCLI_BOARD in v2_4 v2_5; do
     if "$LUA" "$tests_dir/api.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
     [ -n "$VERBOSE" ] && cat "$tmp/out"
     fresh "$BMCLI_BOARD"
+    current="tests/auth.lua [$BMCLI_BOARD]"
+    rm -rf "${tmp:?}/sessions"
+    if "$LUA" "$tests_dir/auth.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+    [ -n "$VERBOSE" ] && cat "$tmp/out"
+    fresh "$BMCLI_BOARD"
   else
     echo "skip: api tests, no lua5.4-cjson or luaposix"
   fi

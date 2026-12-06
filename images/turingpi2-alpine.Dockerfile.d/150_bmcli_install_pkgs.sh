@@ -20,4 +20,17 @@ chroot /target sh -c 'command -v gpioset > /dev/null' || \
 # kexec-tools come with recipes/alpine/SBC+kexec
 chroot-apk /target add dtc u-boot-tools
 
+# the API's logins: PAM, through our checkpassword helper (src/), compiled
+# here, its build packages removed again
+BMCLI_SRC="${BMCLI_SRC:-$0.d}"
+chroot-apk /target add linux-pam
+chroot-apk /target add --virtual .bmcli-build gcc musl-dev linux-pam-dev
+mkdir -p /target/opt/bmcli/libexec /target/tmp/bmcli-build
+cp "$BMCLI_SRC/src/bmcli-checkpassword-pam.c" /target/tmp/bmcli-build/
+chroot /target gcc -O2 -Wall -Wextra -Werror -o /opt/bmcli/libexec/bmcli-checkpassword-pam \
+  /tmp/bmcli-build/bmcli-checkpassword-pam.c -lpam
+chroot /target strip /opt/bmcli/libexec/bmcli-checkpassword-pam
+rm -rf /target/tmp/bmcli-build
+chroot-apk /target del .bmcli-build
+
 find /target/etc -name "*.apk-*" -delete

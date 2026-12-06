@@ -60,6 +60,9 @@ mkdir -p /target/var/lib/bmcli /target/etc/bmcli
 install -D -m 0644 "$BMCLI_SRC/etc/conf.d/BootToRam" /target/etc/conf.d/BootToRam
 # config: hal and board, all commented out (linux, detected)
 install -m 0644 "$BMCLI_SRC/etc/bmcli/bmcli.conf" /target/etc/bmcli/bmcli.conf
+# the API's logins: its PAM service (the helper comes from
+# 150_bmcli_install_pkgs.sh); static tokens are added by hand
+install -D -m 0644 "$BMCLI_SRC/etc/pam.d/bmcli-api" /target/etc/pam.d/bmcli-api
 
 # kexec reboot keeping the node power: the Turing Pi 2 hook for the generic
 # kexec-load and kexec services of recipes/alpine/SBC+kexec (enable them
