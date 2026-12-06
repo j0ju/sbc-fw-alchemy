@@ -586,7 +586,7 @@ and poweroff too (default runlevel left before `mount-ro`), so the cached state
 reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
 `RO=yes`) the flush fails with a warning. Stop never fails: errors are
 shown, then ignored. BootToRam stops it before the switch to RAM and does not
-start it there (`/etc/conf.d/BootToRam`). `BMC_API=yes` (both modes): the
+start it there (`/etc/conf.d/BootToRam`). `BMC_API=yes` (default, both modes; `no`: the sync step as before): the
 REST API (below) as a daemon, started in place of the sync step (after the
 restore): the daemon syncs the board, then serves. On stop the daemon is
 stopped first, then the save or flush. `rc-service bmc reload` sends it
@@ -609,7 +609,7 @@ lines were driven, the power LED was set again.
 SIGTERM. SIGUSR1: it closes its listeners and executes itself again (same
 pid), the sync included: that one should change nothing, a warning if it
 did; if the exec fails it logs it and serves on. The service runs it with
-`BMC_API=yes` (`/etc/conf.d/bmc`, `BMC_API_OPTS`, default `log syslog`);
+`BMC_API=yes`, the default (`/etc/conf.d/bmc`, `BMC_API_OPTS`, default `log syslog`);
 its pid in `/run/bmcli/api.pid`, early errors in `/run/bmcli/api.err`.
 
 The server owns the state: through the socket a client shows what the

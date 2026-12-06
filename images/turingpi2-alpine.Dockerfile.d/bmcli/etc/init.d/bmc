@@ -11,7 +11,7 @@
 #            default), then sync; on stop: "bmcli board save"
 # On stop, in both modes: "bmcli board flush" (BMC_FLUSH_ON_STOP=yes), the
 # state cached in /run/cache/bmcli to /var/lib/bmcli, if it differs.
-# BMC_API=yes (both modes): "bmcli api start" as a daemon in place of the
+# BMC_API=yes (default, both modes): "bmcli api start" as a daemon in place of the
 # sync step (after a restore): it syncs the board, then serves the REST API
 # (listeners from api_listen= in /etc/bmcli/bmcli.conf, default the unix
 # socket /run/bmcli/api.sock; a local bmcli goes through it). The server
@@ -30,7 +30,7 @@ description_reload="BMC_API=yes: the API daemon executes itself again (SIGUSR1)"
 : "${BMC_FLUSH_ON_STOP:=yes}"
 # the board lock: wait for a running bmcli (eg. msd start) instead of failing
 : "${BMC_LOCK_WAIT:=60}"
-: "${BMC_API:=no}"
+: "${BMC_API:=yes}"
 : "${BMC_API_OPTS:=log syslog}"
 # BMC_API=yes: seconds to wait for the unix socket (the sync runs before)
 : "${BMC_API_WAIT:=30}"

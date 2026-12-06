@@ -624,6 +624,22 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   the socket, kill -9 + restart removes the stale one. `usb release` is
   not available on v2.5 (exit 2, same through the API); msd stop leaves
   the hub to the BMC (set back by hand).
+- Step 10 (12/2026, user requests after step 11): the client shows the
+  server's reports marked "api: " (W:/E:, server also logs state
+  problems); -v route line first ("hal X, board Y (model), through the API
+  unix:PATH" | "local (...)"); `api start` syncs first (in a forked child:
+  the mock HAL caches its state in memory, a sync in the server process
+  made forked requests start stale), `nosync`; SIGUSR1 = re-exec (same
+  pid, env BMCLI_API_REEXEC=1, synced again: user: a sync after a restart
+  must change nothing, else a logic issue -> warning); init: BMC_API=yes
+  is the default (user), the daemon replaces the sync step (after a
+  restore), `reload` = USR1. A mode `api` was tried and dropped (user: the
+  modes are where sync/restore live). Hardware: tp24 (overlay copy) and
+  tp25 (image eff98ce): route line, marked error, power 3, reload (same
+  pid, 2nd sync without changes), stop.
+- Lab pitfall: overlay copies "same as the image" left by a test hide the
+  next image's version of that file (tp25 conf.d/bmc, shadow): after a
+  test, set such files back after the next update too (`cat /rom/F > /F`).
 - TODO pentest of the API (before it listens on TCP outside the lab):
   auth bypass (unix vs TCP peer, /v1/login, /v1/logout, scope prefixes,
   "/v1" open to every token, path normalisation: trailing "/", "//",

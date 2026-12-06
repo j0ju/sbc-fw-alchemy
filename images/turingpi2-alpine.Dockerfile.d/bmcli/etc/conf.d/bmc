@@ -17,14 +17,14 @@
 # start), before a sync, restore, save or flush of this service fails
 #BMC_LOCK_WAIT=60
 
-# the REST API, both modes: "bmcli api start $BMC_API_OPTS" as a daemon in
+# the REST API (default yes), both modes: "bmcli api start $BMC_API_OPTS" as a daemon in
 # place of the sync step (after a restore): it syncs the board, then
 # serves; stopped first. Listeners, auth: api_* in /etc/bmcli/bmcli.conf
 # (default only the unix socket /run/bmcli/api.sock; a local bmcli uses
 # it). "rc-service bmc reload": it executes itself again (SIGUSR1, eg.
 # after a bmcli update), synced again. BMC_API_WAIT: seconds to wait for
 # its socket.
-#BMC_API=no
+#BMC_API=yes
 #BMC_API_OPTS="log syslog"
 #BMC_API_WAIT=30
 
