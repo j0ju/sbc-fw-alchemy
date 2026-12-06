@@ -593,6 +593,13 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   driven again: off # < off). tests/run.sh: `expect_power N STATE [OLD]
   [ACTIONS]`, -v on the commands whose actions are checked. The bmc
   service's `log_lines` drops the blocks with `CHANGED: NO`.
+- Packaging (step 10, 12/2026): image built from bmcli-api/09 (b711a27):
+  /opt/bmcli/libexec/bmcli-checkpassword-pam (5.4 KB, armv7, gcc and
+  linux-pam-dev removed again), /etc/pam.d/bmcli-api, libpam, pam_unix,
+  lua5.4-cjson, /opt/rockchip/bin/log -> /dev/null; bmcli files equal to
+  the branch; +37 KB. Helper checked in an image chroot (bin/IRun) with a
+  real PAM user: ok 0, wrong password / unknown user 1, PROG run. Not
+  flashed (tp24 was put on the main image 3e8a1a7 with a read-only root).
 - TODO pentest of the API (before it listens on TCP outside the lab):
   auth bypass (unix vs TCP peer, /v1/login, /v1/logout, scope prefixes,
   "/v1" open to every token, path normalisation: trailing "/", "//",
