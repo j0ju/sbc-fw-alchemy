@@ -105,7 +105,8 @@ end
 
 -- runs the checkpassword program: true | false | nil, err (temporary)
 function M:checkpassword(user, pass)
-  if user == "" or user:find("%z") or pass:find("%z") then return false end
+  -- the helper reads 512 bytes at most: longer is never right
+  if user == "" or user:find("%z") or pass:find("%z") or #user + #pass > 480 then return false end
   local unistd = require("posix.unistd")
   local wait = require("posix.sys.wait")
   local r, w = unistd.pipe()
@@ -262,6 +263,7 @@ function M:check(req, path)
     local ok, err = self:checkpassword(user, pass)
     if ok == nil then return nil, 503, "authentication not available: " .. tostring(err) end
     if not ok then
+      req.auth_failed = "user " .. user
       sleep_ms(self.fail_delay_ms)
       return refuse("wrong user or password")
     end
@@ -285,6 +287,7 @@ function M:check(req, path)
         return true
       end
     end
+    req.auth_failed = "a token"
     sleep_ms(self.fail_delay_ms)
     return refuse("invalid or expired token")
   end
@@ -302,6 +305,7 @@ function M:login(req, params)
     return 503, { ok = false, error = { kind = "failed", message = "authentication not available: " .. tostring(err) } }
   end
   if not ok then
+    req.auth_failed = "user " .. user
     sleep_ms(self.fail_delay_ms)
     return 401, { ok = false, error = { kind = "unauthorized", message = "wrong user or password" } }
   end

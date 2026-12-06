@@ -124,7 +124,10 @@ local USAGE_API = [[
                               bmcli-api); loglevel: default notice (info: a
                               line per request); config: api_listen=,
                               api_log=, api_log_level=, api_tokens_file=,
-                              api_auth_cmd=, api_cookie_secure=]]
+                              api_auth_cmd=, api_cookie_secure=,
+                              api_max_conn= (16 TCP requests at once),
+                              api_max_fail= (10 failed logins per address
+                              and minute, then 429 for that minute)]]
 
 local USAGE_CLIENT = [[
 When an API server answers on $BMCLI_RUN_DIR/api.sock (bmcli api start,
@@ -905,13 +908,25 @@ function apicmd.start(argv, i, ctx)
     sessions_dir = run_dir .. "/sessions",
     cookie_secure = secure == "yes",
   })
+  -- TCP limits: requests at once, failed logins per address and minute
+  local limits = {}
+  for k, env_name in pairs({ max_conn = "BMCLI_API_MAX_CONN", max_fail = "BMCLI_API_MAX_FAIL" }) do
+    local v = config.get(conf, "api_" .. k, env_name, "")
+    if v ~= "" then
+      limits[k] = tonumber(v)
+      if math.type(limits[k]) ~= "integer" or limits[k] < 1 then
+        return err(string.format("api_%s=%s: expected a number from 1", k, v))
+      end
+    end
+  end
   local stat = require("posix.sys.stat")
   local tst = stat.stat(A.tokens_file)
   if tst and (tst.st_mode & tonumber("077", 8)) ~= 0 then
     slog:warning("api: %s is readable by others (chmod 600)", A.tokens_file)
   end
   for _, s in ipairs(o.listen) do
-    if not s:find("^unix:") and not require("posix.unistd").access(A.auth_cmd[1], "x") then
+    -- a command without a path is looked up in PATH by the server, not here
+    if not s:find("^unix:") and A.auth_cmd[1]:find("/") and not require("posix.unistd").access(A.auth_cmd[1], "x") then
       slog:warning("api: %s missing, logins over %s refused (503)", A.auth_cmd[1], s)
     end
   end
@@ -958,7 +973,8 @@ function apicmd.start(argv, i, ctx)
   end
   require("posix.stdlib").setenv("BMCLI_API_REEXEC", nil)
   while true do
-    local r, e = api.run({ listen = o.listen, log = slog, env = env })
+    local r, e = api.run({ listen = o.listen, log = slog, env = env, max_conn = limits.max_conn,
+      max_fail = limits.max_fail })
     if r ~= "reexec" then return r, e end
     local why = reexec()
     slog:err("api: executing itself failed (%s), serving on", why)

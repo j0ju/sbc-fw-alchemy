@@ -644,19 +644,40 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - Lab pitfall: overlay copies "same as the image" left by a test hide the
   next image's version of that file (tp25 conf.d/bmc, shadow): after a
   test, set such files back after the next update too (`cat /rom/F > /F`).
-- TODO pentest of the API (before it listens on TCP outside the lab):
-  auth bypass (unix vs TCP peer, /v1/login, /v1/logout, scope prefixes,
-  "/v1" open to every token, path normalisation: trailing "/", "//",
-  "%2f", ".."); session token in the cookie as a path (only 64 hex);
-  HTTP parsing (http.lua: Content-Length, no Transfer-Encoding, header
-  and body limits, slow clients, 100-continue, pipelining); DoS: a fork
-  per connection without a limit, a long action holding the lock; brute
-  force (fail_delay_ms is per request process, no lockout, no rate
-  limit); the PAM helper (fd 3 input, 512 bytes, NUL handling, runs as
-  root); static tokens (plain text, file mode, compare time); CSRF and
-  cookie flags behind the TLS proxy (SameSite=Strict, Secure); JSON
-  (deep nesting, huge numbers, cjson errors); log injection (newlines in
-  user names or paths in the access line, syslog).
+- Pentest, basic, of the core (12/2026, branch bmcli-api/12b-pentest; a
+  mock server over TCP, raw socket probes: scratch script, not kept).
+  Held: scopes against `..`, `%2e%2e`, `%2f`, `//`, `%00`, `;`, case,
+  trailing `/` (exact route lookup after the check, both on the same
+  decoded path); session token only 64 hex (no path in the cookie or
+  Bearer); token compare constant time; NUL in user/password refused; POST
+  only with `application/json` (text/plain, form, `jsonx` 415: no CSRF by a
+  form), GET never switches, no CORS; JSON depth (cjson 1000), arrays,
+  strings, unknown fields 400; nodes validated (inf, 3.5, -1, `3;id`);
+  Transfer-Encoding 501, duplicate Content-Length 400, body 413, head 431,
+  10 s timeout for junk and TLS hellos, pipelining ignored; the access line
+  uses the raw target (no CR/LF). Fixed: (1) `delay`/`timeout` without a
+  limit (1e999 = inf, 1e9 s): the board lock held for decades by a
+  `node` token; now 0..3600 s in actions.power (CLI too) and finite in
+  api.lua. (2) No limit on request processes (fork per connection, 3 MB
+  RSS each, idle ones live 10 s: OOM on the 116 MB BMC) and brute force
+  in parallel (40 guesses in 1 s, fail delay per process): TCP only,
+  `api_max_conn` 16 (503 at once, no fork, half closed and closed 1 s
+  later: closing with the request unread resets it), `api_max_fail` 10
+  per address and minute (the request process exits 3 on wrong
+  credentials, the server counts), then 429. (3) Failed logins only an
+  info access line without the name: now a warning with peer and name
+  (control characters replaced). (4) Content-Length took `0x10`, `1e3`;
+  the 16 KiB head limit could be passed by one read. (5) user+password
+  over 480 bytes went to the helper (512 byte buffer, exit 2 -> 503, no
+  delay, not counted): now refused as wrong. Open: who may log in (every
+  PAM user, root too: restrict in /etc/pam.d/bmcli-api, user decision);
+  slowloris: 16 idle connections block TCP for 10 s at a time (unix
+  socket unaffected); the lockout hits every client behind one address;
+  TLS only by a proxy (then the limits see the proxy's address: needs
+  X-Forwarded-For handling or limits in the proxy); static tokens in
+  plain text; a long action holds the lock (by design, `busy` 409 for the
+  others); internal error messages name Lua file paths (to logged in
+  clients only).
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),

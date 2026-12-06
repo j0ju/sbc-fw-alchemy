@@ -197,9 +197,20 @@ end
 
 --- power ---
 
+-- the longest delay or timeout a request may ask for: the board lock is
+-- held for that long (an API caller could hold it for years otherwise)
+A.MAX_WAIT_MS = 3600 * 1000
+
 -- req.action: on, off, reset (req.delay_ms), shutdown (req.timeout_ms)
 function A.power(ctx, req, each)
   local a = req.action
+  for _, k in ipairs({ "delay_ms", "timeout_ms" }) do
+    local v = req[k]
+    if v ~= nil and (math.type(v) ~= "integer" or v < 0 or v > A.MAX_WAIT_MS) then
+      return err(string.format("power %s: %s: expected 0 to %d seconds", tostring(a), k:gsub("_ms$", ""),
+        A.MAX_WAIT_MS // 1000))
+    end
+  end
   local fn
   if a == "on" or a == "off" then
     fn = function(n) return ctx.ops:power_set(n, a) end

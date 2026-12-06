@@ -298,7 +298,10 @@ function api.handle(req, env)
   for _, w in ipairs(route.seconds or {}) do
     if params[w] ~= nil then
       local sec = tonumber(params[w])
-      if not sec or sec < 0 then return fail(400, "usage", w .. ": expected seconds") end
+      -- finite, not negative; the upper limit is the action's (MAX_WAIT_MS)
+      if not sec or sec ~= sec or sec < 0 or sec == math.huge or sec > 1e9 then
+        return fail(400, "usage", w .. ": expected seconds")
+      end
       areq[w .. "_ms"] = math.floor(sec * 1000)
     end
   end
@@ -408,6 +411,10 @@ local function connection(fd, peer, opts)
     end
     status, user = s, req.user or "-"
     http.write_response(fd, s, h, b)
+    if req.auth_failed then
+      -- control characters out: the name is the client's
+      opts.log:warning("api: failed login from %s as %s", peer, (req.auth_failed:gsub("%c", "?")))
+    end
   elseif st then
     http.write_response(fd, st, { ["content-type"] = "application/json" },
       api.encode({ ok = false, error = { kind = "usage", message = msg } }) .. "\n")
@@ -416,12 +423,36 @@ local function connection(fd, peer, opts)
     opts.log:info("%s %s %s %d %s %dms", peer, req and req.method or "-", req and req.target or "-",
       status, user, http.now_ms() - t0)
   end
+  return req and req.auth_failed and api.EXIT_AUTH_FAILED or 0
+end
+
+-- the exit code of a request process whose credentials were wrong: the
+-- server counts them per address
+api.EXIT_AUTH_FAILED = 3
+-- TCP limits: requests at once; failed logins per address and minute, then
+-- 429 for the rest of that minute (the local unix socket has none)
+api.MAX_CONN = 16
+api.MAX_FAIL = 10
+api.FAIL_WINDOW_S = 60
+
+-- a short answer without a fork (limits); closing at once with the
+-- client's request unread would reset the connection and lose the answer:
+-- half closed now (the client reads to EOF), closed by the caller later
+local function refuse_now(fd, status, msg)
+  http.write_response(fd, status, { ["content-type"] = "application/json", ["retry-after"] = "60" },
+    api.encode({ ok = false, error = { kind = "busy", message = msg } }) .. "\n")
+  socket.shutdown(fd, socket.SHUT_WR)
+end
+
+local function peer_host(addr)
+  return addr and addr.addr and tostring(addr.addr) or "-"
 end
 
 -- serves the listener fds until SIGTERM or SIGINT (returns true) or SIGUSR1
 -- (returns "reexec": the caller execs itself again). opts: handle(req) ->
 -- status, headers, body; log (bmcli.log logger: access lines at info);
--- unix (paths to remove at the end); timeout_ms, max_body; on_ready()
+-- unix (paths to remove at the end); timeout_ms, max_body; on_ready();
+-- max_conn, max_fail (TCP, default api.MAX_CONN, api.MAX_FAIL)
 function api.serve(fds, opts)
   local poll = require("posix.poll")
   local signal = require("posix.signal")
@@ -433,14 +464,61 @@ function api.serve(fds, opts)
   signal.signal(signal.SIGPIPE, signal.SIG_IGN)
   local pfds = {}
   for _, fd in ipairs(fds) do pfds[fd] = { events = { IN = true } } end
+  local max_conn, max_fail = opts.max_conn or api.MAX_CONN, opts.max_fail or api.MAX_FAIL
+  local children, tcp_children = {}, 0 -- pid -> host (nil for unix)
+  local fails, warned = {}, {}          -- host -> { times }, host -> until
+  local closing = {}                     -- refused: { fd, at }, closed 1 s later (64 at most)
+  local function refused(fd)
+    closing[#closing + 1] = { fd = fd, at = os.time() + 1 }
+    if #closing > 64 then unistd.close(table.remove(closing, 1).fd) end
+  end
+  local function recent(host)
+    local t, keep = os.time(), {}
+    for _, x in ipairs(fails[host] or {}) do
+      if x + api.FAIL_WINDOW_S > t then keep[#keep + 1] = x end
+    end
+    fails[host] = #keep > 0 and keep or nil
+    return #keep
+  end
   if opts.on_ready then opts.on_ready() end
   while not stop do
     local n = poll.poll(pfds, 1000)
     if stop then break end
+    while closing[1] and closing[1].at <= os.time() do unistd.close(table.remove(closing, 1).fd) end
+    -- reap the finished request processes first: they count no more
+    while true do
+      local pid, how, code = wait.wait(-1, wait.WNOHANG)
+      if not pid or pid == 0 then break end
+      local host = children[pid]
+      if host then
+        tcp_children = tcp_children - 1
+        if how == "exited" and code == api.EXIT_AUTH_FAILED then
+          recent(host)
+          fails[host] = fails[host] or {}
+          table.insert(fails[host], os.time())
+        end
+      end
+      children[pid] = nil
+    end
     if n and n > 0 then
       for fd, p in pairs(pfds) do
         if p.revents and p.revents.IN then
           local cfd, addr = socket.accept(fd)
+          local host = addr and addr.family ~= socket.AF_UNIX and peer_host(addr) or nil
+          if cfd and host and recent(host) >= max_fail then
+            if (warned[host] or 0) < os.time() then
+              opts.log:warning("api: %s: %d failed logins within %ds, refused for now", host, max_fail,
+                api.FAIL_WINDOW_S)
+              warned[host] = os.time() + api.FAIL_WINDOW_S
+            end
+            refuse_now(cfd, 429, "too many failed logins, try again later")
+            refused(cfd)
+            cfd = nil
+          elseif cfd and host and tcp_children >= max_conn then
+            refuse_now(cfd, 503, "too many requests at once, try again")
+            refused(cfd)
+            cfd = nil
+          end
           if cfd then
             local pid = unistd.fork()
             if pid == 0 then
@@ -451,21 +529,22 @@ function api.serve(fds, opts)
               local ok, e = pcall(connection, cfd, peer_name(addr), opts)
               if not ok then opts.log:err("connection: %s", tostring(e)) end
               unistd.close(cfd)
-              unistd._exit(0)
+              unistd._exit(ok and e or 0)
             end
             unistd.close(cfd)
-            if not pid then opts.log:err("fork failed") end
+            if not pid then
+              opts.log:err("fork failed")
+            else
+              children[pid] = host or false
+              if host then tcp_children = tcp_children + 1 end
+            end
           end
         end
       end
     end
-    -- reap the finished request processes
-    while true do
-      local pid = wait.wait(-1, wait.WNOHANG)
-      if not pid or pid == 0 then break end
-    end
   end
   for _, fd in ipairs(fds) do unistd.close(fd) end
+  for _, c in ipairs(closing) do unistd.close(c.fd) end
   for _, p in ipairs(opts.unix or {}) do os.remove(p) end
   return reexec and "reexec" or true
 end
@@ -502,7 +581,7 @@ function api.run(o)
   end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
   local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
-    on_ready = o.on_ready })
+    on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail })
   if r == "reexec" then
     o.log:notice("api: SIGUSR1, executing itself again")
     return "reexec"

@@ -146,6 +146,36 @@ rc, out = sh("lua5.4 " .. bmcli .. " api start listen unix:" .. sock)
 check(rc == 2 and out:find("no socket") and exists(sock), "plain file at the socket path kept")
 os.remove(sock)
 
+-- TCP limits: requests at once (503), failed logins per address (429)
+local lport = port + 1
+local lenv = string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_CONN=1 BMCLI_API_MAX_FAIL=2", tokens)
+pid, errf = start(string.format("nosync listen 127.0.0.1:%d", lport), lenv)
+check(wait_for(function() return tcp(lport, "GET", "/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+  "limits: server up")
+-- an idle connection holds the one request slot (until its 10 s timeout);
+-- first the request process of the last check ends
+os.execute("sleep 0.3")
+local idle = assert(socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0))
+assert(socket.connect(idle, { family = socket.AF_INET, addr = "127.0.0.1", port = lport }))
+os.execute("sleep 0.3")
+local st503 = tcp(lport, "GET", "/v1", { authorization = "Bearer tok-apistart-1" })
+check(st503 == 503, "limits: max_conn reached: 503 at once (got " .. tostring(st503) .. ")")
+unistd.close(idle)
+check(wait_for(function() return tcp(lport, "GET", "/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+  "limits: the slot free again: 200")
+-- max_conn is 1: after each answer the request process needs a moment to end
+os.execute("sleep 0.3")
+check(tcp(lport, "GET", "/v1/node", { authorization = "Bearer wrong-1" }) == 401, "limits: wrong token 401")
+os.execute("sleep 0.3")
+check(tcp(lport, "GET", "/v1/node", { authorization = "Bearer wrong-2" }) == 401, "limits: wrong token 401 again")
+os.execute("sleep 0.3")
+local st429, a429 = tcp(lport, "GET", "/v1/node", { authorization = "Bearer tok-apistart-1" })
+check(st429 == 429 and a429 and a429.error.kind == "busy", "limits: max_fail reached: 429, a good token too")
+stop(pid)
+log = read(errf)
+check(log:find("W: api: failed login from 127.0.0.1:%d+ as a token"), "limits: failed login warned")
+check(log:find("W: api: 127.0.0.1: 2 failed logins within 60s, refused for now", 1, true), "limits: lockout warned")
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 

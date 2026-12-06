@@ -1435,6 +1435,14 @@ node power off all'
     fi
   done
 
+  #--- delay and timeout limited: the board lock is held that long
+  fresh "$BMCLI_BOARD"
+  run 1 node power reset delay 3601 1
+  expect "delay: expected 0 to 3600 seconds"
+  run 1 node power shutdown timeout 1e9 1
+  expect "timeout: expected 0 to 3600 seconds"
+  run 0 -n node power reset delay 3600 1
+
   #--- state not writable (read-only overlay): the switch counts, a warning
   fresh "$BMCLI_BOARD"
   : > "$tmp/ro"

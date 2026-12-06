@@ -660,6 +660,17 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     paths below its scopes (`node` = `/v1/node` and below, `board`,
     `metrics` = `/metrics`, `*` all; `/v1`, the route list, always), 403
     for the others.
+- Limits over TCP (the unix socket has none): at most `api_max_conn=`
+  (16) requests at once, more get 503 at once; an address with
+  `api_max_fail=` (10) failed logins within 60 s gets 429 for the rest of
+  that minute (`W: api: ADDR: 10 failed logins within 60s, refused for
+  now`). Every failed login is a warning (`W: api: failed login from
+  ADDR:PORT as user NAME` or `as a token`). `delay` and `timeout` take 0 to
+  3600 s (the board lock is held that long).
+- Who may log in: every local user PAM accepts (`pam_unix`), root too.
+  Before a TCP listener leaves the lab, restrict that in
+  `/etc/pam.d/bmcli-api` (eg. `auth required pam_succeed_if.so user ingroup
+  GROUP` first) and give root no well known password.
 
 ```
 # curl -s --unix-socket /run/bmcli/api.sock http://bmc/v1/node/power?nodes=3

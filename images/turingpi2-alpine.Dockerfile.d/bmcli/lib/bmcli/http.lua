@@ -15,7 +15,7 @@ M.REASONS = {
   [401] = "Unauthorized", [403] = "Forbidden", [404] = "Not Found",
   [405] = "Method Not Allowed", [408] = "Request Timeout", [409] = "Conflict",
   [411] = "Length Required", [413] = "Content Too Large", [415] = "Unsupported Media Type",
-  [422] = "Unprocessable Content", [431] = "Request Header Fields Too Large",
+  [422] = "Unprocessable Content", [429] = "Too Many Requests", [431] = "Request Header Fields Too Large",
   [500] = "Internal Server Error", [501] = "Not Implemented", [503] = "Service Unavailable",
 }
 
@@ -108,6 +108,7 @@ function M.read_request(fd, opts)
     return nil, nil, why -- closed: nothing to answer
   end
   local s, e = head_end(buf)
+  if s > (opts.max_header or 16384) then return nil, 431, "request head too large" end
   local start, headers = parse_head(buf:sub(1, s - 1))
   local rest = buf:sub(e + 1)
   if not start or not headers then return nil, 400, "malformed header" end
@@ -117,8 +118,10 @@ function M.read_request(fd, opts)
   local req = { method = method, target = target, path = decode(path), query = M.parse_query(q),
     version = version, headers = headers, body = "" }
   if headers["transfer-encoding"] then return nil, 501, "transfer-encoding not supported, send Content-Length" end
-  local len = tonumber(headers["content-length"] or "0")
-  if not len or len < 0 then return nil, 400, "bad Content-Length" end
+  -- digits only (Lua's tonumber takes "0x10", "1e3")
+  local cl = headers["content-length"] or "0"
+  local len = cl:find("^%d+$") and #cl <= 12 and tonumber(cl) or nil
+  if not len then return nil, 400, "bad Content-Length" end
   if len > (opts.max_body or 65536) then return nil, 413, "body too large" end
   if len > #rest and (headers.expect or ""):lower() == "100-continue" then
     M.send_all(fd, "HTTP/1.1 100 Continue\r\n\r\n")
