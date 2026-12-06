@@ -521,13 +521,28 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - Steps: (1) these notes; (2) DONE (12/2026, mock tests only) `log.lua`,
   cli.lua and ops output through it (changes now `N:`, `-v` also shows
   the waits); (2b) DONE (12/2026, mock tests only) actions.lua, cli.lua
-  renders, error kinds in ops; (3) DONE (12/2026) board lock; (4) `api.lua`: listeners, HTTP, router, JSON;
+  renders, error kinds in ops; (3) DONE (12/2026) board lock;
+  (4) DONE (12/2026) `api.lua`, `http.lua`, see "API server" below; (4) `api.lua`: listeners, HTTP, router, JSON;
   (5) auth: checkpassword, sessions, static tokens; (6) `api start`, socket
   handling, `BMC_MODE=api`; (7) client backend; (8) `/metrics`; (9) tests
   on the mock (existing cases once more through the client, same output;
   409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
   `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
   `update-rc`; (11) hardware v2.4 and v2.5; (12) docs; (13) web UI.
+- API server (step 4, 12/2026): `http.lua` (HTTP subset over a luaposix
+  fd: Content-Length only, `Expect: 100-continue` answered, 16 KiB head,
+  64 KiB body, 10 s), `api.lua`: `api.routes(cli.commands)` from the `API`
+  marks of the command tables (method, `call` into actions.lua, `req`,
+  `seconds`, `fields`; `status` also on the table's path), `api.handle(req,
+  env)` (a fresh ctx per request via `env.context`, its log collected into
+  the answer at info, unknown fields 400, POST only with
+  `application/json` 415), `api.listen`/`api.serve` (fork per connection,
+  access line at info: peer, method, target, status, user, ms; SIGTERM
+  removes the unix sockets). JSON: cjson only decodes (numbers come as
+  floats: `parse_nodes` takes 2.0), encoding is our own (cjson 2.1.0
+  writes empty tables as {}, no array mark): empty -> [], node maps ->
+  objects, keys sorted. Tested on a v2.4 board by a Lua snippet (no `api
+  start` yet): GET /v1, node status, power on/off 3, 422 for msd 1,3.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),

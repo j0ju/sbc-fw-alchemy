@@ -106,6 +106,16 @@ for BMCLI_BOARD in v2_4 v2_5; do
   [ -n "$VERBOSE" ] && cat "$tmp/out"
   fresh "$BMCLI_BOARD"
 
+  #--- api.lua: routes, answers, serve on a unix socket (needs cjson, luaposix)
+  if "$LUA" -e 'require("cjson"); require("posix.sys.socket")' 2> /dev/null; then
+    current="tests/api.lua [$BMCLI_BOARD]"
+    if "$LUA" "$tests_dir/api.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+    [ -n "$VERBOSE" ] && cat "$tmp/out"
+    fresh "$BMCLI_BOARD"
+  else
+    echo "skip: api tests, no lua5.4-cjson or luaposix"
+  fi
+
   #--- status
   run 0 board
   expect "board: $BMCLI_BOARD"

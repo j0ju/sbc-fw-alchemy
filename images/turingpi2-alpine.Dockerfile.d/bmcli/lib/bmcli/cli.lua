@@ -740,6 +740,39 @@ end
 boardcmd.ARGS = { restore = { "stagger" } }
 boardcmd.VALUES = { stagger = true }
 
+-- what the REST API exposes, api.lua builds its routes from these: per
+-- action the HTTP method, the actions.lua function (call), fixed request
+-- fields (req), DATA words in seconds (seconds: <word>_ms in the request),
+-- fields passed on as they are (fields). "status" also answers on the
+-- table's own path (/v1/node/power). Not listed, CLI only: board save,
+-- flush, restore, sync; inventory up (= refresh).
+local GET_STATUS = { method = "GET", call = "status" }
+node.API = { status = GET_STATUS }
+power.API = {
+  status = GET_STATUS,
+  on = { method = "POST", call = "power", req = { action = "on" } },
+  off = { method = "POST", call = "power", req = { action = "off" } },
+  reset = { method = "POST", call = "power", req = { action = "reset" }, seconds = { "delay" } },
+  shutdown = { method = "POST", call = "power", req = { action = "shutdown" }, seconds = { "timeout" } },
+}
+msd.API = {
+  status = GET_STATUS,
+  start = { method = "POST", call = "msd_start" },
+  stop = { method = "POST", call = "msd_stop" },
+}
+usb.API = {
+  status = GET_STATUS,
+  route = { method = "POST", call = "usb_route", fields = { "target" } },
+  release = { method = "POST", call = "usb_release" },
+}
+inventory.API = {
+  status = { method = "GET", call = "inventory_list" },
+  list = { method = "GET", call = "inventory_list" },
+  show = { method = "GET", call = "inventory_show" },
+  refresh = { method = "POST", call = "inventory_refresh" },
+}
+boardcmd.API = { status = { method = "GET", call = "board_status" } }
+
 local function help(_, _, ctx)
   out("%s", usage(ctx and ctx.prog or "bmcli"))
   return true
@@ -878,9 +911,10 @@ end
 
 --- context ---
 
--- fills ctx (dry, verbose as given) for a run of actions: ctx.ops (HAL and
--- board: the environment, else the config file, else linux and detected),
--- ctx.log (M.logger); prog: the name for syslog. Returns ctx | nil, err
+-- fills ctx (dry, verbose, dry_out as given) for a run of actions: ctx.ops
+-- (HAL and board: the environment, else the config file, else linux and
+-- detected), ctx.log (ctx.logger(conf, hal_name, prog, verbose) if given,
+-- else M.logger); prog: the name for syslog. Returns ctx | nil, err
 function M.context(ctx, prog)
   local conf, cerr = config.load()
   if not conf then return nil, cerr end
@@ -895,9 +929,10 @@ function M.context(ctx, prog)
   local forced, bsrc = config.get(conf, "board", "BMCLI_BOARD", nil)
   local profile, perr = board.detect(hal, forced or "", bsrc)
   if not profile then return nil, perr end
-  if ctx.dry then hal = require("bmcli.hal.dryrun")(hal) end
+  -- dry run: the changes it would make to stdout, or to ctx.dry_out(line)
+  if ctx.dry then hal = require("bmcli.hal.dryrun")(hal, ctx.dry_out) end
   ctx.ops = ops_mod.new(hal, profile)
-  local lg, lerr = M.logger(conf, hal_name, prog or "bmcli", ctx.verbose)
+  local lg, lerr = (ctx.logger or M.logger)(conf, hal_name, prog or "bmcli", ctx.verbose)
   if not lg then return nil, lerr end
   ctx.log, ctx.ops.log = lg, lg
   -- how long a switching command waits for the board lock (actions.lua)

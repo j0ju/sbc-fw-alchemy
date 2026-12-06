@@ -1,0 +1,393 @@
+-- LICENSE: GPL v2, see LICENSE
+-- (C) 2026 Joerg Jungermann
+--
+-- The REST API server: routes from the API marks of the command tables
+-- (cli.lua), requests to actions.lua, results as JSON.
+--  * api.handle(req, env): one parsed request -> status, headers, body;
+--    no sockets, testable as it is
+--  * api.listen(spec), api.serve(fds, opts): the listeners (unix socket,
+--    TCP), one forked process per connection (Connection: close)
+--
+-- Answers: { ok, result, log = { { level, message } }, error = { kind,
+-- message, ... } }; the HTTP status from the error kind (api.STATUS). A
+-- request: GET with a query (?nodes=1,3), POST with a JSON object
+-- (Content-Type: application/json, {"nodes":[1,3],"delay":2}); query
+-- and body fields mix, the body wins. dry=1|true: a dry run, the changes
+-- it would make in log.
+
+local actions = require("bmcli.actions")
+local http = require("bmcli.http")
+local logm = require("bmcli.log")
+
+local api = {}
+
+api.STATUS = { usage = 400, unsupported = 422, busy = 409, state = 409, notfound = 404, failed = 500 }
+
+--- routes ---
+
+-- { [path] = { path, method, call, req, seconds, fields } } from the API
+-- marks of the command tables, under /v1
+function api.routes(commands)
+  local routes = {}
+  local function walk(t, path)
+    if type(t.API) == "table" then
+      for action, spec in pairs(t.API) do
+        local function add(p)
+          routes[p] = { path = p, method = spec.method, call = spec.call, req = spec.req,
+            seconds = spec.seconds, fields = spec.fields }
+        end
+        add(path .. "/" .. action)
+        if action == "status" then add(path) end
+      end
+    end
+    for k, v in pairs(t) do
+      if type(k) == "string" and k:find("^%l") and type(v) == "table" then walk(v, path .. "/" .. k) end
+    end
+  end
+  walk(commands, "/v1")
+  return routes
+end
+
+--- JSON ---
+
+local cjson_ok, cjson = pcall(require, "cjson")
+
+-- plain data as JSON. Our own encoder: cjson 2.1.0 writes every empty
+-- table as {} and has no way to mark an array. Here an empty table is []
+-- (most are lists: log, actions, missing; [] does no harm where an object
+-- is expected), tables with keys 1..n are arrays, every other table an
+-- object with string keys, sorted (node maps like { [1] = ..., [3] = ... }
+-- become { "1": ..., "3": ... }). NaN and infinity: null.
+local ESC = { ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f", ["\n"] = "\\n",
+  ["\r"] = "\\r", ["\t"] = "\\t" }
+local function encode(v, out)
+  local t = type(v)
+  if v == nil then
+    out[#out + 1] = "null"
+  elseif t == "boolean" then
+    out[#out + 1] = tostring(v)
+  elseif t == "number" then
+    if v ~= v or v == math.huge or v == -math.huge then
+      out[#out + 1] = "null"
+    elseif math.type(v) == "integer" then
+      out[#out + 1] = tostring(v)
+    else
+      out[#out + 1] = string.format("%.14g", v)
+    end
+  elseif t == "string" then
+    out[#out + 1] = '"' .. v:gsub('[%c"\\]', function(c)
+      return ESC[c] or string.format("\\u%04x", c:byte())
+    end) .. '"'
+  elseif t == "table" then
+    local n, ints = 0, true
+    for k in pairs(v) do
+      n = n + 1
+      if math.type(k) ~= "integer" or k < 1 then ints = false end
+    end
+    if n == 0 then
+      out[#out + 1] = "[]"
+    elseif ints and #v == n then
+      out[#out + 1] = "["
+      for i = 1, n do
+        if i > 1 then out[#out + 1] = "," end
+        encode(v[i], out)
+      end
+      out[#out + 1] = "]"
+    else
+      local keys = {}
+      for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+      table.sort(keys)
+      local byname = {}
+      for k, x in pairs(v) do byname[tostring(k)] = x end
+      out[#out + 1] = "{"
+      for i, k in ipairs(keys) do
+        if i > 1 then out[#out + 1] = "," end
+        encode(k, out)
+        out[#out + 1] = ":"
+        encode(byname[k], out)
+      end
+      out[#out + 1] = "}"
+    end
+  else
+    error("JSON: cannot encode a " .. t)
+  end
+end
+
+function api.encode(v)
+  local out = {}
+  encode(v, out)
+  return table.concat(out)
+end
+
+-- cjson.null -> nil, recursively
+local function denull(v)
+  if v == cjson.null then return nil end
+  if type(v) ~= "table" then return v end
+  for k, x in pairs(v) do v[k] = denull(x) end
+  return v
+end
+
+function api.decode(s)
+  local ok, v = pcall(cjson.decode, s)
+  if not ok then return nil, tostring(v) end
+  return denull(v)
+end
+
+--- one request ---
+
+local function answer(status, obj, headers)
+  local h = { ["content-type"] = "application/json" }
+  for k, v in pairs(headers or {}) do h[k] = v end
+  return status, h, api.encode(obj) .. "\n"
+end
+
+local function fail(status, kind, msg, extra)
+  local e = { kind = kind, message = msg }
+  for k, v in pairs(extra or {}) do e[k] = v end
+  return answer(status, { ok = false, error = e })
+end
+
+-- GET /v1: the routes and the board's limits
+local function describe(env)
+  local ctx, cerr = env.context({})
+  if not ctx then return fail(500, "failed", cerr and cerr.errmsg or "no context") end
+  local p = ctx.ops.p
+  local list = {}
+  for path, r in pairs(env.routes) do
+    local x = { path = path, method = r.method, seconds = r.seconds, fields = r.fields }
+    list[#list + 1] = x
+  end
+  table.sort(list, function(a, b) return a.path < b.path end)
+  local u = p.usb or {}
+  return answer(200, { ok = true, result = {
+    board = p.name, model = p.model, nodes = p.nodes,
+    limits = { msd_max = u.msd_max or (p.usb and 1) or 0, mux = u.mux and true or false,
+      hub = u.hub and true or false },
+    routes = list,
+  } })
+end
+
+local function truthy(v) return v == true or v == "1" or v == "true" or v == "yes" end
+
+-- env: routes (api.routes), context(opts) -> ctx | nil, err (a fresh ctx
+-- per request; opts: dry, dry_out), auth(req) -> true | nil, status, msg
+-- (default: allowed). Sets req.user if auth says who.
+-- returns status, headers, body
+function api.handle(req, env)
+  if not cjson_ok then return 500, { ["content-type"] = "text/plain" }, "lua5.4-cjson is missing\n" end
+  local path = req.path:gsub("/+$", "")
+  if env.auth then
+    local ok, st, msg, hdr = env.auth(req)
+    if not ok then
+      local s, h, b = fail(st or 401, st == 403 and "forbidden" or "unauthorized", msg or "authentication required")
+      for k, v in pairs(hdr or {}) do h[k] = v end
+      return s, h, b
+    end
+  end
+  if path == "/v1" then
+    if req.method ~= "GET" then return fail(405, "usage", "use GET", nil) end
+    return describe(env)
+  end
+  local route = env.routes[path]
+  if not route then return fail(404, "notfound", "no such resource: " .. req.path) end
+  if req.method ~= route.method then
+    local s, h, b = fail(405, "usage", string.format("%s %s: use %s", req.method, path, route.method))
+    h.allow = route.method
+    return s, h, b
+  end
+
+  -- the fields: query, then the JSON body
+  local params = {}
+  for k, v in pairs(req.query or {}) do params[k] = v end
+  if route.method == "POST" then
+    local ctype = ((req.headers or {})["content-type"] or ""):match("^%s*([^;%s]*)"):lower()
+    if ctype ~= "application/json" then
+      return fail(415, "usage", "send Content-Type: application/json")
+    end
+    if req.body and req.body:find("%S") then
+      local body, derr = api.decode(req.body)
+      if body == nil and derr then return fail(400, "usage", "JSON: " .. derr) end
+      if type(body) ~= "table" or (#body > 0) then return fail(400, "usage", "JSON: expected an object") end
+      for k, v in pairs(body) do params[k] = v end
+    end
+  end
+  local known = { nodes = true, dry = true }
+  for _, w in ipairs(route.seconds or {}) do known[w] = true end
+  for _, f in ipairs(route.fields or {}) do known[f] = true end
+  for k in pairs(params) do
+    if not known[k] then return fail(400, "usage", string.format("unknown field '%s'", tostring(k))) end
+  end
+
+  -- a fresh context, its log collected for the answer
+  local collected = {}
+  local dry = truthy(params.dry)
+  local ctx, cerr = env.context({ dry = dry, dry_out = function(line)
+    collected[#collected + 1] = { level = "info", message = line }
+  end })
+  if not ctx then return fail(500, "failed", cerr and cerr.errmsg or "no context") end
+  ctx.log:add({ name = "answer", level = logm.SEVERITIES.info, write = function(sev, msg)
+    collected[#collected + 1] = { level = logm.NAMES[sev], message = msg }
+  end })
+
+  -- the request of the action
+  local areq = {}
+  for k, v in pairs(route.req or {}) do areq[k] = v end
+  if params.nodes ~= nil then
+    local list, ne = actions.parse_nodes(params.nodes, ctx.ops.p.nodes)
+    if not list then return fail(400, "usage", ne.errmsg) end
+    areq.nodes = list
+  end
+  for _, w in ipairs(route.seconds or {}) do
+    if params[w] ~= nil then
+      local sec = tonumber(params[w])
+      if not sec or sec < 0 then return fail(400, "usage", w .. ": expected seconds") end
+      areq[w .. "_ms"] = math.floor(sec * 1000)
+    end
+  end
+  for _, f in ipairs(route.fields or {}) do areq[f] = params[f] end
+
+  local ok, res, ae = pcall(actions[route.call], ctx, areq)
+  if not ok then
+    ctx.log:err("internal error: %s", tostring(res))
+    return fail(500, "failed", "internal error: " .. tostring(res))
+  end
+  if ae then
+    local kind = actions.kind(ae)
+    return answer(api.STATUS[kind] or 500, { ok = false, result = res, log = collected,
+      error = { kind = kind, message = ae.errmsg, limit = ae.limit, holder = ae.holder } })
+  end
+  return answer(200, { ok = true, result = res, log = collected })
+end
+
+--- listeners ---
+
+local socket = require("posix.sys.socket")
+local unistd = require("posix.unistd")
+
+-- "unix:/run/bmcli/api.sock", "[::]:8080", "0.0.0.0:8080", ":8080" (all
+-- addresses) -> { unix = path } | { host, port } | nil, err
+function api.parse_listen(s)
+  local p = s:match("^unix:(.+)$")
+  if p then return { unix = p } end
+  local h, port = s:match("^%[([^%]]*)%]:(%d+)$")
+  if not h then h, port = s:match("^([^:]*):(%d+)$") end
+  if not port or tonumber(port) > 65535 then
+    return nil, { errmsg = "listen: expected unix:PATH, ADDR:PORT, [ADDR6]:PORT or :PORT, got '" .. s .. "'",
+      exitcode = 1, kind = "usage" }
+  end
+  return { host = (h ~= "" and h or "::"), port = tonumber(port) }
+end
+
+-- spec (api.parse_listen) -> fd | nil, err; a unix socket gets mode
+-- spec.mode (default 0600); it must not exist (see api.unix_free)
+function api.listen(spec)
+  local function e(m) return nil, { errmsg = "listen: " .. m, exitcode = 2, kind = "failed" } end
+  if spec.unix then
+    local fd, se = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+    if not fd then return e(tostring(se)) end
+    local ok, be = socket.bind(fd, { family = socket.AF_UNIX, path = spec.unix })
+    if not ok then unistd.close(fd); return e(spec.unix .. ": " .. tostring(be)) end
+    require("posix.sys.stat").chmod(spec.unix, spec.mode or tonumber("600", 8))
+    local lok, le = socket.listen(fd, 16)
+    if not lok then unistd.close(fd); return e(tostring(le)) end
+    return fd
+  end
+  local addrs, ge = socket.getaddrinfo(spec.host, tostring(spec.port),
+    { family = socket.AF_UNSPEC, socktype = socket.SOCK_STREAM, flags = socket.AI_PASSIVE })
+  if not addrs then return e(string.format("%s:%d: %s", spec.host, spec.port, tostring(ge))) end
+  local a = addrs[1]
+  local fd, se = socket.socket(a.family, socket.SOCK_STREAM, 0)
+  if not fd then return e(tostring(se)) end
+  socket.setsockopt(fd, socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+  if a.family == socket.AF_INET6 then socket.setsockopt(fd, socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0) end
+  local ok, be = socket.bind(fd, a)
+  if not ok then unistd.close(fd); return e(string.format("%s:%d: %s", spec.host, spec.port, tostring(be))) end
+  local lok, le = socket.listen(fd, 16)
+  if not lok then unistd.close(fd); return e(tostring(le)) end
+  return fd
+end
+
+local function peer_name(addr)
+  if not addr then return "-" end
+  if addr.family == socket.AF_UNIX then return "unix" end
+  if addr.family == socket.AF_INET6 then return "[" .. tostring(addr.addr) .. "]:" .. tostring(addr.port) end
+  return tostring(addr.addr) .. ":" .. tostring(addr.port)
+end
+
+-- one connection, in the forked process
+local function connection(fd, peer, opts)
+  local t0 = http.now_ms()
+  local req, st, msg = http.read_request(fd, { timeout_ms = opts.timeout_ms, max_body = opts.max_body })
+  local status, user = st, "-"
+  if req then
+    req.peer = peer
+    local ok, s, h, b = pcall(opts.handle, req)
+    if not ok then
+      opts.log:err("internal error: %s", tostring(s))
+      s, h, b = 500, { ["content-type"] = "application/json" },
+        '{"ok":false,"error":{"kind":"failed","message":"internal error"}}\n'
+    end
+    status, user = s, req.user or "-"
+    http.write_response(fd, s, h, b)
+  elseif st then
+    http.write_response(fd, st, { ["content-type"] = "application/json" },
+      api.encode({ ok = false, error = { kind = "usage", message = msg } }) .. "\n")
+  end
+  if status then
+    opts.log:info("%s %s %s %d %s %dms", peer, req and req.method or "-", req and req.target or "-",
+      status, user, http.now_ms() - t0)
+  end
+end
+
+-- serves the listener fds until SIGTERM or SIGINT. opts: handle(req) ->
+-- status, headers, body; log (bmcli.log logger: access lines at info);
+-- unix (paths to remove at the end); timeout_ms, max_body; on_ready()
+function api.serve(fds, opts)
+  local poll = require("posix.poll")
+  local signal = require("posix.signal")
+  local wait = require("posix.sys.wait")
+  local stop = false
+  signal.signal(signal.SIGTERM, function() stop = true end)
+  signal.signal(signal.SIGINT, function() stop = true end)
+  signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+  local pfds = {}
+  for _, fd in ipairs(fds) do pfds[fd] = { events = { IN = true } } end
+  if opts.on_ready then opts.on_ready() end
+  while not stop do
+    local n = poll.poll(pfds, 1000)
+    if stop then break end
+    if n and n > 0 then
+      for fd, p in pairs(pfds) do
+        if p.revents and p.revents.IN then
+          local cfd, addr = socket.accept(fd)
+          if cfd then
+            local pid = unistd.fork()
+            if pid == 0 then
+              for _, l in ipairs(fds) do unistd.close(l) end
+              signal.signal(signal.SIGTERM, signal.SIG_DFL)
+              signal.signal(signal.SIGINT, signal.SIG_DFL)
+              local ok, e = pcall(connection, cfd, peer_name(addr), opts)
+              if not ok then opts.log:err("connection: %s", tostring(e)) end
+              unistd.close(cfd)
+              unistd._exit(0)
+            end
+            unistd.close(cfd)
+            if not pid then opts.log:err("fork failed") end
+          end
+        end
+      end
+    end
+    -- reap the finished request processes
+    while true do
+      local pid = wait.wait(-1, wait.WNOHANG)
+      if not pid or pid == 0 then break end
+    end
+  end
+  for _, fd in ipairs(fds) do unistd.close(fd) end
+  for _, p in ipairs(opts.unix or {}) do os.remove(p) end
+  return true
+end
+
+return api
+
+-- vim: ts=2 et sw=2 ft=lua

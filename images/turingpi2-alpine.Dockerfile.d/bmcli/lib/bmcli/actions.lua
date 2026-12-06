@@ -54,6 +54,61 @@ end
 
 local function ids(list) return table.concat(list, ",") end
 
+-- the nodes of an API request (JSON or a query string): an array of ids,
+-- one id, or the CLI words ("2", "1,3", "2-4", "all"; several separated by
+-- spaces), also inside the array. Returns list (unsorted, may repeat) |
+-- nil, err (usage)
+function A.parse_nodes(v, max)
+  local list = {}
+  local function bad(x)
+    return nil, { errmsg = string.format("invalid node '%s', expected 1..%d, all, or lists like 1,3 or 2-4",
+      tostring(x), max), exitcode = 1, kind = "usage" }
+  end
+  local function word(w)
+    if w == "all" then
+      for n = 1, max do list[#list + 1] = n end
+      return true
+    end
+    if not w:find("^%d[%d,%-]*$") then return bad(w) end
+    for part in w:gmatch("[^,]+") do
+      local a, b = part:match("^(%d+)%-(%d+)$")
+      a, b = tonumber(a or part), tonumber(b or a or part)
+      if not a or not b or a < 1 or b > max or a > b then return bad(part) end
+      for n = a, b do list[#list + 1] = n end
+    end
+    return true
+  end
+  local function one(x)
+    -- JSON numbers come as floats (cjson): 2.0 is node 2
+    if math.type(x) == "float" then x = math.tointeger(x) or x end
+    if math.type(x) == "integer" then
+      if x < 1 or x > max then return bad(x) end
+      list[#list + 1] = x
+      return true
+    elseif type(x) == "string" then
+      for w in x:gmatch("%S+") do
+        local ok, e = word(w)
+        if not ok then return nil, e end
+      end
+      return true
+    end
+    return bad(x)
+  end
+  if type(v) == "table" then
+    local n = 0
+    for _ in pairs(v) do n = n + 1 end
+    if n ~= #v then return bad("(an object)") end
+    for _, x in ipairs(v) do
+      local ok, e = one(x)
+      if not ok then return nil, e end
+    end
+  elseif v ~= nil then
+    local ok, e = one(v)
+    if not ok then return nil, e end
+  end
+  return list
+end
+
 -- the nodes of a request, sorted, each once; all nodes if none given
 function A.nodes(ctx, req)
   local seen, list = {}, {}

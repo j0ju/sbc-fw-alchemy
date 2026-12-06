@@ -10,8 +10,9 @@ PS4='> ${0##*/}: '
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
 
 # lua and libgpiod v2 tools (gpioset/gpioget --as-is); lua5.4-posix: syslog
-# over /dev/log
-chroot-apk /target add lua5.4 lua5.4-posix libgpiod
+# over /dev/log, the board lock, the API server's sockets; lua5.4-cjson: the
+# API's JSON
+chroot-apk /target add lua5.4 lua5.4-posix lua5.4-cjson libgpiod
 chroot /target sh -c 'command -v gpioset > /dev/null' || \
   chroot-apk /target add libgpiod-tools
 
