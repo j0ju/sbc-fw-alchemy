@@ -15,6 +15,7 @@ local log = {}
 log.__index = log
 
 log.SEVERITIES = { emerg = 0, alert = 1, crit = 2, err = 3, warning = 4, notice = 5, info = 6, debug = 7 }
+log.NAMES = { [0] = "emerg", "alert", "crit", "err", "warning", "notice", "info", "debug" }
 local ALIASES = { emergency = "emerg", critical = "crit", error = "err", warn = "warning", informational = "info" }
 -- stderr prefixes: "E:" for err and worse
 local PREFIX = { [0] = "E", "E", "E", "E", "W", "N", "I", "D" }

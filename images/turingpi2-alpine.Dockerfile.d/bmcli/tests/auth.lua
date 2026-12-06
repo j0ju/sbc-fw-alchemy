@@ -1,0 +1,168 @@
+-- LICENSE: GPL v2, see LICENSE
+-- (C) 2026 Joerg Jungermann
+--
+-- auth.lua through api.handle, for tests/run.sh (mock environment):
+-- unix socket, Basic auth, sessions (cookie, Bearer, logout, expiry),
+-- static tokens with scopes, refusal delay. The checkpassword program is
+-- tests/checkpassword.lua (admin / s3cret).
+-- usage: lua5.4 tests/auth.lua TMPDIR
+
+local dir = (arg[0]:match("^(.*)/[^/]*$") or ".")
+package.path = dir .. "/../lib/?.lua;" .. package.path
+local tmp = assert(arg[1], "usage: auth.lua TMPDIR")
+
+local api = require("bmcli.api")
+local auth = require("bmcli.auth")
+local cli = require("bmcli.cli")
+local http = require("bmcli.http")
+local log = require("bmcli.log")
+
+local checks, failed = 0, 0
+local function check(cond, what)
+  checks = checks + 1
+  if not cond then
+    failed = failed + 1
+    print("FAIL: " .. what)
+  end
+end
+
+local tokens = tmp .. "/static.token.db"
+local f = assert(io.open(tokens, "w"))
+f:write("# user:token:scopes\n",
+  "prom:tok-metrics-0123456789:metrics\n",
+  "ops:tok-node-0123456789:node\n",
+  "all:tok-all-0123456789:*\n")
+f:close()
+local sessions = tmp .. "/sessions"
+os.execute("rm -rf '" .. sessions .. "'")
+
+local A = auth.new({ auth_cmd = { "lua5.4", dir .. "/checkpassword.lua" }, tokens_file = tokens,
+  sessions_dir = sessions, fail_delay_ms = 0 })
+local env = { routes = api.routes(cli.commands), auth = A, context = function(o)
+  return cli.context({ dry = o.dry, dry_out = o.dry_out, logger = function() return log.new() end }, "t")
+end }
+
+local function call(method, path, headers, body, peer)
+  local h = {}
+  for k, v in pairs(headers or {}) do h[k:lower()] = v end
+  if body and not h["content-type"] then h["content-type"] = "application/json" end
+  local p, q = path:match("^([^?]*)%??(.*)$")
+  local req = { method = method, target = path, path = p, query = http.parse_query(q), headers = h,
+    body = body or "", peer = peer or "10.0.0.2:4711" }
+  local st, rh, b = api.handle(req, env)
+  return st, api.decode(b), rh, req
+end
+local function basic(u, p) return { authorization = "Basic " .. require("bmcli.auth").b64(u .. ":" .. p) } end
+
+-- base64
+check(auth.base64_decode("YWRtaW46czNjcmV0") == "admin:s3cret", "base64 decode")
+check(auth.base64_decode("YQ==") == "a" and auth.base64_decode("YWI=") == "ab", "base64 padding")
+check(auth.b64("admin:s3cret") == "YWRtaW46czNjcmV0", "base64 encode")
+
+-- the unix socket: no credentials
+local st, a, h, req = call("GET", "/v1/node", {}, nil, "unix")
+check(st == 200 and req.user == "unix", "unix socket: allowed as unix")
+
+-- TCP without credentials
+st, a, h = call("GET", "/v1/node")
+check(st == 401 and h["www-authenticate"] == 'Basic realm="bmcli"', "401 with WWW-Authenticate")
+
+-- Basic
+st, a, h, req = call("GET", "/v1/node", basic("admin", "s3cret"))
+check(st == 200 and req.user == "admin", "Basic admin: 200")
+st = call("GET", "/v1/node", basic("admin", "wrong"))
+check(st == 401, "Basic wrong password: 401")
+st, a = call("GET", "/v1/node", basic("admin", string.rep("x", 600)))
+check(st == 401, "an overlong password: 401, not the helper's 503")
+st, a = call("GET", "/v1/node", basic("broken", "x"))
+check(st == 503 and a.error.message:find("not available"), "Basic, checkpassword 111: 503")
+st = call("GET", "/v1/node", { authorization = "Basic !!!" })
+check(st == 401, "Basic malformed: 401")
+
+-- login, session by cookie and by Bearer, logout
+st = call("GET", "/v1/login")
+check(st == 405, "GET /v1/login: 405")
+st, a = call("POST", "/v1/login", {}, '{"user":"admin"}')
+check(st == 400, "login without password: 400")
+st, a = call("POST", "/v1/login", {}, '{"user":"admin","password":"bad"}')
+check(st == 401 and a.error.kind == "unauthorized", "login wrong password: 401")
+st, a, h = call("POST", "/v1/login", {}, '{"user":"admin","password":"s3cret"}')
+local token = a and a.result and a.result.token
+check(st == 200 and token and token:find("^%x+$") and #token == 64, "login: 200, 64 hex token")
+local sc = h and h["set-cookie"] or ""
+check(sc:find("bmcli_session=" .. tostring(token), 1, true) and sc:find("HttpOnly") and sc:find("SameSite=Strict")
+  and not sc:find("Secure"), "login: cookie HttpOnly, SameSite=Strict, no Secure")
+local mode = require("posix.sys.stat").stat(sessions)
+check(mode and (mode.st_mode & tonumber("777", 8)) == tonumber("700", 8), "sessions dir 0700")
+st, a, h, req = call("GET", "/v1/node", { cookie = "x=1; bmcli_session=" .. token })
+check(st == 200 and req.user == "admin", "session by cookie")
+st, a, h, req = call("GET", "/v1/node", { authorization = "Bearer " .. token })
+check(st == 200 and req.user == "admin", "session by Bearer")
+st, a, h, req = call("POST", "/v1/node/power/on", { authorization = "Bearer " .. token }, '{"nodes":[1]}')
+check(st == 200, "session: full access, POST power on 1")
+call("POST", "/v1/node/power/off", { authorization = "Bearer " .. token }, '{"nodes":[1]}')
+st, a, h = call("POST", "/v1/logout", { authorization = "Bearer " .. token }, "")
+check(st == 200 and a.result.session == "ended" and h["set-cookie"]:find("Max-Age=0", 1, true),
+  "logout: " .. tostring(st) .. " " .. require("bmcli.api").encode(a or {}))
+st = call("GET", "/v1/node", { authorization = "Bearer " .. token })
+check(st == 401, "after logout: 401")
+check(not io.open(sessions .. "/" .. token), "logout removed the session file")
+
+-- expiry: idle by mtime, absolute by the creation time
+local function login()
+  local _, x = call("POST", "/v1/login", {}, '{"user":"admin","password":"s3cret"}')
+  return x.result.token
+end
+token = login()
+local old = os.time() - 3600
+require("posix.utime").utime(sessions .. "/" .. token, old, old)
+st = call("GET", "/v1/node", { authorization = "Bearer " .. token })
+check(st == 401 and not io.open(sessions .. "/" .. token), "idle session expired and removed")
+token = login()
+f = assert(io.open(sessions .. "/" .. token, "w"))
+f:write("admin ", os.time() - 50000, "\n")
+f:close()
+st = call("GET", "/v1/node", { authorization = "Bearer " .. token })
+check(st == 401, "session past max_s expired")
+token = login()
+st = call("GET", "/v1/node", { authorization = "Bearer " .. token:sub(1, 63) .. (token:sub(64) == "0" and "1" or "0") })
+check(st == 401, "unknown token: 401")
+st = call("GET", "/v1/node", { cookie = "bmcli_session=../../etc/passwd" })
+check(st == 401, "path in the cookie: 401")
+local A2 = auth.new({ cookie_secure = true })
+check(A2:cookie("ab"):find("; Secure"), "cookie_secure: Secure")
+
+-- static tokens and scopes
+st, a, h, req = call("GET", "/v1", { authorization = "Bearer tok-metrics-0123456789" })
+check(st == 200 and req.user == "prom", "metrics token: GET /v1 allowed")
+st = call("GET", "/metrics", { authorization = "Bearer tok-metrics-0123456789" })
+check(st == 200, "metrics token: GET /metrics 200")
+st = call("GET", "/metrics", { authorization = "Bearer tok-node-0123456789" })
+check(st == 403, "node token: GET /metrics 403")
+st = call("GET", "/metrics")
+check(st == 401, "GET /metrics without login: 401")
+st, a = call("GET", "/v1/node", { authorization = "Bearer tok-metrics-0123456789" })
+check(st == 403 and a.error.kind == "forbidden", "metrics token: /v1/node 403")
+st, a, h, req = call("GET", "/v1/node/power?nodes=1", { authorization = "Bearer tok-node-0123456789" })
+check(st == 200 and req.user == "ops" and req.scopes[1] == "node", "node token: /v1/node/power 200")
+st = call("POST", "/v1/node/power/on", { authorization = "Bearer tok-node-0123456789" }, '{"nodes":[1],"dry":1}')
+check(st == 200, "node token: POST in node")
+st = call("GET", "/v1/board", { authorization = "Bearer tok-node-0123456789" })
+check(st == 403, "node token: /v1/board 403")
+st = call("GET", "/v1/board", { authorization = "Bearer tok-all-0123456789" })
+check(st == 200, "* token: /v1/board 200")
+check(auth.in_scope({ "metrics" }, "/metrics") and not auth.in_scope({ "metrics" }, "/metricsx")
+  and not auth.in_scope({ "node" }, "/v1/nodes"), "scope prefixes on path boundaries")
+
+-- the refusal delay
+local A3 = auth.new({ auth_cmd = { "lua5.4", dir .. "/checkpassword.lua" }, tokens_file = tokens,
+  sessions_dir = sessions, fail_delay_ms = 300 })
+env.auth = A3
+local t0 = http.now_ms()
+st = call("GET", "/v1/node", basic("admin", "nope"))
+check(st == 401 and http.now_ms() - t0 >= 300, "refused login waits fail_delay_ms")
+
+print(string.format("checks: %d, failed: %d", checks, failed))
+os.exit(failed == 0 and 0 or 1)
+
+-- vim: ts=2 et sw=2 ft=lua

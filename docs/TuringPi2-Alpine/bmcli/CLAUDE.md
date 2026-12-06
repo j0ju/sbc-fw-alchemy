@@ -105,6 +105,21 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   of a CM5 with NVMe (boot device 0.9 s, gadget kernel up 15.2-15.8 s,
   refresh 19.5 s in all), the events in busybox `logread` as
   `bmcli[PID]`, no "I:" without a tty (then still at `local0.info`).
+- Board lock (12/2026, `lock.lua`): every switching action (actions.lua:
+  power, msd start/stop, usb route/release, inventory refresh, board
+  save/flush/restore/sync) holds a POSIX record lock (fcntl F_SETLK) on
+  `$BMCLI_RUN_DIR/lock` (`/run/bmcli/lock`), taken after the arguments are
+  checked, not in a dry run. Reads take none. A second one: kind busy,
+  exit 2, "busy: 'node msd start 3' (pid N) is switching the board" (the
+  holder writes "PID WHAT" into the file). `BMCLI_LOCK_WAIT=S` waits (polls
+  100 ms); the bmc service waits `BMC_LOCK_WAIT` (60 s). The kernel drops
+  the lock when the process ends (crash too); not inherited by fork, one
+  open per process (closing any fd of the file would drop it), acquire
+  reentrant. Tests: `tests/lockhold.lua` holds it. Tested on a v2.4 board
+  (12/2026, files copied over the image): during `msd start 3` (CM4,
+  20.5 s) `power on 1` busy at once with the holder, status and dry run
+  fine, `BMCLI_LOCK_WAIT=60 power on 1` switched after 21 s; `rc-service
+  bmc restart` fine.
 - Overlay trap (12/2026): files in `/overlay/upper` shadow the image's, eg.
   an old `opt/bmcli/lib/bmcli/ops.lua` (hand copy) made a new image run the
   old code. After flashing, check `/overlay/upper/opt/bmcli` and
@@ -122,8 +137,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   (msd, inventory) refuses when `msd_status()` shows another node, or the
   run file `/run/bmcli/msd` names another node that is on (a start in
   progress, claimed before anything is switched; a stale entry of a node
-  switched off is ignored). No real lock: two starts within milliseconds
-  could still race. Disks: `wait_disks` (as many as the gadget's storage
+  switched off is ignored). Since the board lock (below) two starts can
+  no longer race. Disks: `wait_disks` (as many as the gadget's storage
   interfaces, else list stable 1.5 s). No export on the BMC gadget (removed
   12/2026, not tested on hardware; see Ideas).
 - `node inventory refresh|up NODES` (`ops:inventory`; `inventory NODES` is
@@ -163,9 +178,16 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 ## Layers: hal, board, config (12/2026)
 
 - hal = how bmcli reaches the hardware (`hal/linux.lua` local sysfs and
-  GPIO, `hal/mock.lua` tests, `hal/dryrun.lua` wraps one; the planned API
-  client plugs in at the ops level instead, see "REST API (planned)").
-  board = which revision, as data:
+  GPIO, `hal/mock.lua` tests, `hal/dryrun.lua` wraps one; the API client
+  plugs in at the actions level instead, see "REST API").
+  actions.lua (12/2026): the commands as data, between cli and ops: a
+  request (nodes, options) in, plain data out (tests/actions.lua checks:
+  no functions, metatables, cycles), nothing printed; errors with `kind`
+  (usage, unsupported, busy, state, notfound, failed; `actions.kind()`
+  falls back to the exit code). An optional per node callback lets the
+  cli print as it goes. cli.lua: argv -> request, result -> text
+  (renderers), `M.context(ctx, prog)` sets up ops and the logger (also for
+  the API server). board = which revision, as data:
   `board/common.lua` (shared, the `profile`/`usb` helpers), `board/v2_4.lua`,
   `board/v2_5.lua`; `board.lua` loads and detects them. Decided against a
   hal per revision (user question, 12/2026): the two are independent axes,
@@ -415,7 +437,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
      its source switch, the hub's enumeration time after the route switch,
      the timings.
 
-## REST API (planned, decisions of the user 12/2026, nothing built yet)
+## REST API (decisions of the user 12/2026; built in steps 1-12)
 
 - Level: CLI shaped resources, not hal calls (hal RPC would hand out root
   read/write/exec and needs hundreds of round trips for one `msd start`).
@@ -457,25 +479,22 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   line per request at info (method, path, status, user, duration; never
   passwords, tokens or cookies).
 - `bmcli api start [listen unix:PATH|ADDR:PORT ...] [log syslog|stderr]
-  [loglevel LEVEL]` (default log stderr); in the `bmc` service as
-  `BMC_MODE=api` (bmc starts the API last on start, stops it first on stop,
-  so its own sync/restore/save run locally). The server forces
-  `BMCLI_HAL=linux` (never its own client).
+  [loglevel LEVEL] [nosync]` (default log stderr); planned as
+  `BMC_MODE=api`, built as `BMC_API=yes` (default since 8214fae, see the
+  follow-ups below). The server never uses its own client (its contexts
+  keep the local actions).
 - Unix socket `/run/bmcli/api.sock`: its file mode is the auth (no
   `SO_PEERCRED` in luaposix). On start: socket answers -> refuse, else
   stale -> remove. Removed on SIGTERM/SIGINT. A local bmcli uses the API
   client when the socket exists (serialisation by the server); stale socket
   -> local with a warning; `--local` as escape hatch.
-- Lock: flock for switching actions (server and local CLI, closes the msd
+- Lock: a POSIX record lock (fcntl, see "Board lock") for switching actions (server and local CLI, closes the msd
   start race); read requests run in parallel.
 - Auth over TCP (TLS later by an external proxy):
   * PAM via the checkpassword interface (fd 3: `user\0password\0time\0`,
     exit 0 ok, 1 bad, 111 temporary): `auth_cmd=`, default
-    `checkpassword-pam -s bmcli-api -- /bin/true`, `/etc/pam.d/bmcli-api`
-    with `pam_unix`. checkpassword-pam (2003) is not in Alpine: build it in
-    the image chroot, else an own ~60 line C helper with the same
-    interface. Tests: a shell script speaking the protocol. Delay after a
-    failed login.
+    our helper (see "API auth"), `/etc/pam.d/bmcli-api` with `pam_unix`.
+    Delay after a failed login.
   * Basic auth stays (curl, CLI client).
   * Sessions: `POST /v1/login` -> 32 random bytes hex, a file per session
     in `/run/bmcli/sessions/` (root only), cookie `HttpOnly;
@@ -498,14 +517,167 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   login. Node serial consoles in the browser later (SSH + picocom for now).
 - Steps: (1) these notes; (2) DONE (12/2026, mock tests only) `log.lua`,
   cli.lua and ops output through it (changes now `N:`, `-v` also shows
-  the waits); (2b) cli.lua actions return data, renderers
-  print, error kinds; (3) flock; (4) `api.lua`: listeners, HTTP, router, JSON;
-  (5) auth: checkpassword, sessions, static tokens; (6) `api start`, socket
-  handling, `BMC_MODE=api`; (7) client backend; (8) `/metrics`; (9) tests
-  on the mock (existing cases once more through the client, same output;
-  409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
-  `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
-  `update-rc`; (11) hardware v2.4 and v2.5; (12) docs; (13) web UI.
+  the waits); (2b) DONE (12/2026, mock tests only) actions.lua, cli.lua
+  renders, error kinds in ops; (3) DONE (12/2026) board lock;
+  (4) DONE (12/2026) `api.lua`, `http.lua`, see "API server" below;
+  (5) DONE (12/2026) auth, see "API auth" below; (6) DONE (12/2026) `api
+  start`, socket handling, `BMC_API=yes`; (7) DONE (12/2026, unix socket
+  only) client, see "API client" below; (8) DONE (12/2026) `/metrics`
+  (`metrics.lua`: actions.status, inventory, /sys/class/net/nodeN via
+  hal.read, missing files left out; RAM binary units, disks 1e9; tested
+  on tp24 through the daemon); (9) DONE (12/2026) tests on the mock
+  (existing cases once more through the client, same output; 409/422,
+  auth, sessions, tokens, stale socket, metrics); (10) DONE (12/2026)
+  packaging: `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
+  `update-rc`; (11) DONE (12/2026) hardware v2.4 and v2.5; follow-ups
+  (branch bmcli-api/10-reexec-sync, below); (12) DONE (12/2026) docs
+  pass; then (user, 12/2026) a basic pentest of the core, merge to main,
+  (13) a web UI PoC, then production use on a third board.
+- API server (step 4, 12/2026): `http.lua` (HTTP subset over a luaposix
+  fd: Content-Length only, `Expect: 100-continue` answered, 16 KiB head,
+  64 KiB body, 10 s), `api.lua`: `api.routes(cli.commands)` from the `API`
+  marks of the command tables (method, `call` into actions.lua, `req`,
+  `seconds`, `fields`; `status` also on the table's path), `api.handle(req,
+  env)` (a fresh ctx per request via `env.context`, its log collected into
+  the answer at info, unknown fields 400, POST only with
+  `application/json` 415), `api.listen`/`api.serve` (fork per connection,
+  access line at info: peer, method, target, status, user, ms; SIGTERM
+  removes the unix sockets). JSON: cjson only decodes (numbers come as
+  floats: `parse_nodes` takes 2.0), encoding is our own (cjson 2.1.0
+  writes empty tables as {}, no array mark): empty -> [], node maps ->
+  objects, keys sorted. Tested on a v2.4 board by a Lua snippet (no `api
+  start` yet): GET /v1, node status, power on/off 3, 422 for msd 1,3.
+- API auth (step 5, 12/2026): `auth.lua`, `env.auth` of `api.handle`
+  (`check`, `login`, `logout`). checkpassword-pam (2003) is not in Alpine:
+  own helper `src/bmcli-checkpassword-pam.c` (~90 lines, same interface,
+  `SERVICE [PROG ARGS]`, pam_authenticate + pam_acct_mgmt), compiled in
+  `150_bmcli_install_pkgs.sh` (gcc, musl-dev, linux-pam-dev as a virtual
+  package, removed again) to `/opt/bmcli/libexec/`. Alpine's linux-pam
+  has no `/etc/pam.d` (only `/usr/lib/pam.d/base-*`): 350 creates it with
+  `bmcli-api`. Unix socket: no auth (user "unix"). Static token users are
+  not checked against `/etc/passwd`: a token always gives its scopes, a
+  PAM login always full access (so a db-only user can only use tokens).
+  A token user is set before a 403, so the access log names it. Tests:
+  `tests/auth.lua` with `tests/checkpassword.lua` (admin / s3cret, user
+  "broken" -> 111). On tp24 (TCP, real PAM, a local user): Basic, login,
+  cookie, Bearer, logout, scopes; a wrong password takes ~3 s (pam_unix
+  ~2 s + fail_delay_ms 1 s).
+- `api start` (step 6, 12/2026): cli.lua `apicmd.start` builds the
+  server logger (stderr or syslog; in stderr mode the CLI's syslog
+  backend added for the changes), per request a fresh `M.context` with a
+  logger sharing those backends, auth from `api_*` config keys;
+  `api.run` opens the listeners (`api.unix_free`: refuse when a server
+  answers, remove a stale socket), serves, logs start/stop at notice. An
+  explicit `listen` replaces `api_listen` (no implicit unix socket).
+  Service: `BMC_API=yes` (orthogonal to `BMC_MODE`, not a mode `api` as
+  planned: restore + API works), start-stop-daemon with pidfile,
+  `--wait 1000`. Tests: `tests/apistart.lua` (process level). On tp24:
+  service start/stop, stale socket after kill -9, syslog lines.
+- API client (step 7, 12/2026): `client.lua`, an actions.lua look-alike
+  (`client.new(path, cli.commands, actions)`: routed calls through the
+  socket, the others from actions.lua via __index); cli.lua calls
+  `ctx.actions.x` (M.context sets the local module, `M.use_api` in M.main
+  swaps in the client; the server's per-request contexts never do). The
+  route of a call: the one whose `req` fits, shortest path. JSON undone:
+  integral floats -> integers, keys "1".."n" -> integer keys. The answer
+  log: `dry` lines (api.lua marks them) to stdout, the rest to the local
+  stderr backend only (no second syslog line); `each` per result node
+  after the answer; the error answer carries `exitcode`. Probe: ECONNREFUSED
+  = stale (warning, local), EACCES etc. = quietly local. Test in run.sh:
+  22 commands local vs through a mock server, identical transcripts. On
+  tp24: `bmcli node` == `bmcli -L node`, power on/off 3 via the daemon,
+  one syslog line per change. Not done: a remote client over TCP
+  (`api_url=`, token): ctx needs the board profile from `GET /v1` and no
+  local HAL; later, with the web UI work.
+- Power output (12/2026, user's format, branch bmcli-api/09-power-output):
+  `print_power` prints a block per node, `nodeN:`, `  STATE: NEW # < OLD`
+  (`# < OLD` only when changed), `  CHANGED: YES|NO`, `  ACTIONS:` with -v,
+  `  TIME:` with -t. A change can keep the state (reset: on # < on; en
+  driven again: off # < off). tests/run.sh: `expect_power N STATE [OLD]
+  [ACTIONS]`, -v on the commands whose actions are checked. The bmc
+  service's `log_lines` drops the blocks with `CHANGED: NO`.
+- Packaging (step 10, 12/2026): image built from bmcli-api/09 (b711a27):
+  /opt/bmcli/libexec/bmcli-checkpassword-pam (5.4 KB, armv7, gcc and
+  linux-pam-dev removed again), /etc/pam.d/bmcli-api, libpam, pam_unix,
+  lua5.4-cjson, /opt/rockchip/bin/log -> /dev/null; bmcli files equal to
+  the branch; +37 KB. Helper checked in an image chroot (bin/IRun) with a
+  real PAM user: ok 0, wrong password / unknown user 1, PROG run. Not
+  flashed (tp24 was put on the main image 3e8a1a7 with a read-only root).
+- Hardware (step 11, v2.4, 12/2026): tp24 on the image of bmcli-api/09
+  (b711a27, OS update from /tmp, kexec, 29 s). Root read-only there
+  (/etc/conf.d/mmc RO=yes), so no config change: `bmcli api start` by
+  hand (BMCLI_API_LISTEN, BMCLI_API_TOKENS in /tmp). Passed: client ==
+  `-L`, power on/again/off node 3 through the client (new output), 422
+  msd 1,3, TCP 401 (wrong Basic ~3.3 s), token scopes (200, 403),
+  /metrics with a metrics token (0.45 s), SIGTERM removes the socket,
+  stale socket -> local with a warning. Not on hardware: a PAM login
+  (no writable /etc/passwd; chroot test above), BMC_API=yes in the
+  service (conf.d read-only; tested on the dev overlay in step 6).
+  Seen: with RO=yes the first change warns "state not saved: cannot open
+  /var/lib/bmcli/state.tmp" though the cache was saved (the flush
+  failed): print_saved should say "not flushed" (fixed: 927f12f, and
+  through the API the client no longer shows the server's state
+  problems, the server logs them).
+- Hardware (step 11, v2.5, 12/2026): tp25 on the image 927f12f (OS update
+  from /tmp, kexec, 32 s), overlay rw for the test (user OK), reverted
+  after. Passed with BMC_API=yes in the service: client == `-L`, power
+  on/again/off node 3 (new output), msd start/stop 3 through the client
+  (rpiboot, 9.7 s), TCP: Basic and session login by real PAM (cookie,
+  Bearer, logout), token scopes, /metrics (0.38 s), service stop removes
+  the socket, kill -9 + restart removes the stale one. `usb release` is
+  not available on v2.5 (exit 2, same through the API); msd stop leaves
+  the hub to the BMC (set back by hand).
+- Follow-ups after step 11 (12/2026, user requests; branch
+  bmcli-api/10-reexec-sync, not plan step 10): the client shows the
+  server's reports marked "api: " (W:/E:, server also logs state
+  problems); -v route line first ("hal X, board Y (model), through the API
+  unix:PATH" | "local (...)"); `api start` syncs first (in a forked child:
+  the mock HAL caches its state in memory, a sync in the server process
+  made forked requests start stale), `nosync`; SIGUSR1 = re-exec (same
+  pid, env BMCLI_API_REEXEC=1, synced again: user: a sync after a restart
+  must change nothing, else a logic issue -> warning); init: BMC_API=yes
+  is the default (user), the daemon replaces the sync step (after a
+  restore), `reload` = USR1. A mode `api` was tried and dropped (user: the
+  modes are where sync/restore live). Hardware: tp24 (overlay copy) and
+  tp25 (image eff98ce): route line, marked error, power 3, reload (same
+  pid, 2nd sync without changes), stop.
+- Lab pitfall: overlay copies "same as the image" left by a test hide the
+  next image's version of that file (tp25 conf.d/bmc, shadow): after a
+  test, set such files back after the next update too (`cat /rom/F > /F`).
+- Pentest, basic, of the core (12/2026, branch bmcli-api/12b-pentest; a
+  mock server over TCP, raw socket probes: scratch script, not kept).
+  Held: scopes against `..`, `%2e%2e`, `%2f`, `//`, `%00`, `;`, case,
+  trailing `/` (exact route lookup after the check, both on the same
+  decoded path); session token only 64 hex (no path in the cookie or
+  Bearer); token compare constant time; NUL in user/password refused; POST
+  only with `application/json` (text/plain, form, `jsonx` 415: no CSRF by a
+  form), GET never switches, no CORS; JSON depth (cjson 1000), arrays,
+  strings, unknown fields 400; nodes validated (inf, 3.5, -1, `3;id`);
+  Transfer-Encoding 501, duplicate Content-Length 400, body 413, head 431,
+  10 s timeout for junk and TLS hellos, pipelining ignored; the access line
+  uses the raw target (no CR/LF). Fixed: (1) `delay`/`timeout` without a
+  limit (1e999 = inf, 1e9 s): the board lock held for decades by a
+  `node` token; now 0..3600 s in actions.power (CLI too) and finite in
+  api.lua. (2) No limit on request processes (fork per connection, 3 MB
+  RSS each, idle ones live 10 s: OOM on the 116 MB BMC) and brute force
+  in parallel (40 guesses in 1 s, fail delay per process): TCP only,
+  `api_max_conn` 16 (503 at once, no fork, half closed and closed 1 s
+  later: closing with the request unread resets it), `api_max_fail` 10
+  per address and minute (the request process exits 3 on wrong
+  credentials, the server counts), then 429. (3) Failed logins only an
+  info access line without the name: now a warning with peer and name
+  (control characters replaced). (4) Content-Length took `0x10`, `1e3`;
+  the 16 KiB head limit could be passed by one read. (5) user+password
+  over 480 bytes went to the helper (512 byte buffer, exit 2 -> 503, no
+  delay, not counted): now refused as wrong. Open: who may log in (every
+  PAM user, root too: restrict in /etc/pam.d/bmcli-api, user decision);
+  slowloris: 16 idle connections block TCP for 10 s at a time (unix
+  socket unaffected); the lockout hits every client behind one address;
+  TLS only by a proxy (then the limits see the proxy's address: needs
+  X-Forwarded-For handling or limits in the proxy); static tokens in
+  plain text; a long action holds the lock (by design, `busy` 409 for the
+  others); internal error messages name Lua file paths (to logged in
+  clients only).
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),
@@ -577,7 +749,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   already looks in the image's `/opt/bmcli/lib` after `/mmc/TP2`. A smaller RK1 loader helps (drop the
   unused `FlashData`/`FlashBoot` entries of `rkboot_pack.py`, which double
   the file).
-- Remote API client: planned, see "REST API (planned)" above.
+- Remote API client (over TCP, `api_url=`, token): not done, see "API
+  client" under "REST API".
 - USB-A port in msd/inventory (user idea, 12/2026, not to implement yet):
   after the node booted via msd, switch the USB routing from the BMC to the
   USB-A port and detect what is plugged in (eg. a USB stick on node 1: not
@@ -634,7 +807,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - `bmc` service (default runlevel, replaces the former bmcli service): modes
   `sync` (default: detect, log, `board sync`; tested, no side effects on a
   running RK1 and CM4 over a kexec reboot) and `restore` (restore on start,
-  save on stop). Planned: `BMC_MODE=api`, see "REST API (planned)".
+  save on stop). `BMC_API=yes` (default): the API daemon in place of the
+  sync step, see "REST API".
 - Node console ttys: `/etc/conf.d/bmc` sets `/dev/ttyS1..4` to
   `115200 raw -echo` in `start_post()` (tty defaults give nothing when read).
   Move into the script or bmcli once the UART per node is known for v2.5.

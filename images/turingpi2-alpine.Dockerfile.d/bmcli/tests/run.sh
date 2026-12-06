@@ -74,6 +74,19 @@ expect_file() {
   if [ -f "$1" ] && grep -qxF -- "$2" "$1"; then ok; else fail "$1 lacks line '$2'"; fi
 }
 mock()       { "$LUA" "$mockctl" "$@"; }
+# expect_power <node> <state> [<state before>|-] [<actions prefix>]: the
+# block of a power command: "nodeN:", "  STATE: S[ # < BEFORE]",
+# "  CHANGED: YES|NO" (YES with a state before), "  ACTIONS: ..." (-v)
+expect_power() {
+  if awk -v n="node$1:" -v st="$2" -v old="${3:--}" -v act="${4:-}" '
+    $0 == n { inb = 1; next }
+    inb && /^node[0-9]+:$/ { inb = 0 }
+    inb && $0 == "  STATE: " st (old == "-" ? "" : " # < " old) { s = 1 }
+    inb && $0 == "  CHANGED: " (old == "-" ? "NO" : "YES") { c = 1 }
+    inb && act != "" && index($0, "  ACTIONS: " act) == 1 { a = 1 }
+    END { exit !(s && c && (act == "" || a)) }' "$tmp/out"; then ok
+  else fail "no block node$1: STATE $2${3:+ # < $3}${4:+, ACTIONS $4}"; fi
+}
 # changes the simulated hardware saw since the last 'mock clear'
 expect_changes() {
   n="$(mock log | wc -l | tr -d ' ')"
@@ -99,6 +112,140 @@ done
 for BMCLI_BOARD in v2_4 v2_5; do
   export BMCLI_BOARD
   fresh "$BMCLI_BOARD"
+
+  #--- actions.lua: plain data results, per node callback, error kinds
+  current="tests/actions.lua [$BMCLI_BOARD]"
+  if "$LUA" "$tests_dir/actions.lua" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+  [ -n "$VERBOSE" ] && cat "$tmp/out"
+  fresh "$BMCLI_BOARD"
+
+  #--- api.lua: routes, answers, serve on a unix socket (needs cjson, luaposix)
+  if "$LUA" -e 'require("cjson"); require("posix.sys.socket")' 2> /dev/null; then
+    current="tests/api.lua [$BMCLI_BOARD]"
+    if "$LUA" "$tests_dir/api.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+    [ -n "$VERBOSE" ] && cat "$tmp/out"
+    fresh "$BMCLI_BOARD"
+    current="tests/apistart.lua [$BMCLI_BOARD]"
+    if BMCLI_SYSLOG=no "$LUA" "$tests_dir/apistart.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+    [ -n "$VERBOSE" ] && cat "$tmp/out"
+    fresh "$BMCLI_BOARD"
+    current="tests/auth.lua [$BMCLI_BOARD]"
+    rm -rf "${tmp:?}/sessions"
+    if "$LUA" "$tests_dir/auth.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+    [ -n "$VERBOSE" ] && cat "$tmp/out"
+    fresh "$BMCLI_BOARD"
+
+    #--- client: the same commands local and through an API server on the
+    # socket, the same output and exit codes
+    client_cmds='node
+node power 1
+node power on 1,2
+node power on 1
+node power off 2
+-n node power off 1
+node power reset delay 0 1
+node power on 9
+node msd start 1,3
+node msd 3
+node msd
+node msd stop 3
+node usb route bmc 2
+node usb
+node usb release 2
+node inventory
+node inventory show 4
+node inventory refresh 2
+node inventory show 2
+board
+board sync
+node power off all'
+    client_run() { # <tag>: every command, output to $tmp/client.<tag>
+      : > "$tmp/client.$1"
+      printf '%s\n' "$client_cmds" | while IFS= read -r c; do
+        # shellcheck disable=SC2086
+        "$LUA" "$bmcli" $c > "$tmp/client.out" 2> "$tmp/client.err"
+        echo "\$ bmcli $c [exit $?]"
+        # the uptime of the host goes on
+        sed 's/, up [0-9]*s$/, up Ns/' "$tmp/client.out"
+        # what the server reported is marked "api: "
+        sed 's/^\([A-Z]\): api: /\1: /; s/^/stderr: /' "$tmp/client.err"
+      done >> "$tmp/client.$1"
+    }
+    fresh "$BMCLI_BOARD"
+    BMCLI_LOCAL=1 client_run local
+    fresh "$BMCLI_BOARD"
+    sock="$BMCLI_RUN_DIR/api.sock"
+    mkdir -p "$BMCLI_RUN_DIR"
+    BMCLI_SYSLOG=no "$LUA" "$bmcli" api start loglevel info listen "unix:$sock" 2> "$tmp/client.server" &
+    server=$!
+    i=0
+    while [ ! -S "$sock" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    client_run api
+    current="client: same output local and through the API"
+    if diff -u "$tmp/client.local" "$tmp/client.api" > "$tmp/out"; then ok; else fail "differs"; fi
+    current="client: the commands went through the API"
+    grep -c "unix POST /v1/node/power/on" "$tmp/client.server" > "$tmp/out"
+    if [ "$(cat "$tmp/out")" -ge 2 ]; then ok; else cat "$tmp/client.server" >> "$tmp/out"; fail "no access lines"; fi
+    current="client: board sync stays local"
+    if ! grep -q "board/sync" "$tmp/client.server"; then ok; else fail "board sync through the API"; fi
+    current="client: the server synced the board before serving"
+    if head -1 "$tmp/client.server" | grep -q "^N: api: board synced"; then ok
+    else cat "$tmp/client.server" >> "$tmp/out"; fail "no sync line first"; fi
+    current="client: what the server reported is marked api:"
+    "$LUA" "$bmcli" node inventory show 4 > "$tmp/out" 2>&1
+    if grep -q "^E: api: inventory show:" "$tmp/out"; then ok; else fail "no mark"; fi
+    current="client: -v names the route"
+    "$LUA" "$bmcli" -v node power 1 > "$tmp/out" 2>&1
+    if grep -q "^I: hal mock, board $BMCLI_BOARD (.*), through the API unix:$sock$" "$tmp/out"; then ok; else fail "no route line"; fi
+    current="client: -v -L names the route"
+    "$LUA" "$bmcli" -v -L node power 1 > "$tmp/out" 2>&1
+    if grep -q "^I: hal mock, board $BMCLI_BOARD (.*), local (-L)$" "$tmp/out"; then ok; else fail "no route line"; fi
+    current="client: SIGUSR1: the server executes itself again, same pid, a sync that changes nothing"
+    kill -USR1 "$server"
+    i=0
+    while ! grep -q "executing itself again" "$tmp/client.server" && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    i=0
+    while [ "$(grep -c "api: serving" "$tmp/client.server")" -lt 2 ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    "$LUA" "$bmcli" node power 1 > "$tmp/out" 2>&1
+    if kill -0 "$server" 2> /dev/null && [ "$(grep -c "api: serving" "$tmp/client.server")" -eq 2 ] \
+       && [ "$(grep -c "api: board synced" "$tmp/client.server")" -eq 2 ] \
+       && ! grep -q "logic issue" "$tmp/client.server" \
+       && [ "$(grep -c "unix GET /v1/node?nodes=1 " "$tmp/client.server")" -ge 3 ]; then ok
+    else cat "$tmp/client.server" >> "$tmp/out"; fail "no re-exec"; fi
+    current="client: -L runs locally"
+    lines=$(wc -l < "$tmp/client.server")
+    "$LUA" "$bmcli" -L node power 1 > "$tmp/out" 2>&1
+    if [ "$(wc -l < "$tmp/client.server")" -eq "$lines" ]; then ok; else fail "-L went through the API"; fi
+    kill "$server"; wait "$server" 2> /dev/null
+    # the state is the server's: a failed flush in its log and, marked, at the client
+    current="client: state problems: the server logs them, the client shows them marked"
+    mkdir -p "$tmp/rodir"; chmod 555 "$tmp/rodir"
+    BMCLI_STATE="$tmp/rodir/sub/state" BMCLI_SYSLOG=no "$LUA" "$bmcli" api start listen "unix:$sock" \
+      2> "$tmp/client.server" &
+    server=$!
+    i=0
+    while [ ! -S "$sock" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    BMCLI_STATE="$tmp/rodir/sub/state" "$LUA" "$bmcli" node power off 1 > /dev/null 2>&1
+    BMCLI_STATE="$tmp/rodir/sub/state" BMCLI_PROGRESS=1 "$LUA" "$bmcli" node power on 1 > "$tmp/out" 2>&1
+    kill "$server"; wait "$server" 2> /dev/null
+    if ! grep -q "^W: api: state not flushed to $tmp/rodir/sub/state: mkdir" "$tmp/out"; then fail "client: no marked warning"
+    elif ! grep -q "W: state not flushed to $tmp/rodir/sub/state: mkdir" "$tmp/client.server"; then
+      cat "$tmp/client.server" >> "$tmp/out"; fail "server log lacks the warning"
+    else ok; fi
+    current="client: a local run warns: not flushed"
+    BMCLI_STATE="$tmp/rodir/sub/state" "$LUA" "$bmcli" node power off 1 > "$tmp/out" 2>&1
+    if grep -q "^W: state not flushed to $tmp/rodir/sub/state: mkdir.*denied$" "$tmp/out"; then ok; else fail "no warning"; fi
+    chmod 755 "$tmp/rodir"
+    # a stale socket: bound, nobody listening -> a warning, local
+    SOCK="$sock" "$LUA" -e 'local s = require("posix.sys.socket"); local fd = s.socket(s.AF_UNIX, s.SOCK_STREAM, 0)
+      assert(s.bind(fd, { family = s.AF_UNIX, path = os.getenv("SOCK") }))'
+    run 0 node power 1
+    expect "no API server answers, running locally"
+    rm -f "$sock"
+    fresh "$BMCLI_BOARD"
+  else
+    echo "skip: api tests, no lua5.4-cjson or luaposix"
+  fi
 
   #--- status
   run 0 board
@@ -132,38 +279,38 @@ for BMCLI_BOARD in v2_4 v2_5; do
 
   #--- power on, idempotent
   mock clear
-  run 0 node power on 2
-  expect "node2: off -> on (rail on, en=1)"
+  run 0 -v node power on 2
+  expect_power 2 on off "rail on, en=1"
   expect_changes 3            # rail, en, power LED
   # into the cache (board sync above created the persistent file: not due)
   expect_file "$BMCLI_STATE_CACHE" "node2_power=on"
   mock clear
   run 0 node power on 2
-  expect "node2: on (unchanged)"
+  expect_power 2 on
   expect_changes 0
   run 0 node 2
   expect "node2 on"
 
   #--- power off, idempotent, abbreviations
   mock clear
-  run 0 n p of 2
-  expect "node2: on -> off (rail off, en=0)"
+  run 0 -v n p of 2
+  expect_power 2 off on "rail off, en=0"
   expect_changes 3
   mock clear
   run 0 node power off 2
-  expect "node2: off (unchanged)"
+  expect_power 2 off
   expect_changes 0
   run 1 n p o 2
   expect "ambiguous"
 
   #--- selectors, several node words
   run 0 node power on 1 3
-  expect "node1: off -> on"
-  expect "node3: off -> on"
+  expect_power 1 on off
+  expect_power 3 on off
   expect_not "node2:"
   run 0 node power off 2-4
-  expect "node3: on -> off"
-  expect "node2: off (unchanged)"
+  expect_power 3 off on
+  expect_power 2 off
   run 0 node power status all
   expect "node1 on"
   run 0 node st
@@ -182,7 +329,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   mock clear
   run 0 -n node power off all
   expect "would: gpioset -t0 node1-en=0"
-  expect "node1: on -> off"
+  expect_power 1 off on
   expect_changes 0
   run 0 node 1
   expect "node1 on"
@@ -223,7 +370,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   printf '# default\nnode4_power=on\n' > "$BMCLI_STATE_DEFAULT"
   run 0 -v board restore stagger 0
   expect "restoring from $BMCLI_STATE_DEFAULT"
-  expect "node4: off -> on"
+  expect_power 4 on off
   run 0 node 4
   expect "node4 on"
   # restore does not write the state file itself
@@ -234,18 +381,18 @@ for BMCLI_BOARD in v2_4 v2_5; do
   printf 'node1_power=on\nnode4_power=off\n' > "$BMCLI_STATE"
   run 0 -v board restore
   expect "restoring from $BMCLI_STATE_DEFAULT, $BMCLI_STATE"
-  expect "node1: off -> on"
-  expect "node4: on -> off"
+  expect_power 1 on off
+  expect_power 4 off on
   expect_not "node2:"
   mock clear
   run 0 board restore
-  expect "node1: on (unchanged)"
+  expect_power 1 on
   expect_changes 0
 
   #--- stagger between nodes switched on
   printf 'node1_power=on\nnode2_power=on\nnode3_power=on\n' > "$BMCLI_STATE"
   run 0 -t board restore stagger 500
-  expect "node2: off -> on"
+  expect_power 2 on off
   run 1 board restore stagger abc
   expect "expected a number"
 
@@ -269,8 +416,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
   printf 'node3_ram=8GB\nnode4_type=\nnode4_ram=\n' > "$BMCLI_STATE_CACHE"
   run 0 -v board restore stagger 0
   expect "restoring from $BMCLI_STATE_DEFAULT, $BMCLI_STATE, $BMCLI_STATE_CACHE"
-  expect "node1: off -> on"
-  expect "node2: off -> on"
+  expect_power 1 on off
+  expect_power 2 on off
   run 0 node inventory
   expect "node3 CM5"
   expect "node4 -      -"
@@ -328,7 +475,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     # without sync: power off adopts first (else "disabled" does nothing)
     mock reboot warm
     run 0 -v node power off 3
-    expect "node3: on -> off (rail adopted, rail off, en=0)"
+    expect_power 3 off on "rail adopted, rail off, en=0"
     run 0 -v node 3
     expect "node3 off      off   0"
     run 0 node power on 3
@@ -361,8 +508,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
   else
     expect "node1 off"          # v2.4: SoC pins reset
     run 0 board restore
-    expect "node1: off -> on"
-    expect "node3: off -> on"
+    expect_power 1 on off
+    expect_power 3 on off
   fi
   mock reboot cold
   run 0 -v node
@@ -371,19 +518,19 @@ for BMCLI_BOARD in v2_4 v2_5; do
     # the USB boot line reads asserted, undriven: released before power on
     expect "node2 off      off   1*  off   -      1"
     run 0 -v node power on 2
-    expect "node2: off -> on (boot=0, rail on, en=1)"
+    expect_power 2 on off "boot=0, rail on, en=1"
     run 0 node power off 2
     mock reboot cold
     run 0 -v node
   fi
   if [ "$BMCLI_BOARD" = v2_5 ]; then
     expect "node2 off      off   1"   # en asserted after the SPL cleared the latch
-    run 0 node power off 2
-    expect "node2: off -> off (en=0)"
+    run 0 -v node power off 2
+    expect_power 2 off off "en=0"
   fi
   run 0 board restore
-  expect "node1: off -> on"
-  expect "node3: off -> on"
+  expect_power 1 on off
+  expect_power 3 on off
 
   #--- state cache: changes go to the cache, copied to the persistent
   #    file when it is missing or the mtimes are BMCLI_STATE_FLUSH_S apart
@@ -398,7 +545,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   if grep -q node3 "$BMCLI_STATE"; then current="cache: not due"; fail "flushed too early"; else ok; fi
   # restore and status read the cache first
   run 0 board restore
-  expect "node3: on (unchanged)"
+  expect_power 3 on
   # the persistent file 2000 s older than the cache: flushed with the next change
   touch -d "@$(( $(stat -c %Y "$BMCLI_STATE_CACHE") - 2000 ))" "$BMCLI_STATE"
   run 0 -v node power off 2
@@ -444,8 +591,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect_file "$BMCLI_STATE_CACHE" "node1_power=on"
   expect_file "$BMCLI_STATE_CACHE" "node4_power=on"
   run 0 board restore
-  expect "node1: off -> on"
-  expect "node4: on (unchanged)"
+  expect_power 1 on off
+  expect_power 4 on
 
   #--- en reads 1 while the rail is off (undriven line after a BMC boot):
   #    power on must still drive it, an RK1 needs it driven
@@ -453,21 +600,21 @@ for BMCLI_BOARD in v2_4 v2_5; do
   mock undriven node3-en 1
   run 0 -v node 3
   expect "node3 off      off   1*"
-  run 0 node power on 3
-  expect "node3: off -> on (rail on, en=1)"
+  run 0 -v node power on 3
+  expect_power 3 on off "rail on, en=1"
   run 0 -v node 3
   expect "node3 on       on    1  "
   # rail on and en reads 1, but undriven: on drives it, nothing else
   mock undriven node3-en 1
   mock clear
-  run 0 node power on 3
-  expect "node3: on -> on (en=1)"
+  run 0 -v node power on 3
+  expect_power 3 on on "en=1"
   expect_changes 1
   # off with an undriven 0 drives it
   mock set /sys/bus/platform/devices/node3-power/state disabled
   mock undriven node3-en 0
-  run 0 node power off 3
-  expect "node3: off -> off (en=0)"
+  run 0 -v node power off 3
+  expect_power 3 off off "en=0"
 
   #--- board sync drives en to match the rails
   fresh "$BMCLI_BOARD"
@@ -491,15 +638,15 @@ for BMCLI_BOARD in v2_4 v2_5; do
   fresh "$BMCLI_BOARD"
   run 0 node power on 1
   mock set /sys/class/net/node1/carrier 1
-  run 0 -t node power shutdown 1
-  expect "node1: on -> off (en pressed 1000ms, link down after 2.0s"
+  run 0 -v -t node power shutdown 1
+  expect_power 1 off on "en pressed 1000ms, link down after 2.0s"
   expect "rail off, en=0)"
   expect_file "$BMCLI_STATE_CACHE" "node1_power=off"
   run 0 -v node 1
   expect "node1 off      off   0  "
   # no link to watch: waits the whole timeout, then off
   run 0 node power on 1
-  run 0 node power shutdown timeout 5 1
+  run 0 -v node power shutdown timeout 5 1
   expect "no link to watch, waited 5s"
   expect "rail off, en=0"
   # link stays up (module ignores the button): forced after the timeout
@@ -508,12 +655,12 @@ for BMCLI_BOARD in v2_4 v2_5; do
   mock line node1-en 0
   mock line node1-en 1
   run 0 node power shutdown timeout 2 1
-  expect "node1: on -> off"
+  expect_power 1 off on
   expect "W: node1: did not go off in time, power cut"
   # off already: unchanged; dry run changes nothing
   mock clear
   run 0 node power shutdown 1
-  expect "node1: off (unchanged)"
+  expect_power 1 off
   expect_changes 0
   run 0 node power on 1
   mock set /sys/class/net/node1/carrier 1
@@ -526,12 +673,51 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 1 node power shutdown timeout x 1
   expect "expected seconds"
 
+  #--- the board lock: one switching command at a time
+  if "$LUA" -e 'require("posix.fcntl")' 2> /dev/null; then
+    hold() {  # hold <seconds>: the lock held by another process, until ready
+      rm -f "$tmp/lock.ready"
+      "$LUA" "$tests_dir/lockhold.lua" "$BMCLI_RUN_DIR/lock" "$tmp/lock.ready" "$1" "node power on 4" &
+      holder=$!
+      i=0; while [ ! -e "$tmp/lock.ready" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    }
+    run 0 node power off 2
+    hold 5
+    mock clear
+    run 2 node power on 2
+    expect "E: busy: 'node power on 4' (pid $holder) is switching the board, try again"
+    expect_changes 0
+    # reads and dry runs need no lock
+    run 0 node 2
+    expect "node2 off"
+    run 0 -n node power on 2
+    expect "would: "
+    # usage errors before the lock
+    run 1 node power on
+    expect "give the nodes"
+    # waiting: in vain, then for a holder that lets go in time
+    BMCLI_LOCK_WAIT=0.3 run 2 node msd stop 2
+    expect "(pid $holder) is switching the board, try again (waited 0s)"
+    BMCLI_LOCK_WAIT=x run 1 node power on 2
+    expect "BMCLI_LOCK_WAIT=x, expected seconds"
+    kill "$holder" 2> /dev/null; wait "$holder" 2> /dev/null
+    # a killed holder leaves no lock
+    run 0 node power on 2
+    expect_power 2 on off
+    hold 0.5
+    BMCLI_LOCK_WAIT=5 run 0 node power off 2
+    expect_power 2 off on
+    wait "$holder" 2> /dev/null
+  else
+    echo "skip: lock tests, no luaposix"
+  fi
+
   #--- power reset: power cycle, rail off, wait, on again
   fresh "$BMCLI_BOARD"
   run 0 node power on 1,2
   mock clear
-  run 0 -t node power reset 1
-  expect "node1: on -> on (rail off, en=0, off 2.0s, rail on, en=1)"
+  run 0 -v -t node power reset 1
+  expect_power 1 on on "rail off, en=0, off 2.0s, rail on, en=1"
   expect_changes 4
   # the order on the hardware: off first, then on
   if mock log | tr '\n' ' ' | grep -q "node1-power/state disabled .*node1-en=0 .*node1-power/state enabled .*node1-en=1"; then ok; else
@@ -539,7 +725,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   # the time off: default 2 s plus settle twice, delay overrides it
   t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
   if [ "${t:-0}" -ge 2200 ] && [ "$t" -lt 2300 ]; then ok; else current="power reset time"; fail "took ${t}ms"; fi
-  run 0 -t node power reset delay 0.5 1
+  run 0 -t -v node power reset delay 0.5 1
   expect "off 0.5s"
   t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out")"
   if [ "${t:-0}" -ge 700 ] && [ "$t" -lt 800 ]; then ok; else current="power reset delay"; fail "took ${t}ms"; fi
@@ -549,17 +735,17 @@ for BMCLI_BOARD in v2_4 v2_5; do
   # off nodes stay off, all: only the ones that are on are cycled
   mock clear
   run 0 node power reset all
-  expect "node1: on -> on"
-  expect "node2: on -> on"
-  expect "node3: off (unchanged)"
-  expect "node4: off (unchanged)"
+  expect_power 1 on on
+  expect_power 2 on on
+  expect_power 3 off
+  expect_power 4 off
   expect_changes 8
   run 0 -v node 3
   expect "node3 off      off   0  "
   # partial (rail on, en 0) is cycled too and comes back on
   mock set /sys/bus/platform/devices/node3-power/state enabled
-  run 0 node power reset 3
-  expect "node3: partial -> on (rail off, off 2.0s, rail on, en=1)"
+  run 0 -v node power reset 3
+  expect_power 3 on partial "rail off, off 2.0s, rail on, en=1"
   # dry run: prints the cycle, changes nothing
   mock clear
   run 0 -n node power reset 2
@@ -567,7 +753,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect "would: sleep 2000ms"
   expect "would: echo enabled > /sys/bus/platform/devices/node2-power/state"
   expect "would: gpioset -t0 node2-en=1"
-  expect "node2: on -> on"
+  expect_power 2 on on
   expect_changes 0
   run 1 node power on delay 3 1
   expect "delay only goes with reset"
@@ -1000,14 +1186,14 @@ for BMCLI_BOARD in v2_4 v2_5; do
       printf 'syslog=yes\nsyslog_socket=%s\n' "$tmp/none.sock" > "$BMCLI_CONF"
       LUA_CPATH_5_4="$tmp/nosuch/?.so" run 2 node power on 2
       expect "E: syslog is on, but luaposix is missing: install lua5.4-posix"
-      expect_not "node2: off -> on"
+      expect_not "  STATE: on # < off"
       run 0 node 2
       expect "node2 off"
       # no syslogd listening: one warning, the switch works
       printf 'syslog=yes\nsyslog_socket=%s\n' "$tmp/none.sock" > "$BMCLI_CONF"
       run 0 node power on 2
       expect "W: syslog: $tmp/none.sock"
-      expect "node2: off -> on"
+      expect_power 2 on off
       run 0 node power off 2
       rm -f "$BMCLI_CONF"
     else
@@ -1166,7 +1352,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect_file "$BMCLI_STATE" "node1_type=RK1"
     expect_file "$BMCLI_STATE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
     run 0 board restore
-    expect "node1: off (unchanged)"
+    expect_power 1 off
     # RK1 with its storage gadget: from its USB strings, as the CM4
     : > "$tmp/RK1.mass-storage-gadget64.bin"
     mock sata 1 1
@@ -1249,15 +1435,23 @@ for BMCLI_BOARD in v2_4 v2_5; do
     fi
   done
 
+  #--- delay and timeout limited: the board lock is held that long
+  fresh "$BMCLI_BOARD"
+  run 1 node power reset delay 3601 1
+  expect "delay: expected 0 to 3600 seconds"
+  run 1 node power shutdown timeout 1e9 1
+  expect "timeout: expected 0 to 3600 seconds"
+  run 0 -n node power reset delay 3600 1
+
   #--- state not writable (read-only overlay): the switch counts, a warning
   fresh "$BMCLI_BOARD"
   : > "$tmp/ro"
-  BMCLI_STATE="$tmp/ro/state" run 0 node power on 1
-  expect "node1: off -> on (rail on, en=1)"
-  expect "W: state not saved:"
+  BMCLI_STATE="$tmp/ro/state" run 0 -v node power on 1
+  expect_power 1 on off "rail on, en=1"
+  expect "W: state not flushed to $tmp/ro/state:"
   BMCLI_STATE="$tmp/ro/state" run 0 node power reset delay 0 1
-  expect "node1: on -> on"
-  expect "W: state not saved:"
+  expect_power 1 on on
+  expect "W: state not flushed to $tmp/ro/state:"
   # an explicit save still fails
   BMCLI_STATE="$tmp/ro/state" run 2 board save
   rm -f "$tmp/ro"
@@ -1272,8 +1466,8 @@ for BMCLI_BOARD in v2_4 v2_5; do
   run 0 board sync
   expect "node2 is partial"
   mock clear
-  run 0 node power on 2
-  expect "node2: partial -> on (en=1)"
+  run 0 -v node power on 2
+  expect_power 2 on partial "en=1"
 
   #--- grammar: node CLASS ACTION [DATA|NODES]
   fresh "$BMCLI_BOARD"
@@ -1287,7 +1481,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect "power reset: give the nodes"
   mock clear
   run 0 node power reset 2 delay 0
-  expect "node2: off (unchanged)"
+  expect_power 2 off
   run 0 node power status 2
   expect "node2 off"
   expect_not "node1"
@@ -1301,7 +1495,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
 
   #--- multicall: Node is "bmcli node"
   run_as Node 0 power on 3
-  expect "node3: off -> on"
+  expect_power 3 on off
   run_as Node 0 3
   expect "node3 on"
   expect_not "node1"
@@ -1317,7 +1511,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
   expect_not "board save"
   mock clear
   run_as Node 0 -n p of 3
-  expect "node3: on -> off"
+  expect_power 3 off on
   expect_changes 0
   run_as Node 0 power off 3
 done
@@ -1374,7 +1568,10 @@ complete() {
   esac
   if [ "$got" = "$want" ]; then ok; else fail "got '$got', expected '$want'"; fi
 }
-complete "board help node " bmcli
+complete "api board help node " bmcli
+complete "start " bmcli api
+complete "listen log loglevel nosync " bmcli api start
+complete "" bmcli api start listen
 complete "help inventory msd power status usb 1 2 3 4 all " bmcli node
 complete "help inventory msd power status usb 1 2 3 4 all " bmcli -v node
 complete "off on reset shutdown status " bmcli node power
@@ -1953,21 +2150,21 @@ for BMCLI_BOARD in v2_4 v2_5; do
   mock reboot cold
   run 0 board sync
   helper 0 on 1 3
-  expect "node1: off -> on"
-  expect "node3: off -> on"
+  expect_power 1 on off
+  expect_power 3 on off
   expect "node1 on"
   expect "node3 on"
   expect_not "node2"
   helper 0 on 3
-  expect "node3: on (unchanged)"
+  expect_power 3 on
   helper 0 pwr off 3 on 3
-  expect "node3: on -> off"
-  expect "node3: off -> on"
+  expect_power 3 off on
+  expect_power 3 on off
   helper 0 pwr reset 1
-  expect "node1: on -> on"
+  expect_power 1 on on
   helper 0 off all
-  expect "node1: on -> off"
-  expect "node2: off (unchanged)"
+  expect_power 1 off on
+  expect_power 2 off
   expect "node4 off"
   helper 0 pwr
   expect "node1 off"

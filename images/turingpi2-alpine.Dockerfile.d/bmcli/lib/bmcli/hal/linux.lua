@@ -194,7 +194,7 @@ end
 function hal.mkdir_p(dir)
   local rc, out = run("mkdir -p " .. shquote(dir))
   if rc ~= 0 then
-    return nil, { errmsg = "mkdir " .. dir .. ": " .. out, exitcode = 2 }
+    return nil, { errmsg = "mkdir " .. dir .. ": " .. (out:gsub("%s+$", "")), exitcode = 2 }
   end
   return true
 end

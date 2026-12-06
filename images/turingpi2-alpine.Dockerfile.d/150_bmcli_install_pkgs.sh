@@ -10,13 +10,27 @@ PS4='> ${0##*/}: '
 mkdir -p /target/tmp/cache/apk /target/tmp/cache/etckeeper
 
 # lua and libgpiod v2 tools (gpioset/gpioget --as-is); lua5.4-posix: syslog
-# over /dev/log
-chroot-apk /target add lua5.4 lua5.4-posix libgpiod
+# over /dev/log, the board lock, the API server's sockets; lua5.4-cjson: the
+# API's JSON
+chroot-apk /target add lua5.4 lua5.4-posix lua5.4-cjson libgpiod
 chroot /target sh -c 'command -v gpioset > /dev/null' || \
   chroot-apk /target add libgpiod-tools
 
 # kexec hooks in /etc/conf.d/kexec-load (dtc, fdtget, fdtput, dumpimage);
 # kexec-tools come with recipes/alpine/SBC+kexec
 chroot-apk /target add dtc u-boot-tools
+
+# the API's logins: PAM, through our checkpassword helper (src/), compiled
+# here, its build packages removed again
+BMCLI_SRC="${BMCLI_SRC:-$0.d}"
+chroot-apk /target add linux-pam
+chroot-apk /target add --virtual .bmcli-build gcc musl-dev linux-pam-dev
+mkdir -p /target/opt/bmcli/libexec /target/tmp/bmcli-build
+cp "$BMCLI_SRC/src/bmcli-checkpassword-pam.c" /target/tmp/bmcli-build/
+chroot /target gcc -O2 -Wall -Wextra -Werror -o /opt/bmcli/libexec/bmcli-checkpassword-pam \
+  /tmp/bmcli-build/bmcli-checkpassword-pam.c -lpam
+chroot /target strip /opt/bmcli/libexec/bmcli-checkpassword-pam
+rm -rf /target/tmp/bmcli-build
+chroot-apk /target del .bmcli-build
 
 find /target/etc -name "*.apk-*" -delete
