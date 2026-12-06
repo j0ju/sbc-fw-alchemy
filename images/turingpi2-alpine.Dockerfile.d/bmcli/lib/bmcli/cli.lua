@@ -111,6 +111,19 @@ local USAGE_BOARD = [[
                               front panel LEDs from the actual node state
   help                        this text]]
 
+local USAGE_API = [[
+  api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL]
+                              serve the REST API (JSON, /v1/...) until
+                              SIGTERM; SPEC: unix:PATH (default
+                              unix:$BMCLI_RUN_DIR/api.sock, mode 0600, no
+                              login) or ADDR:PORT, [ADDR6]:PORT, :PORT
+                              (login: Basic or session via PAM, or a static
+                              token); log: default stderr (syslog: ident
+                              bmcli-api); loglevel: default notice (info: a
+                              line per request); config: api_listen=,
+                              api_log=, api_log_level=, api_tokens_file=,
+                              api_auth_cmd=, api_cookie_secure=]]
+
 local USAGE_ENV = [[
 Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_STATE, BMCLI_STATE_CACHE, BMCLI_STATE_FLUSH_S,
@@ -146,8 +159,8 @@ local function usage(prog)
     return string.format("Usage: %s %s CLASS ACTION [DATA|NODES]\n\n%s\n\n%s",
       prog, OPTIONS, (USAGE_NODE:gsub("@@@@", prog)), USAGE_ENV)
   end
-  return string.format("Usage: bmcli %s OBJECT [CLASS] [ACTION] [DATA|NODES]\n\n%s\n\n%s\n\n%s",
-    OPTIONS, (USAGE_NODE:gsub("@@@@", "node")), USAGE_BOARD, USAGE_ENV)
+  return string.format("Usage: bmcli %s OBJECT [CLASS] [ACTION] [DATA|NODES]\n\n%s\n\n%s\n\n%s\n\n%s",
+    OPTIONS, (USAGE_NODE:gsub("@@@@", "node")), USAGE_BOARD, USAGE_API, USAGE_ENV)
 end
 
 local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
@@ -773,6 +786,105 @@ inventory.API = {
 }
 boardcmd.API = { status = { method = "GET", call = "board_status" } }
 
+--- the API server ---
+
+local apicmd = {
+  ARGS = { start = { "listen", "log", "loglevel" } },
+  VALUES = { listen = true, log = true, loglevel = true },
+}
+function apicmd.DEFAULT(argv, i)
+  return err(argv[i] and ("unknown api action '" .. argv[i] .. "', expected start") or "api: expected start")
+end
+
+local function words(s)
+  local t = {}
+  for w in (s or ""):gmatch("%S+") do t[#t + 1] = w end
+  return t
+end
+
+-- bmcli api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL]
+function apicmd.start(argv, i, ctx)
+  if ctx.dry then return err("api start: no dry run here, a request asks for one (dry=1)") end
+  local o = { listen = {} }
+  while argv[i] do
+    local w, me = CLI.match(apicmd.ARGS.start, argv[i])
+    if me then return nil, me end
+    if not w then return err("unexpected '" .. argv[i] .. "', expected listen, log or loglevel") end
+    local v = argv[i + 1]
+    if not v then return err(w .. ": expected a value") end
+    if w == "listen" then o.listen[#o.listen + 1] = v else o[w] = v end
+    i = i + 2
+  end
+  local conf, run_dir = ctx.conf or {}, os.getenv("BMCLI_RUN_DIR") or "/run/bmcli"
+  if #o.listen == 0 then
+    o.listen = words(config.get(conf, "api_listen", "BMCLI_API_LISTEN", "unix:" .. run_dir .. "/api.sock"))
+  end
+  local api = require("bmcli.api")
+  for _, l in ipairs(o.listen) do
+    local spec, pe = api.parse_listen(l)
+    if not spec then return nil, pe end
+  end
+  local mode = o.log or config.get(conf, "api_log", "BMCLI_API_LOG", "stderr")
+  if mode ~= "stderr" and mode ~= "syslog" then return err("log: expected stderr or syslog, got '" .. mode .. "'") end
+  local level, le = log.level(o.loglevel or config.get(conf, "api_log_level", "BMCLI_API_LOG_LEVEL", "notice"))
+  if not level then return nil, le end
+
+  -- the server's log; the changes (notice) also to syslog in stderr mode,
+  -- as a CLI run does (syslog=, syslog_facility=)
+  local slog = log.new()
+  local events
+  if mode == "stderr" then
+    slog:add(log.stderr(level))
+    local cl, cle = M.logger(conf, ctx.hal_name, "bmcli-api")
+    if not cl then return nil, cle end
+    events = cl:backend("syslog")
+  else
+    local fac, _ = syslog.parse(config.get(conf, "syslog_facility", "BMCLI_SYSLOG_FACILITY", "local0.notice"))
+    if not fac then return nil, _ end
+    slog:add(log.syslog(level, {
+      path = config.get(conf, "syslog_socket", "BMCLI_SYSLOG_SOCKET", "/dev/log"),
+      facility = fac, ident = "bmcli-api",
+      on_error = function(msg) io.stderr:write("W: ", msg, "\n") end,
+    }))
+  end
+  if events then slog:add(events) end
+  -- a request's context: its own ops, the server's log backends
+  local function logger()
+    local l = log.new()
+    for _, b in ipairs(slog.backends) do l:add(b) end
+    return l
+  end
+
+  local auth = require("bmcli.auth")
+  local cmd = words(config.get(conf, "api_auth_cmd", "BMCLI_API_AUTH_CMD", ""))
+  local secure = config.get(conf, "api_cookie_secure", "BMCLI_API_COOKIE_SECURE", "no")
+  local A = auth.new({
+    auth_cmd = #cmd > 0 and cmd or nil,
+    tokens_file = config.get(conf, "api_tokens_file", "BMCLI_API_TOKENS", auth.DEFAULTS.tokens_file),
+    sessions_dir = run_dir .. "/sessions",
+    cookie_secure = secure == "yes",
+  })
+  local stat = require("posix.sys.stat")
+  local tst = stat.stat(A.tokens_file)
+  if tst and (tst.st_mode & tonumber("077", 8)) ~= 0 then
+    slog:warning("api: %s is readable by others (chmod 600)", A.tokens_file)
+  end
+  for _, s in ipairs(o.listen) do
+    if not s:find("^unix:") and not require("posix.unistd").access(A.auth_cmd[1], "x") then
+      slog:warning("api: %s missing, logins over %s refused (503)", A.auth_cmd[1], s)
+    end
+  end
+
+  local env = {
+    routes = api.routes(M.commands),
+    auth = A,
+    context = function(opts)
+      return M.context({ dry = opts.dry, dry_out = opts.dry_out, logger = logger }, "bmcli-api")
+    end,
+  }
+  return api.run({ listen = o.listen, log = slog, env = env })
+end
+
 local function help(_, _, ctx)
   out("%s", usage(ctx and ctx.prog or "bmcli"))
   return true
@@ -782,6 +894,7 @@ M.commands = {
   PRIORITY = { "node", "board" },
   node = node,
   board = boardcmd,
+  api = apicmd,
   help = help,
   DEFAULT = function(argv, i, ctx)
     if argv[i] then return err("unknown object '" .. argv[i] .. "', try 'help'") end
@@ -932,6 +1045,7 @@ function M.context(ctx, prog)
   -- dry run: the changes it would make to stdout, or to ctx.dry_out(line)
   if ctx.dry then hal = require("bmcli.hal.dryrun")(hal, ctx.dry_out) end
   ctx.ops = ops_mod.new(hal, profile)
+  ctx.conf, ctx.hal_name = conf, hal_name
   local lg, lerr = (ctx.logger or M.logger)(conf, hal_name, prog or "bmcli", ctx.verbose)
   if not lg then return nil, lerr end
   ctx.log, ctx.ops.log = lg, lg

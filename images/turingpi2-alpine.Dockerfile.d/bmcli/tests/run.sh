@@ -112,6 +112,10 @@ for BMCLI_BOARD in v2_4 v2_5; do
     if "$LUA" "$tests_dir/api.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
     [ -n "$VERBOSE" ] && cat "$tmp/out"
     fresh "$BMCLI_BOARD"
+    current="tests/apistart.lua [$BMCLI_BOARD]"
+    if BMCLI_SYSLOG=no "$LUA" "$tests_dir/apistart.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+    [ -n "$VERBOSE" ] && cat "$tmp/out"
+    fresh "$BMCLI_BOARD"
     current="tests/auth.lua [$BMCLI_BOARD]"
     rm -rf "${tmp:?}/sessions"
     if "$LUA" "$tests_dir/auth.lua" "$tmp" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
@@ -1434,7 +1438,10 @@ complete() {
   esac
   if [ "$got" = "$want" ]; then ok; else fail "got '$got', expected '$want'"; fi
 }
-complete "board help node " bmcli
+complete "api board help node " bmcli
+complete "start " bmcli api
+complete "listen log loglevel " bmcli api start
+complete "" bmcli api start listen
 complete "help inventory msd power status usb 1 2 3 4 all " bmcli node
 complete "help inventory msd power status usb 1 2 3 4 all " bmcli -v node
 complete "off on reset shutdown status " bmcli node power

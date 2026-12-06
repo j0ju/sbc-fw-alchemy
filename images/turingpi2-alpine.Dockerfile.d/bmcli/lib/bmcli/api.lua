@@ -301,7 +301,7 @@ function api.parse_listen(s)
 end
 
 -- spec (api.parse_listen) -> fd | nil, err; a unix socket gets mode
--- spec.mode (default 0600); it must not exist (see api.unix_free)
+-- spec.mode (default 0600); it must not exist (api.unix_free, api.run)
 function api.listen(spec)
   local function e(m) return nil, { errmsg = "listen: " .. m, exitcode = 2, kind = "failed" } end
   if spec.unix then
@@ -327,6 +327,26 @@ function api.listen(spec)
   local lok, le = socket.listen(fd, 16)
   if not lok then unistd.close(fd); return e(tostring(le)) end
   return fd
+end
+
+-- a unix socket path before listening: true (free) | true, "stale" (a
+-- socket nobody answers on, removed) | nil, err (a server answers on it,
+-- or it is no socket)
+function api.unix_free(path)
+  local stat = require("posix.sys.stat")
+  local st = stat.lstat(path)
+  if not st then return true end
+  if stat.S_ISSOCK(st.st_mode) == 0 then
+    return nil, { errmsg = path .. ": exists and is no socket", exitcode = 2, kind = "state" }
+  end
+  local fd = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+  local ok = fd and socket.connect(fd, { family = socket.AF_UNIX, path = path })
+  if fd then unistd.close(fd) end
+  if ok then
+    return nil, { errmsg = path .. ": an API server answers on it already", exitcode = 2, kind = "busy" }
+  end
+  os.remove(path)
+  return true, "stale"
 end
 
 local function peer_name(addr)
@@ -407,6 +427,42 @@ function api.serve(fds, opts)
   end
   for _, fd in ipairs(fds) do unistd.close(fd) end
   for _, p in ipairs(opts.unix or {}) do os.remove(p) end
+  return true
+end
+
+-- the server: opens the listeners (o.listen: specs as api.parse_listen
+-- takes them; parent dirs of unix sockets made 0755; stale sockets
+-- removed), then serves until SIGTERM / SIGINT, removes its sockets.
+-- o: listen, log (server logger), env (api.handle's), on_ready
+-- returns true | nil, err (nothing could be opened, all closed again)
+function api.run(o)
+  local stat = require("posix.sys.stat")
+  local fds, unix = {}, {}
+  local function undo(e)
+    for _, fd in ipairs(fds) do unistd.close(fd) end
+    for _, p in ipairs(unix) do os.remove(p) end
+    return nil, e
+  end
+  if #o.listen == 0 then return nil, { errmsg = "api: nothing to listen on", exitcode = 1 } end
+  for _, s in ipairs(o.listen) do
+    local spec, pe = api.parse_listen(s)
+    if not spec then return undo(pe) end
+    if spec.unix then
+      local dir = spec.unix:match("^(.+)/[^/]*$")
+      if dir and not stat.stat(dir) then stat.mkdir(dir, tonumber("755", 8)) end
+      local free, why = api.unix_free(spec.unix)
+      if not free then return undo(why) end
+      if why == "stale" then o.log:warning("api: removed the stale socket %s", spec.unix) end
+    end
+    local fd, le = api.listen(spec)
+    if not fd then return undo(le) end
+    fds[#fds + 1] = fd
+    if spec.unix then unix[#unix + 1] = spec.unix end
+  end
+  o.log:notice("api: serving %s", table.concat(o.listen, ", "))
+  api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
+    on_ready = o.on_ready })
+  o.log:notice("api: stopped")
   return true
 end
 

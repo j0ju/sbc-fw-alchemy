@@ -562,7 +562,8 @@ and poweroff too (default runlevel left before `mount-ro`), so the cached state
 reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
 `RO=yes`) the flush fails with a warning. Stop never fails: errors are
 shown, then ignored. BootToRam stops it before the switch to RAM and does not
-start it there (`/etc/conf.d/BootToRam`). Other modes (eg. an API daemon) may follow.
+start it there (`/etc/conf.d/BootToRam`). With `BMC_API=yes` it also runs
+the REST API (below) as a daemon, started after the sync, stopped first.
 
 For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,
 `/dev/ttyS1..4`) to `115200 raw -echo` in `start_post()`: in tty defaults a
@@ -571,6 +572,44 @@ node console gives nothing when read.
 Tested on v2.4 with an RK1 and a CM4 running over a kexec reboot: both ran
 through (no shutdown of the RK1, whose en is its power button), all four en
 lines were driven, the power LED was set again.
+
+## REST API
+
+`bmcli api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL]`
+serves the node and board commands as JSON over HTTP until SIGTERM. The
+service runs it with `BMC_API=yes` (`/etc/conf.d/bmc`, `BMC_API_OPTS`,
+default `log syslog`); its pid in `/run/bmcli/api.pid`, early errors in
+`/run/bmcli/api.err`.
+
+- Listeners: `api_listen=` in `/etc/bmcli/bmcli.conf` (space separated),
+  default `unix:/run/bmcli/api.sock` (mode 0600, root only: no login).
+  TCP: `ADDR:PORT`, `[ADDR6]:PORT`, `:PORT` (all addresses), eg.
+  `api_listen=unix:/run/bmcli/api.sock :8080`. Plain HTTP: put a TLS proxy
+  in front (and `api_cookie_secure=yes`).
+- A socket left by a killed server is removed at start (a warning); one a
+  server still answers on is refused. SIGTERM removes the socket.
+- Log: `log stderr` (default) or `syslog` (ident `bmcli-api`), `loglevel`
+  default notice: start, stop and the changes (`power: ...`); `info` adds
+  a line per request (peer, method, path, status, user, ms; never
+  passwords or tokens). In stderr mode the changes also go to syslog, as
+  with the CLI.
+- Login over TCP (`/v1/login`, Basic, Bearer, static tokens): see the
+  plan notes in `CLAUDE.md`; users are checked by PAM (service
+  `bmcli-api`, `/etc/pam.d/bmcli-api`) through
+  `/opt/bmcli/libexec/bmcli-checkpassword-pam`; static tokens in
+  `/etc/bmcli/static.token.db` (0600, `user:token:scopes`).
+
+```
+# curl -s --unix-socket /run/bmcli/api.sock http://bmc/v1/node/power?nodes=3
+# curl -s --unix-socket /run/bmcli/api.sock -H Content-Type:application/json \
+    -d '{"nodes":[3]}' http://bmc/v1/node/power/on
+# curl -s -u admin http://tp24:8080/v1/board
+```
+
+Routes: `GET /v1` lists them. Answers: `{"ok", "result", "log", "error":
+{"kind", "message"}}`; error kinds as HTTP status: usage 400, unauthorized
+401, forbidden 403, notfound 404, busy/state 409, unsupported 422 (eg. msd
+of two nodes on v2.4), failed 500. `dry=1` (query or body) is a dry run.
 
 ## Tests
 

@@ -520,8 +520,8 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   the waits); (2b) DONE (12/2026, mock tests only) actions.lua, cli.lua
   renders, error kinds in ops; (3) DONE (12/2026) board lock;
   (4) DONE (12/2026) `api.lua`, `http.lua`, see "API server" below;
-  (5) DONE (12/2026) auth, see "API auth" below; (6) `api start`, socket
-  handling, `BMC_MODE=api`; (7) client backend; (8) `/metrics`; (9) tests
+  (5) DONE (12/2026) auth, see "API auth" below; (6) DONE (12/2026) `api
+  start`, socket handling, `BMC_API=yes`; (7) client backend; (8) `/metrics`; (9) tests
   on the mock (existing cases once more through the client, same output;
   409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
   `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
@@ -555,6 +555,17 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   "broken" -> 111). On tp24 (TCP, real PAM, a local user): Basic, login,
   cookie, Bearer, logout, scopes; a wrong password takes ~3 s (pam_unix
   ~2 s + fail_delay_ms 1 s).
+- `api start` (step 6, 12/2026): cli.lua `apicmd.start` builds the
+  server logger (stderr or syslog; in stderr mode the CLI's syslog
+  backend added for the changes), per request a fresh `M.context` with a
+  logger sharing those backends, auth from `api_*` config keys;
+  `api.run` opens the listeners (`api.unix_free`: refuse when a server
+  answers, remove a stale socket), serves, logs start/stop at notice. An
+  explicit `listen` replaces `api_listen` (no implicit unix socket).
+  Service: `BMC_API=yes` (orthogonal to `BMC_MODE`, not a mode `api` as
+  planned: restore + API works), start-stop-daemon with pidfile,
+  `--wait 1000`. Tests: `tests/apistart.lua` (process level). On tp24:
+  service start/stop, stale socket after kill -9, syslog lines.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),
