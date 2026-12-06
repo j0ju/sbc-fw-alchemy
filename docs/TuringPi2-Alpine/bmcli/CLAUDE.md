@@ -529,7 +529,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   on the mock (existing cases once more through the client, same output;
   409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
   `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
-  `update-rc`; (11) hardware v2.4 and v2.5; (12) docs; (13) web UI.
+  `update-rc`; (11) hardware v2.4 DONE (12/2026), v2.5 open; (12) docs; (13) web UI.
 - API server (step 4, 12/2026): `http.lua` (HTTP subset over a luaposix
   fd: Content-Length only, `Expect: 100-continue` answered, 16 KiB head,
   64 KiB body, 10 s), `api.lua`: `api.routes(cli.commands)` from the `API`
@@ -600,6 +600,19 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   the branch; +37 KB. Helper checked in an image chroot (bin/IRun) with a
   real PAM user: ok 0, wrong password / unknown user 1, PROG run. Not
   flashed (tp24 was put on the main image 3e8a1a7 with a read-only root).
+- Hardware (step 11, v2.4, 12/2026): tp24 on the image of bmcli-api/09
+  (b711a27, OS update from /tmp, kexec, 29 s). Root read-only there
+  (/etc/conf.d/mmc RO=yes), so no config change: `bmcli api start` by
+  hand (BMCLI_API_LISTEN, BMCLI_API_TOKENS in /tmp). Passed: client ==
+  `-L`, power on/again/off node 3 through the client (new output), 422
+  msd 1,3, TCP 401 (wrong Basic ~3.3 s), token scopes (200, 403),
+  /metrics with a metrics token (0.45 s), SIGTERM removes the socket,
+  stale socket -> local with a warning. Not on hardware: a PAM login
+  (no writable /etc/passwd; chroot test above), BMC_API=yes in the
+  service (conf.d read-only; tested on the dev overlay in step 6).
+  Seen: with RO=yes the first change warns "state not saved: cannot open
+  /var/lib/bmcli/state.tmp" though the cache was saved (the flush
+  failed): print_saved should say "not flushed". v2.5: tp25 offline.
 - TODO pentest of the API (before it listens on TCP outside the lab):
   auth bypass (unix vs TCP peer, /v1/login, /v1/logout, scope prefixes,
   "/v1" open to every token, path normalisation: trailing "/", "//",
