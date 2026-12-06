@@ -113,6 +113,24 @@ output/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
 	$(Q) mkdir -p output
 	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-msg64 -e HOME=/workspace -e KERNEL_COMP=$(TURINGPI2_RK1_MSG64_COMP) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
 
+# RK1 usbboot loader (PoC, docs/TuringPi2-Alpine/BMC-USBBoot-Options-PoC.md):
+# a loader for "rkdeveloptool db", U-Boot with a boot menu: bootflow scan
+# (disks, network), iPXE, GRUB (arm64 EFI, appended, bootefi from RAM);
+# default entry 0..3 after TURINGPI2_RK1_LOADER_DELAY s; not in the image
+TURINGPI2_RK1_LOADER_DEFAULT ?= 0
+TURINGPI2_RK1_LOADER_DELAY ?= 5
+output/turingpi2-alpine.RK1.usbboot-loader.bin: \
+  images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh.d/*) \
+  images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/rkboot_pack.py \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/u-boot.patches/*.patch) \
+  .deps/img-mangler.built \
+  .deps/turingpi2-buildroot.volume \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-loader -e HOME=/workspace -e LOADER_DEFAULT=$(TURINGPI2_RK1_LOADER_DEFAULT) -e LOADER_DELAY=$(TURINGPI2_RK1_LOADER_DELAY) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
+
 # seed of the mmc-data partition (2nd partition, /mmc on the BMC) of
 # output/turingpi2-alpin%.img, .sqfs.img, .erofs.img: the storage gadgets for bmcli node msd and
 # node inventory, by type (RK1, CM4, CM5) as bmcli looks for them:
