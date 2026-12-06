@@ -529,7 +529,7 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   on the mock (existing cases once more through the client, same output;
   409/422, auth, sessions, tokens, stale socket, metrics); (10) packaging:
   `lua5.4-cjson`, `linux-pam`, the checkpassword build, guarded
-  `update-rc`; (11) hardware v2.4 DONE (12/2026), v2.5 open; (12) docs; (13) web UI.
+  `update-rc`; (11) DONE (12/2026) hardware v2.4 and v2.5; (12) docs; (13) web UI.
 - API server (step 4, 12/2026): `http.lua` (HTTP subset over a luaposix
   fd: Content-Length only, `Expect: 100-continue` answered, 16 KiB head,
   64 KiB body, 10 s), `api.lua`: `api.routes(cli.commands)` from the `API`
@@ -612,7 +612,18 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   service (conf.d read-only; tested on the dev overlay in step 6).
   Seen: with RO=yes the first change warns "state not saved: cannot open
   /var/lib/bmcli/state.tmp" though the cache was saved (the flush
-  failed): print_saved should say "not flushed". v2.5: tp25 offline.
+  failed): print_saved should say "not flushed" (fixed: 927f12f, and
+  through the API the client no longer shows the server's state
+  problems, the server logs them).
+- Hardware (step 11, v2.5, 12/2026): tp25 on the image 927f12f (OS update
+  from /tmp, kexec, 32 s), overlay rw for the test (user OK), reverted
+  after. Passed with BMC_API=yes in the service: client == `-L`, power
+  on/again/off node 3 (new output), msd start/stop 3 through the client
+  (rpiboot, 9.7 s), TCP: Basic and session login by real PAM (cookie,
+  Bearer, logout), token scopes, /metrics (0.38 s), service stop removes
+  the socket, kill -9 + restart removes the stale one. `usb release` is
+  not available on v2.5 (exit 2, same through the API); msd stop leaves
+  the hub to the BMC (set back by hand).
 - TODO pentest of the API (before it listens on TCP outside the lab):
   auth bypass (unix vs TCP peer, /v1/login, /v1/logout, scope prefixes,
   "/v1" open to every token, path normalisation: trailing "/", "//",
