@@ -593,6 +593,19 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   driven again: off # < off). tests/run.sh: `expect_power N STATE [OLD]
   [ACTIONS]`, -v on the commands whose actions are checked. The bmc
   service's `log_lines` drops the blocks with `CHANGED: NO`.
+- TODO pentest of the API (before it listens on TCP outside the lab):
+  auth bypass (unix vs TCP peer, /v1/login, /v1/logout, scope prefixes,
+  "/v1" open to every token, path normalisation: trailing "/", "//",
+  "%2f", ".."); session token in the cookie as a path (only 64 hex);
+  HTTP parsing (http.lua: Content-Length, no Transfer-Encoding, header
+  and body limits, slow clients, 100-continue, pipelining); DoS: a fork
+  per connection without a limit, a long action holding the lock; brute
+  force (fail_delay_ms is per request process, no lockout, no rate
+  limit); the PAM helper (fd 3 input, 512 bytes, NUL handling, runs as
+  root); static tokens (plain text, file mode, compare time); CSRF and
+  cookie flags behind the TLS proxy (SameSite=Strict, Secure); JSON
+  (deep nesting, huge numbers, cjson errors); log injection (newlines in
+  user names or paths in the access line, syslog).
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),
