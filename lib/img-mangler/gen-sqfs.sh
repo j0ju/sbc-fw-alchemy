@@ -23,7 +23,8 @@ chmod 0755 /target/run
 
 # version: <name>.<date>-<git rev>[+dirty], eg. turingpi2-alpine.2026-12-04-20.39-4ded58b
 # (OS update and gen-multi-rootfs-sd-img.sh name the ROOTFS.<version> dir after it)
-GITREV="$( cd /src ; git log HEAD^..HEAD --oneline | awk '$0=$1' )"
+# rev-parse: "git log HEAD^..HEAD" lists a merged branch's commits too
+GITREV="$( cd /src ; git rev-parse --short HEAD )"
 DATE="$( date +%Y-%m-%d-%H.%M )"
 VERSION="${IMAGE##*/}"
 VERSION="${VERSION%%.*}.$DATE-$GITREV+dirty"
