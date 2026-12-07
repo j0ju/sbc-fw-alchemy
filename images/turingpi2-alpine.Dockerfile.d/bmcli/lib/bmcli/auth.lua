@@ -28,6 +28,7 @@ M.DEFAULTS = {
   auth_cmd = { "/opt/bmcli/libexec/bmcli-checkpassword-pam", "bmcli-api" },
   tokens_file = "/etc/bmcli/static.token.db",
   sessions_dir = "/run/bmcli/sessions",
+  shadow_file = "/etc/shadow",
   idle_s = 1800,
   max_s = 43200,
   cookie_secure = false,
@@ -178,17 +179,49 @@ local function valid_token(t) return type(t) == "string" and t:find("^%x+$") and
 
 function M:session_path(token) return self.sessions_dir .. "/" .. token end
 
+-- FNV-1a, 64 bit (Lua integers wrap): a change mark, not a secret
+local function fnv(s)
+  local h = 0xcbf29ce484222325
+  for i = 1, #s do h = (h ~ s:byte(i)) * 0x100000001b3 end
+  return string.format("%016x", h)
+end
+
+-- the account mark of user: a hash of its shadow password field and expiry
+-- date | nil, why ("no shadow": the file is unreadable or the user is not
+-- in it, eg. another PAM backend; "locked", "expired", "no such user")
+-- A session stores it at login and is valid only while it stays the same,
+-- so a password change, passwd -l, userdel or expiry ends the sessions
+-- (security audit 2026-12-06).
+function M:account_mark(user)
+  local f = self.shadow_file and io.open(self.shadow_file, "r")
+  if not f then return nil, "no shadow" end
+  for line in f:lines() do
+    local name, pw, rest = line:match("^([^:]*):([^:]*):?(.*)$")
+    if name == user then
+      f:close()
+      -- rest: lastchg:min:max:warn:inactive:expire:reserved
+      local expire = tonumber((rest .. "::::::"):match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:]*)") or "")
+      if pw == "" or pw:find("^[!*]") then return nil, "locked" end
+      if expire and expire * 86400 <= now() then return nil, "expired" end
+      return fnv(user .. ":" .. pw .. ":" .. tostring(expire or ""))
+    end
+  end
+  f:close()
+  return nil, "no shadow"
+end
+
 -- the user of a valid session, touched | nil
 function M:session(token)
   if not valid_token(token) then return nil end
   local p = self:session_path(token)
   local f = io.open(p, "r")
   if not f then return nil end
-  local user, created = (f:read("*l") or ""):match("^(%S+)%s+(%d+)$")
+  local user, created, mark = (f:read("*l") or ""):match("^(%S+)%s+(%d+)%s+(%S+)$")
   f:close()
   local st = require("posix.sys.stat").stat(p)
   local t = now()
-  if not user or not st or tonumber(created) + self.max_s < t or st.st_mtime + self.idle_s < t then
+  if not user or not st or tonumber(created) + self.max_s < t or st.st_mtime + self.idle_s < t
+    or (mark ~= "-" and self:account_mark(user) ~= mark) then
     os.remove(p)
     return nil
   end
@@ -219,7 +252,10 @@ function M:new_session(user)
   local p = self:session_path(token)
   local f = io.open(p, "w")
   if not f then return nil, "cannot write " .. p end
-  f:write(string.format("%s %d\n", user, now()))
+  -- "-": not in the shadow file (another backend): not checked again;
+  -- "!" (locked or expired in shadow, yet PAM said yes): never valid
+  local mark, why = self:account_mark(user)
+  f:write(string.format("%s %d %s\n", user, now(), mark or (why == "no shadow" and "-" or "!")))
   f:close()
   stat.chmod(p, tonumber("600", 8))
   return token

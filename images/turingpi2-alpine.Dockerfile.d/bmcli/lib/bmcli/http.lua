@@ -83,8 +83,14 @@ local function parse_head(head)
   local h = {}
   for _, l in ipairs(lines) do
     if l ~= "" then
-      local k, v = l:match("^([^:%s]+):%s*(.-)%s*$")
+      -- no "(.-)%s*$": it backtracks, O(n^2) on "X: a<16000 spaces>b"
+      -- (20 s CPU before auth; security audit 2026-12-06)
+      local k, v = l:match("^([^:%s]+):(.*)$")
       if not k then return nil end
+      v = v:gsub("^%s+", "")
+      local e = #v
+      while e > 0 and v:find("^%s", e) do e = e - 1 end
+      v = v:sub(1, e)
       k = k:lower()
       h[k] = h[k] and (h[k] .. ", " .. v) or v
     end

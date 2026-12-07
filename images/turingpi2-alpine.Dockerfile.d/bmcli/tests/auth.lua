@@ -36,8 +36,18 @@ f:close()
 local sessions = tmp .. "/sessions"
 os.execute("rm -rf '" .. sessions .. "'")
 
+-- the account check of sessions reads this shadow fixture (admin's entry
+-- is what checkpassword.lua accepts; the hash is never checked here)
+local shadow = tmp .. "/shadow"
+local function set_shadow(line)
+  local sf = assert(io.open(shadow, "w"))
+  sf:write("root:*:20000:0:99999:7:::\n", line and (line .. "\n") or "")
+  sf:close()
+end
+set_shadow("admin:$6$salt$old:20000:0:99999:7:::")
+
 local A = auth.new({ auth_cmd = { "lua5.4", dir .. "/checkpassword.lua" }, tokens_file = tokens,
-  sessions_dir = sessions, fail_delay_ms = 0 })
+  sessions_dir = sessions, shadow_file = shadow, fail_delay_ms = 0 })
 local env = { routes = api.routes(cli.commands), auth = A, context = function(o)
   return cli.context({ dry = o.dry, dry_out = o.dry_out, logger = function() return log.new() end }, "t")
 end }
@@ -120,7 +130,7 @@ st = call("GET", "/v1/node", { authorization = "Bearer " .. token })
 check(st == 401 and not io.open(sessions .. "/" .. token), "idle session expired and removed")
 token = login()
 f = assert(io.open(sessions .. "/" .. token, "w"))
-f:write("admin ", os.time() - 50000, "\n")
+f:write("admin ", os.time() - 50000, " -\n")
 f:close()
 st = call("GET", "/v1/node", { authorization = "Bearer " .. token })
 check(st == 401, "session past max_s expired")
@@ -129,6 +139,42 @@ st = call("GET", "/v1/node", { authorization = "Bearer " .. token:sub(1, 63) .. 
 check(st == 401, "unknown token: 401")
 st = call("GET", "/v1/node", { cookie = "bmcli_session=../../etc/passwd" })
 check(st == 401, "path in the cookie: 401")
+
+-- sessions end when the account changes (security audit 2026-12-06)
+local function session_ok(t) return (call("GET", "/v1/node", { authorization = "Bearer " .. t })) == 200 end
+local function first_line(t)
+  local sf = io.open(sessions .. "/" .. t)
+  local l = sf and sf:read("*l")
+  if sf then sf:close() end
+  return l or ""
+end
+token = login()
+check(first_line(token):find("^admin %d+ %x+$") and session_ok(token), "session bound to the account mark")
+set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
+check(not session_ok(token) and not io.open(sessions .. "/" .. token), "password changed: session ended")
+token = login()
+set_shadow("admin:!$6$salt$new:20000:0:99999:7:::")
+check(not session_ok(token), "account locked (passwd -l): session ended")
+set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
+token = login()
+set_shadow(nil)
+check(not session_ok(token), "user removed: session ended")
+set_shadow("admin:$6$salt$new:20000:0:99999:7::1:")
+token = login()
+check(first_line(token):find(" !$") and not session_ok(token), "expired in shadow: session never valid")
+set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
+token = login()
+f = assert(io.open(sessions .. "/" .. token, "w"))
+f:write("admin ", os.time(), "\n")
+f:close()
+check(not session_ok(token), "old session format without a mark: 401")
+set_shadow(nil)
+token = login()
+check(first_line(token):find(" %-$") and session_ok(token), "user not in shadow (other backend): mark -, valid")
+A.shadow_file = tmp .. "/no-such-shadow"
+check(session_ok(token), "mark -: not checked again")
+set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
+A.shadow_file = shadow
 local A2 = auth.new({ cookie_secure = true })
 check(A2:cookie("ab"):find("; Secure"), "cookie_secure: Secure")
 

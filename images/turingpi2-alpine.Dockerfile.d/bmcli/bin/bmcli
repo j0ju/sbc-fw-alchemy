@@ -17,7 +17,17 @@ if not os.getenv("BMCLI_LIB") and not exists(lib .. "/bmcli/cli.lua") and arg an
   if f then f:close() end
   if real and real ~= "" then lib = dirname(real) .. "/../lib" end
 end
-package.path = lib .. "/?.lua;" .. package.path
+-- only absolute search paths besides lib: bmcli runs as root, Lua's
+-- defaults "./?.lua", "./?.so" would load code from the caller's cwd
+-- (cjson, luaposix are C modules only, so the Lua searcher sees the cwd
+-- first; security audit 2026-12-06)
+local function absolute(p)
+  local t = {}
+  for e in p:gmatch("[^;]+") do if e:sub(1, 1) == "/" then t[#t + 1] = e end end
+  return table.concat(t, ";")
+end
+package.path = lib .. "/?.lua;" .. absolute(package.path)
+package.cpath = absolute(package.cpath)
 
 local cli = require("bmcli.cli")
 -- multicall: the name it is called by (eg. Node, a symlink) selects a subtree

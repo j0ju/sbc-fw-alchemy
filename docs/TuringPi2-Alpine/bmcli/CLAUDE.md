@@ -684,10 +684,14 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   Cloudflare security-audit skill, quick profile, on main 10e50a0;
   results in `../sec-audit-pentest/2026-12-06-bmcli-run-1/` (REPORT.md;
   index and how to compare runs in `../sec-audit-pentest/README.md`).
-  Confirmed, not fixed yet: Lua modules from the cwd (`bin/bmcli`
-  keeps `./?.lua`), quadratic header trim before auth (`http.lua`
-  parse_head), sessions not revalidated after a password change or lock
-  (`auth.lua` session). Open leads: newlines in node USB strings in the
+  Confirmed, fixed on bmcli-api/12d-sec-fixes (with regression tests):
+  Lua modules from the cwd (`bin/bmcli` kept `./?.lua`: now absolute
+  paths only), quadratic header trim before auth (`http.lua` parse_head:
+  now gsub + byte loop), sessions not revalidated after a password
+  change or lock (`auth.lua`: the session file has a third field, an
+  FNV-1a mark of the shadow password field and expiry, "-" for users not
+  in shadow (not checked again), "!" if locked/expired at login; old
+  two-field files are refused). Open leads: newlines in node USB strings in the
   state file, the failed-login table never shrinks. Deferred: node
   detection by USB id only. Put later runs next to it.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
