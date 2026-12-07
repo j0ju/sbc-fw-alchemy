@@ -911,23 +911,38 @@ node power off all'
     expect "CM5 (0a5c:2712): no legacy msd firmware, needs its storage gadget: $tmp/cm5-none.bin missing"
     if mock log | grep -q "^rpiboot"; then current="msd CM5 without gadget: no rpiboot"; fail "$(mock log | grep "^rpiboot")"; else ok; fi
     run 0 node msd stop 2
-    # without its env: /mmc/TP2/<type>.storage-gadget.usbboot.bin, missing
+    # without its env: /mmc/<type>/storage-gadget.usbboot.bin, missing
     mock clear
     BMCLI_RUN_DIR="$tmp/run" run 2 node msd start 2
-    expect "CM5 (0a5c:2712): no legacy msd firmware, needs its storage gadget: /mmc/TP2/CM5.storage-gadget.usbboot.bin missing"
+    expect "CM5 (0a5c:2712): no legacy msd firmware, needs its storage gadget: /mmc/CM5/storage-gadget.usbboot.bin missing"
     run 0 node msd stop 2
-    # the image's copy in /opt/bmcli/lib, the one in /mmc/TP2 preferred
+    # the old names (before 12/2026) still found, with a warning
     mock file /opt/bmcli/lib/CM5.storage-gadget.usbboot.bin cm5
     mock clear
     BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 2
-    current="msd CM5 gadget in /opt/bmcli/lib"
+    expect "W: /opt/bmcli/lib/CM5.storage-gadget.usbboot.bin: old name, move it to /opt/bmcli/lib/CM5/storage-gadget.usbboot.bin"
+    current="msd CM5 gadget, old name"
     if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = /opt/bmcli/lib/CM5.storage-gadget.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
     run 0 node msd stop 2
     mock file /mmc/TP2/CM5.storage-gadget.usbboot.bin cm5
     mock clear
     BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 2
-    current="msd CM5 gadget in /mmc/TP2"
-    if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = /mmc/TP2/CM5.storage-gadget.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
+    expect "W: /mmc/TP2/CM5.storage-gadget.usbboot.bin: old name, move it to /mmc/CM5/storage-gadget.usbboot.bin"
+    run 0 node msd stop 2
+    mock file /mmc/TP2/CM5.storage-gadget.usbboot.bin ""
+    # the image's copy in /opt/bmcli/lib, the one in /mmc preferred
+    mock file /opt/bmcli/lib/CM5/storage-gadget.usbboot.bin cm5
+    mock clear
+    BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 2
+    expect_not "old name"
+    current="msd CM5 gadget in /opt/bmcli/lib"
+    if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = /opt/bmcli/lib/CM5/storage-gadget.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
+    run 0 node msd stop 2
+    mock file /mmc/CM5/storage-gadget.usbboot.bin cm5
+    mock clear
+    BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 2
+    current="msd CM5 gadget in /mmc"
+    if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = /mmc/CM5/storage-gadget.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
     run 0 node msd stop 2
     : > "$tmp/cm5.bin"
     mock clear

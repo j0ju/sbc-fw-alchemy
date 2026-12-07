@@ -616,17 +616,37 @@ function ops:wait_disks(drv, n)
   return last
 end
 
--- the storage gadget of a type (RK1, CM4, CM5): env (eg. BMCLI_CM4_MSG64)
--- if set ("": none), else the first in the gadget dirs that exists, else
--- the one in the first dir (for the messages); exists: whether it is there
-function ops:gadget(gtype, env)
+-- a USB boot image of a type (RK1, CM4, CM5) by name (storage-gadget,
+-- netgrub): env (eg. BMCLI_CM4_MSG64) if set ("": none), else
+-- <dir>/<type>/<name>.usbboot.bin in the first of the image dirs that has
+-- it, the storage gadget also by its old name <old dir>/<type>.storage-
+-- gadget.usbboot.bin (a warning), else the one in the first dir (for the
+-- messages); exists: whether it is there
+function ops:usbboot_image(gtype, name, env)
   local bin = os.getenv(env or "")
   if bin then return bin, bin ~= "" and self.hal.exists(bin) end
-  local dirs, name = self.p.gadget_dirs or {}, string.format(self.p.gadget_name or "%s", gtype or "?")
+  local dirs = self.p.gadget_dirs or {}
+  local rel = string.format(self.p.image_name or "%s/%s.usbboot.bin", gtype or "?", name)
   for _, d in ipairs(dirs) do
-    if self.hal.exists(d .. "/" .. name) then return d .. "/" .. name, true end
+    if self.hal.exists(d .. "/" .. rel) then return d .. "/" .. rel, true end
   end
-  return (dirs[1] or ".") .. "/" .. name, false
+  if name == "storage-gadget" and self.p.gadget_old_name then
+    local old = string.format(self.p.gadget_old_name, gtype or "?")
+    for i, d in ipairs(self.p.gadget_old_dirs or dirs) do
+      if self.hal.exists(d .. "/" .. old) then
+        if self.log then
+          self.log:warning("%s/%s: old name, move it to %s/%s", d, old, dirs[i] or dirs[1] or d, rel)
+        end
+        return d .. "/" .. old, true
+      end
+    end
+  end
+  return (dirs[1] or ".") .. "/" .. rel, false
+end
+
+-- the storage gadget of a type (RK1, CM4, CM5), see usbboot_image
+function ops:gadget(gtype, env)
+  return self:usbboot_image(gtype, "storage-gadget", env)
 end
 
 -- loads what makes the module a USB storage device; returns a description
@@ -1374,7 +1394,7 @@ function ops:inventory(n)
       inv.serial = m.usb.serial
       inv.mac = ops.mac_of(cfg.mac)
     else
-      inv.warning = "legacy msd firmware: no type, RAM and serial (put the storage gadget into /mmc/TP2)"
+      inv.warning = "legacy msd firmware: no type, RAM and serial (put the storage gadget into /mmc/CM4)"
     end
   end
   local d = {}

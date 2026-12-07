@@ -226,10 +226,11 @@ uboot_can_read() {
 #      /ROOTFS.<version>/root.sqfs (SQFS), /ROOTFS.<version>/boot (/boot of
 #      SQFS, with mmcblk.preinit, version: its build.meta),
 #      /CURRENT -> ROOTFS.<version>, /boot -> CURRENT/boot
-#  * partition 2, ext4 LABEL=mmc-data, the rest of the card: TP2/ with the
-#    storage gadgets (/opt/bmcli/lib), overlay -> overlay.1stboot with a copy
-#    of the NAND overlay (hostname without -NAND, the gadgets not twice, the
-#    mmc service enabled again)
+#  * partition 2, ext4 LABEL=mmc-data, the rest of the card: TP2/, <type>/
+#    with the USB boot images (/opt/bmcli/lib/<type>/*.usbboot.bin: storage
+#    gadget, netgrub), overlay -> overlay.1stboot with a copy of the NAND
+#    overlay (hostname without -NAND, the images not twice, the mmc service
+#    enabled again)
 #  * the NAND system: the mmc service enabled and started, /mmc is the card
 #  * U-Boot (/boot/uboot.img of SQFS) at 8K: on a reset the BROM boots the
 #    card first, its U-Boot boots CURRENT (environment: /uboot.env on the
@@ -346,14 +347,17 @@ EOF
     )
   fi
 
-  echo "I: $P2: storage gadgets to TP2/, NAND overlay to overlay.1stboot"
+  echo "I: $P2: USB boot images to <type>/, NAND overlay to overlay.1stboot"
   d="$MMC_MNT/data"
   mkdir -p "$d/TP2" "$d/overlay.1stboot/work"
-  for g in /opt/bmcli/lib/*.storage-gadget.usbboot.bin; do
-    [ -f "$g" ] && cp -p "$g" "$d/TP2/"
+  for g in /opt/bmcli/lib/*/*.usbboot.bin; do
+    [ -f "$g" ] || continue
+    t="${g%/*}"
+    mkdir -p "$d/${t##*/}"
+    cp -p "$g" "$d/${t##*/}/"
   done
   ln -s overlay.1stboot "$d/overlay"
-  tar cf - --xattrs --exclude='upper/opt/bmcli/lib/*.storage-gadget.usbboot.bin' -C /overlay upper |
+  tar cf - --xattrs --exclude='upper/opt/bmcli/lib/*/*.usbboot.bin' -C /overlay upper |
     tar xf - --xattrs -C "$d/overlay.1stboot"
   u="$d/overlay.1stboot/upper"
   h="$(cat "$u/etc/hostname" 2> /dev/null || :)"
@@ -509,22 +513,22 @@ overlay_seed() {
     break
   done
 
-  for g in /mmc/TP2/*.storage-gadget.usbboot.bin; do
+  for g in /mmc/*/*.usbboot.bin; do
     [ -f "$g" ] || continue
-    dst="$u/opt/bmcli/lib/${g##*/}"
+    dst="$u/opt/bmcli/lib/${g#/mmc/}"
     if same "$g" "$dst"; then
-      echo "I: seed: ${g##*/} up-to-date"
+      echo "I: seed: ${g#/mmc/} up-to-date"
       continue
     fi
     need=$(( $(stat -c %s "$g") / 1024 + 1024 ))
     free=$(df -k "$OVL_MNT" | awk 'NR == 2 { print $4 }')
     if [ "$free" -lt "$need" ]; then
-      echo "W: seed: no room for ${g##*/} (${need} KB, ${free} KB free), SKIP" >&2
+      echo "W: seed: no room for ${g#/mmc/} (${need} KB, ${free} KB free), SKIP" >&2
       continue
     fi
     mkdir -p "${dst%/*}"
     cp -p "$g" "$dst"
-    echo "I: seed: storage gadget /opt/bmcli/lib/${g##*/}"
+    echo "I: seed: USB boot image /opt/bmcli/lib/${g#/mmc/}"
   done
 }
 

@@ -32,7 +32,7 @@ Built from `images/turingpi2-alpine.Dockerfile.d/`; open items in
  * Kernel and read-only rootfs reside in partition 1 / ext4 mounted ad /rom
  * Partition 2, ext4 LABEL=mmc-data mounted as /mmc, comes with the image (`.img`, `.sqfs.img`,
    `.erofs.img`; the scripts' TARBALL), seeded from
-   `output/turingpi2-alpine.mmc-data.seed.tar` (the storage gadgets in `/mmc/TP2`);
+   `output/turingpi2-alpine.mmc-data.seed.tar` (the USB boot images in `/mmc/<type>/`);
    on first boot it is grown to the end of the SD card (`/lib/preinit.d/050_grow_mmc_data.once`).
    Without it (an image made without a seed tarball) it is created on first boot (f2fs).
  * read-write root filesystem is created with overlayfs with base /rom and read-write store /mmc/overlay
@@ -222,7 +222,7 @@ Possible commands are (short form in brackets)
      * `/etc/hostname` and `/etc/hosts` with `-NAND` appended to the hostname
      * the bmcli state, `/run/cache/bmcli/state` (else
        `/var/lib/bmcli/state`) as `/var/lib/bmcli/state`
-     * the storage gadgets `/mmc/TP2/*.storage-gadget.usbboot.bin` as
+     * the storage gadgets `/mmc/*/storage-gadget.usbboot.bin` as
        `/opt/bmcli/lib/*`, if they exist; one that does not fit is skipped
        with a warning
      * the `mmc` service disabled (whiteouts of its runlevel links, as
@@ -417,11 +417,12 @@ Factory-Reset: without loosing config?
 ### Organisation on disk `/mmc`
 
 I prefer to put my images and content below:
- * `/mmc/RK1` - images and patches for RK1
- * `/mmc/CM4` - images and patches for CM4
- * `/mmc/TP2` - scripts and development, the storage gadgets for `bmcli node msd`
-   (`<type>.storage-gadget.usbboot.bin`, `make output/turingpi2-alpine.mmc-data.seed.tar`,
-   in `output/turingpi2-alpine.img` already)
+ * `/mmc/RK1` - images and patches for RK1, and its USB boot images: the
+   storage gadget for `bmcli node msd` (`storage-gadget.usbboot.bin`)
+ * `/mmc/CM4`, `/mmc/CM5` - the same for CM4, CM5
+   (USB boot images: `make output/turingpi2-alpine.mmc-data.seed.tar`, in
+   `output/turingpi2-alpine.img` already)
+ * `/mmc/TP2` - scripts and development
 
  * `/mmc/overlay` - a symlink to `overlay.CURRENTRUNNINGSCNAPSHOT`
  * `/mmc/overlay.YOUNAMEIT` - overlay directories or snapshots. On dump or copy, copy ACL or XATTRS.

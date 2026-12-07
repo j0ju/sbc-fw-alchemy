@@ -19,7 +19,7 @@ branch `bmcli` (12/2026), replacing bmcd's `tpi` msd. Both gadgets also feed
 |---|---|---|
 | USB boot mode | rpiboot (`0a5c:2711`) | maskrom (`2207:350b`) |
 | loaded by | `rpiboot -d DIR` (`-p <port>` on v2.5) | `rkdeveloptool db` |
-| file on the BMC | `/mmc/TP2/CM4.storage-gadget.usbboot.bin` (~11.7 MB) | `/mmc/TP2/RK1.storage-gadget.usbboot.bin` (~11 MB) |
+| file on the BMC | `/mmc/CM4/storage-gadget.usbboot.bin` (~11.7 MB) | `/mmc/RK1/storage-gadget.usbboot.bin` (~11 MB) |
 | build | `make output/turingpi2-alpine.CM4.mass-storage-gadget64.bin` | `make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin` |
 | build script | `cm4-mass-storage-gadget64.build.sh` (+ `.d/`) | `rk1-mass-storage-gadget64.build.sh` (+ `.d/`) |
 | what is in it | usbboot's `mass-storage-gadget64` kernel, firmware, DTB, `dwc2` overlay (`dr_mode=peripheral`); initramfs: static busybox, `/init`, 8 modules | mainline U-Boot (rkbin DDR init, TF-A) + FIT with an own minimal 6.18 kernel (no modules), `rk3588-turing-rk1` DTB with USB0 as peripheral, busybox initramfs, `/init` |
@@ -28,7 +28,7 @@ branch `bmcli` (12/2026), replacing bmcd's `tpi` msd. Both gadgets also feed
 | fallback if the file is missing | legacy VideoCore msd firmware (eMMC only, `0a5c:0001`) | Rockchip usbplug loader + `rockusb` (eMMC only) |
 
 CM5 (BCM2712, rpiboot `0a5c:2712`, 12/2026): the CM4 gadget built for the
-BCM2712, a file of its own: `/mmc/TP2/CM5.storage-gadget.usbboot.bin`
+BCM2712, a file of its own: `/mmc/CM5/storage-gadget.usbboot.bin`
 (~9.5 MB, `BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`
 (the same build script, chip `2712`): the same kernel and initramfs, usbboot's
 2712 bootloader files, the CM5 DTBs and `overlays/bcm2712d0.dtbo` (a D0
@@ -112,10 +112,15 @@ ums 7.5 s, CM4 legacy msd 15 s).
 - mdev hook `/etc/mdev.d/node-storage` with the rule
   `sd[a-z][0-9]* root:disk 660 */etc/mdev.d/node-storage` in `/etc/mdev.conf`
   (installed by `350_bmcli_add_files.sh`).
-- The gadget files `<type>.storage-gadget.usbboot.bin` (type RK1, CM4, CM5) in
-  `/mmc/TP2/`, else in `/opt/bmcli/lib/`; all three in
+- The gadget files `<type>/storage-gadget.usbboot.bin` (type RK1, CM4, CM5) in
+  `/mmc/`, else in `/opt/bmcli/lib/`; all three in
   `make output/turingpi2-alpine.mmc-data.seed.tar` (`BMCLI_CM4_MSG64`,
-  `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET` override the paths).
+  `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET` override the paths). Each type has
+  a directory for its USB boot images, next to its OS images (`/mmc/RK1/`,
+  since 12/2026). The old names
+  `/mmc/TP2/<type>.storage-gadget.usbboot.bin` still work, with a warning.
+  To move them on a BMC:
+  `cd /mmc && for t in RK1 CM4 CM5; do [ -f TP2/$t.storage-gadget.usbboot.bin ] && mkdir -p $t && mv TP2/$t.storage-gadget.usbboot.bin $t/storage-gadget.usbboot.bin; done`
 
 ### Node kernels
 

@@ -83,7 +83,7 @@ output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@
 
 # CM5 msd, the same storage gadget for the BCM2712 (on the BMC:
-# /mmc/TP2/CM5.storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar): its firmware and DTBs, the same kernel and initramfs
+# /mmc/CM5/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar): its firmware and DTBs, the same kernel and initramfs
 output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/init \
@@ -97,7 +97,7 @@ output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm5-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@ 2712
 
 # RK1 msd, the storage gadget for bmcli node msd and node inventory (on the
-# BMC: /mmc/TP2/RK1.storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar): a loader for "rkdeveloptool db", U-Boot + a minimal
+# BMC: /mmc/RK1/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar): a loader for "rkdeveloptool db", U-Boot + a minimal
 # Linux, the CM4 gadget's interface; not in the image yet
 # runs in img-mangler (cross compiles), sources and builds cached in the
 # turingpi2-buildroot volume; kernel compression in the FIT: zstd|lzma|gzip
@@ -150,15 +150,16 @@ output/turingpi2-alpine.CM4.usbboot-loader.bin: \
 # seed of the mmc-data partition (2nd partition, /mmc on the BMC) of
 # output/turingpi2-alpin%.img, .sqfs.img, .erofs.img: the storage gadgets for bmcli node msd and
 # node inventory, by type (RK1, CM4, CM5) as bmcli looks for them:
-# TP2/<type>.storage-gadget.usbboot.bin, so /mmc/TP2 on the BMC (else bmcli
-# looks in /opt/bmcli/lib); for a running BMC: tar -xf ... -C /mmc
+# <type>/storage-gadget.usbboot.bin, so /mmc/<type>/ on the BMC, next to the
+# type's OS images (else bmcli looks in /opt/bmcli/lib/<type>); for a running
+# BMC: tar -xf ... -C /mmc
 TURINGPI2_USBBOOT_GADGETS = RK1 CM4 CM5
 output/turingpi2-alpine.mmc-data.seed.tar: \
   $(foreach t,$(TURINGPI2_USBBOOT_GADGETS),output/turingpi2-alpine.$(t).mass-storage-gadget64.bin) \
   #
 	$(E) GEN $@
 	$(Q) tar -cf $@.tmp --owner=0 --group=0 --mode=0644 \
-	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.mass-storage-gadget64\.bin$$|TP2/\1.storage-gadget.usbboot.bin|' \
+	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.mass-storage-gadget64\.bin$$|\1/storage-gadget.usbboot.bin|' \
 	  -C output $(patsubst output/%,%,$^)
 	$(Q) mv -f $@.tmp $@
 

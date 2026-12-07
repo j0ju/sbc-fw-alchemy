@@ -326,8 +326,8 @@ bmcli is not changed by this PoC.
   patches `bootmenu_default N` in a copy of the loader (same length; the
   RKBOOT CRC must be recomputed, `rkboot_pack.py`).
 * `lib/bmcli/config.lua` / `etc/bmcli/bmcli.conf`: `BMCLI_RK1_LOADER`,
-  default `/mmc/TP2/RK1.usbboot-loader.bin`, else `/opt/bmcli/lib`, as the
-  gadget; CM4: `BMCLI_CM4_LOADER`, `/mmc/TP2/CM4.usbboot-loader.bin`, linked
+  default `/mmc/RK1/usbboot-loader.usbboot.bin`, else `/opt/bmcli/lib`, as the
+  gadget; CM4: `BMCLI_CM4_LOADER`, `/mmc/CM4/usbboot-loader.usbboot.bin`, linked
   as `bootfiles.bin` into an rpiboot dir of its own, as `ops:rpiboot_dir()`
   does for the gadget (`gadgets[id]`: `dir`, `env`).
 * `lib/bmcli/board/*.lua`: nothing board specific beyond what msd uses (v2.4:
@@ -335,7 +335,7 @@ bmcli is not changed by this PoC.
   rkdeveloptool).
 * `images/turingpi2-alpine.Dockerfile.d/Makefile.ext`: add the loader to the
   mmc-data seed (`output/turingpi2-alpine.mmc-data.seed.tar`, as
-  `TP2/RK1.usbboot-loader.bin`, `TP2/CM4.usbboot-loader.bin`).
+  `RK1/usbboot-loader.usbboot.bin`, `CM4/usbboot-loader.usbboot.bin`).
 
 ## CM4 (rpiboot)
 

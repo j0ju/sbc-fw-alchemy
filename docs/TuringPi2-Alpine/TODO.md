@@ -67,7 +67,7 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
 * (/) initialize OTG properly
 
 * (/) mount SD card to /mmc (service `mmc`), mount stays open; eMMC of the
-  nodes via MSD: `bmcli node msd` (storage gadgets in `/mmc/TP2/`)
+  nodes via MSD: `bmcli node msd` (storage gadgets in `/mmc/<type>/`)
 
 * (/) stack traces at boot (sunxi-ng `ccu_common.c:155`, "No max_rate,
   ignoring min_rate", kernel 6.8.12): gone, none with 6.18.63 (12/2026)

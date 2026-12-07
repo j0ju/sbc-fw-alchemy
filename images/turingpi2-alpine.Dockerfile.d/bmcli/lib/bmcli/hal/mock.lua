@@ -463,7 +463,8 @@ function hal.exec(argv)
   if argv[2] == "db" then
     if not u or u.plug then save() return 1, "Creating Comm Object failed!\n" end
     u.plug = true
-    if tostring(argv[3]):find("RK1%.mass%-storage%-gadget") or tostring(argv[3]):find("rk1%-gadget") then
+    local a3 = tostring(argv[3])
+    if a3:find("RK1%.mass%-storage%-gadget") or a3:find("rk1%-gadget") or a3:find("RK1/storage%-gadget") then
       -- the RK1 storage gadget: Linux, its gadget names each disk in the
       -- vendor field; node 1 with "sata 1 1": an NVMe as well
       u.gadget = true

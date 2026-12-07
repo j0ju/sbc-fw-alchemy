@@ -76,13 +76,19 @@ local common = {
         ["0a5c:2712"] = { type = "CM5", dir = "rpiboot-msg64.CM5", env = "BMCLI_CM5_MSG64", legacy = false },
       } },
   },
-  -- the storage gadgets (make output/turingpi2-alpine.mmc-data.seed.tar), by
-  -- type (RK1, CM4, CM5): the first dir that has gadget_name, the user's
+  -- the USB boot images (make output/turingpi2-alpine.mmc-data.seed.tar), by
+  -- type (RK1, CM4, CM5) and name: storage-gadget (msd, inventory), netgrub
+  -- (node boot netgrub), <dir>/<type>/<name>.usbboot.bin, in the type's dir
+  -- next to its OS images (/mmc/RK1); the first dir that has it, the user's
   -- copy on the eMMC before the image's; ".bin": rkdeveloptool db takes a
   -- file as a loader only with ".bin" in its name, else it parses it as an
-  -- RKFW update image ("Opening loader failed")
-  gadget_dirs = { "/mmc/TP2", "/opt/bmcli/lib" },
-  gadget_name = "%s.storage-gadget.usbboot.bin",
+  -- RKFW update image ("Opening loader failed"). The storage gadget's name
+  -- before 12/2026, <old dir>/<type>.storage-gadget.usbboot.bin, is still
+  -- found (gadget_old_dirs, by the index of gadget_dirs)
+  gadget_dirs = { "/mmc", "/opt/bmcli/lib" },
+  image_name = "%s/%s.usbboot.bin",
+  gadget_old_dirs = { "/mmc/TP2", "/opt/bmcli/lib" },
+  gadget_old_name = "%s.storage-gadget.usbboot.bin",
   run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   -- written by the kexec-load hook (etc/conf.d/kexec-load) into the DT it
   -- hands over: the epoch second the kexec was loaded; U-Boot's DT never
