@@ -142,6 +142,24 @@ function hal.listdir(path)
   return t
 end
 
+-- the regular files in a directory (symlinks followed), sorted by name:
+-- { { name =, size = bytes }, ... }; {} if it does not exist
+function hal.files(path)
+  local rc, out = run("(find -L " .. shquote(path) .. " -mindepth 1 -maxdepth 1 -type f"
+    .. " -exec stat -L -c '%s %n' {} + 2> /dev/null)")
+  local t = {}
+  if rc ~= 0 then return t end
+  local prefix = path:gsub("/+$", "") .. "/"
+  for l in out:gmatch("[^\n]+") do
+    local size, p = l:match("^(%d+) (.+)$")
+    if size and p:sub(1, #prefix) == prefix then
+      t[#t + 1] = { name = p:sub(#prefix + 1), size = tonumber(size) }
+    end
+  end
+  table.sort(t, function(a, b) return a.name < b.name end)
+  return t
+end
+
 -- runs a command (argv table), returns rc, combined output
 function hal.exec(argv)
   local q = {}

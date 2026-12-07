@@ -53,6 +53,8 @@ bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
 bmcli board restore             # apply saved state, see below
 bmcli board sync                # en lines and power LED from the actual state, state saved
+bmcli image                     # the images below /mmc/<SBC>, see Images
+bmcli image list sbc RK1 kind img
 bmcli -n node power off all     # dry run, prints what it would do
 bmcli -t node power on 2        # with timing
 bmcli -v board                  # with rail, en, latch shadow, LED, line errors
@@ -456,6 +458,31 @@ Ethernet (RP1). Build: `make output/turingpi2-alpine.RK1.netgrub.usbboot.bin
 output/turingpi2-alpine.CM4.netgrub.usbboot.bin` (in the mmc-data seed);
 background: `docs/TuringPi2-Alpine/BMC-USBBoot-Options-PoC.md`. `power off`
 switches the node off again.
+
+### Images: `image list`
+
+`image [list|ls] [sbc SBC] [kind KIND]` lists the image files below
+`/mmc/SBC/`, then the image's `/opt/bmcli/lib/SBC/` (SBC: `RK1`, `CM4`,
+`CM5`, any case; without `sbc` all of them). The kind comes from the name:
+
+| kind | name | what |
+|---|---|---|
+| `img` | `NAME.img`, compressed `NAME.img.xz`, ... | a disk image |
+| `tar` | `NAME.tar`, `NAME.tar.gz`, `NAME.tgz`, ... | a rootfs tarball |
+| `usbboot` | `NAME.usbboot.bin` | a USB boot image (`msd`, `boot netgrub`) |
+
+Compressors by suffix: `gz`, `xz`, `zst`/`zstd`, `bz2`, `lz4`, `lzma` (tar
+also `tgz`, `txz`, `tzst`, `tbz`/`tbz2`). Other files are left out. A
+`usbboot` image in `/opt/bmcli/lib` that `/mmc` has too is not used, it is
+marked `(shadowed)`. Local only, not in the REST API.
+
+```
+# bmcli image list sbc RK1
+SBC  KIND     COMP     SIZE  PATH
+RK1  usbboot  -        3.1M  /mmc/RK1/netgrub.usbboot.bin
+RK1  usbboot  -         11M  /mmc/RK1/storage-gadget.usbboot.bin
+RK1  img      xz       492K  /mmc/RK1/uboot.mmcblk0.img.xz
+```
 
 ### What is in a slot: `inventory`
 

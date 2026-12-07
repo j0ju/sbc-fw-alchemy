@@ -8,6 +8,7 @@
 local CLI = require("bmcli.CLI")
 local actions = require("bmcli.actions")
 local board = require("bmcli.board")
+local board_common = require("bmcli.board.common").common
 local config = require("bmcli.config")
 local ops_mod = require("bmcli.ops")
 local log = require("bmcli.log")
@@ -120,6 +121,18 @@ local USAGE_BOARD = [[
                               front panel LEDs from the actual node state
   help                        this text]]
 
+local USAGE_IMAGE = [[
+  image [list] [sbc SBC] [kind KIND]
+                              the images below /mmc/SBC/ (then the image's
+                              /opt/bmcli/lib/SBC/): SBC, kind, compressor,
+                              size, path; SBC: RK1, CM4, CM5 (default all);
+                              KIND: img (NAME.img, a disk image), tar
+                              (NAME.tar, a rootfs tarball), usbboot
+                              (NAME.usbboot.bin, a USB boot image; one
+                              hidden by the same name in /mmc: "shadowed");
+                              img and tar also compressed (.img.xz, .tar.gz,
+                              .tgz, ...: gzip, xz, zstd, bzip2, lz4, lzma)]]
+
 local USAGE_API = [[
   api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL] [nosync]
                               board sync (not with nosync), then serve the
@@ -182,8 +195,8 @@ local function usage(prog)
     return string.format("Usage: %s %s CLASS ACTION [DATA|NODES]\n\n%s\n\n%s",
       prog, OPTIONS, (USAGE_NODE:gsub("@@@@", prog)), USAGE_ENV)
   end
-  return string.format("Usage: bmcli %s OBJECT [CLASS] [ACTION] [DATA|NODES]\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s",
-    OPTIONS, (USAGE_NODE:gsub("@@@@", "node")), USAGE_BOARD, USAGE_API, USAGE_CLIENT, USAGE_ENV)
+  return string.format("Usage: bmcli %s OBJECT [CLASS] [ACTION] [DATA|NODES]\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s",
+    OPTIONS, (USAGE_NODE:gsub("@@@@", "node")), USAGE_BOARD, USAGE_IMAGE, USAGE_API, USAGE_CLIENT, USAGE_ENV)
 end
 
 local function err(msg, code) return nil, { errmsg = msg, exitcode = code or 1 } end
@@ -538,13 +551,23 @@ local boot = {
   NODES = true,
 }
 
+-- the nodes given, each once, sorted
+local function nodes_given(ctx)
+  local seen, list = {}, {}
+  for _, n in ipairs(ctx.nodes or {}) do
+    if not seen[n] then seen[n] = true; list[#list + 1] = n end
+  end
+  table.sort(list)
+  return list
+end
+
 local function boot_image(name)
   return function(argv, i, ctx)
     local opts, e = parse_args(argv, i, ctx, { table = boot, action = name })
     if not opts then return nil, e end
     local u = ctx.ops.p.usb
-    local list = nodes_of(ctx)
-    if not ctx.nodes or #list == 0 then return nil, { errmsg = "boot " .. name .. ": give the nodes", exitcode = 1 } end
+    local list = nodes_given(ctx)
+    if #list == 0 then return nil, { errmsg = "boot " .. name .. ": give the nodes", exitcode = 1 } end
     if u and (u.msd_max or 1) == 1 and #list > 1 then
       return nil, { errmsg = string.format("boot %s: %s routes one node at a time to the BMC (USB mux), "
         .. "give one node", name, ctx.ops.p.model), exitcode = 1 }
@@ -829,6 +852,62 @@ end
 boardcmd.ARGS = { restore = { "stagger" } }
 boardcmd.VALUES = { stagger = true }
 
+--- images ---
+
+-- 1536 -> "1.5K", bytes as ls -lh shows them
+local function human_size(bytes)
+  if not bytes then return "?" end
+  local units = { "", "K", "M", "G", "T" }
+  local u, v = 1, bytes
+  while v >= 1024 and u < #units do v, u = v / 1024, u + 1 end
+  if u == 1 then return tostring(bytes) end
+  return string.format(v < 10 and "%.1f%s" or "%.0f%s", v, units[u])
+end
+
+-- image list [sbc SBC] [kind KIND]: the values completed (see M.complete)
+local image = {
+  PRIORITY = { "list" },
+  ARGS = { list = { "sbc", "kind" } },
+  VALUES = { sbc = board_common.image_types, kind = ops_mod.IMAGE_KINDS },
+}
+
+function image.list(argv, i, ctx)
+  local f = {}
+  while argv[i] do
+    local w, me = CLI.match(image.ARGS.list, argv[i])
+    if me then return nil, me end
+    if not w then return err("unexpected '" .. argv[i] .. "', expected sbc or kind") end
+    local choices = image.VALUES[w]
+    local v = argv[i + 1]
+    local up = w == "sbc" and v and v:upper() or v
+    local val, ve = CLI.match(choices, up or "")
+    if ve then return nil, ve end
+    if not val then
+      return err(string.format("%s: expected %s%s", w, table.concat(choices, ", "),
+        v and (", got '" .. v .. "'") or ""))
+    end
+    if f[w] and f[w] ~= val then return err(w .. " given twice") end
+    f[w] = val
+    i = i + 2
+  end
+  local list = ctx.ops:images(f)
+  if #list == 0 then
+    local dirs = {}
+    for _, d in ipairs(ctx.ops.p.gadget_dirs or {}) do dirs[#dirs + 1] = d .. "/" .. (f.sbc or "SBC") end
+    out("no %simages in %s", f.kind and (f.kind .. " ") or "", table.concat(dirs, ", "))
+    return true
+  end
+  out("%-4s %-8s %-6s %6s  %s", "SBC", "KIND", "COMP", "SIZE", "PATH")
+  for _, x in ipairs(list) do
+    out("%-4s %-8s %-6s %6s  %s%s", x.sbc, x.kind, x.comp ~= "" and x.comp or "-",
+      human_size(x.size), x.path, x.shadowed and " (shadowed)" or "")
+  end
+  return true
+end
+image.ls = image.list
+image.ARGS.ls = image.ARGS.list
+image.DEFAULT = image.list
+
 -- what the REST API exposes, api.lua builds its routes from these: per
 -- action the HTTP method, the actions.lua function (call), fixed request
 -- fields (req), DATA words in seconds (seconds: <word>_ms in the request),
@@ -1043,6 +1122,7 @@ M.commands = {
   PRIORITY = { "node", "board" },
   node = node,
   board = boardcmd,
+  image = image,
   api = apicmd,
   help = help,
   DEFAULT = function(argv, i, ctx)
@@ -1103,7 +1183,12 @@ function M.complete(words)
   local last = ws[#ws]
   if #ws >= i and last then
     local w = CLI.match(args, last)
-    if w and values[w] then return {} end -- a value follows
+    if w and values[w] then
+      -- a value follows: its choices, if the table lists them
+      local c = {}
+      if type(values[w]) == "table" then for _, v in ipairs(values[w]) do c[#c + 1] = v end end
+      return c
+    end
   end
   local given = {}
   for j = i, #ws do

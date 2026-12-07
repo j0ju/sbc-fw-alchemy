@@ -1587,6 +1587,55 @@ node power off all'
   run_as Node 0 power off 3
 done
 
+#--- image list: the images below /mmc/<SBC> (then /opt/bmcli/lib/<SBC>)
+fresh v2_5
+run 0 image list
+expect "no images in /mmc/SBC, /opt/bmcli/lib/SBC"
+mock file /mmc/RK1/uboot.mmcblk0.img.xz 0123456789
+mock file /mmc/RK1/storage-gadget.usbboot.bin "$(printf '%02000d' 0)"
+mock file /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin x
+mock file /opt/bmcli/lib/CM4/netgrub.usbboot.bin x
+mock file /mmc/CM4/rootfs.tgz x
+mock file /mmc/CM4/alpine.tar x
+mock file /mmc/CM4/notes.txt x
+mock file /mmc/CM4/old.img.bak x
+mock file /mmc/CM5/disk.IMG.ZST x
+run 0 image
+expect "SBC  KIND     COMP     SIZE  PATH"
+expect "RK1  img      xz         10  /mmc/RK1/uboot.mmcblk0.img.xz"
+expect "RK1  usbboot  -        2.0K  /mmc/RK1/storage-gadget.usbboot.bin"
+expect "RK1  usbboot  -           1  /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin (shadowed)"
+expect "CM4  usbboot  -           1  /opt/bmcli/lib/CM4/netgrub.usbboot.bin"
+expect "CM4  tar      gzip        1  /mmc/CM4/rootfs.tgz"
+expect "CM4  tar      -           1  /mmc/CM4/alpine.tar"
+expect "CM5  img      zstd        1  /mmc/CM5/disk.IMG.ZST"
+expect_not "notes.txt"
+expect_not "old.img.bak"
+run 0 image list sbc cm4
+expect "/mmc/CM4/rootfs.tgz"
+expect_not "RK1"
+run 0 i l k u s RK1
+expect "/mmc/RK1/storage-gadget.usbboot.bin"
+expect_not "uboot.mmcblk0"
+run 0 image ls kind tar
+expect "/mmc/CM4/alpine.tar"
+expect_not "usbboot"
+run 0 image list sbc CM5 kind tar
+expect "no tar images in /mmc/CM5, /opt/bmcli/lib/CM5"
+run 1 image list sbc CM6
+expect "E: sbc: expected RK1, CM4, CM5, got 'CM6'"
+run 1 image list kind
+expect "E: kind: expected img, tar, usbboot"
+run 1 image list sbc RK1 sbc CM4
+expect "E: sbc given twice"
+run 1 image list RK1
+expect "E: unexpected 'RK1', expected sbc or kind"
+for f in /mmc/RK1/uboot.mmcblk0.img.xz /mmc/RK1/storage-gadget.usbboot.bin /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin \
+    /opt/bmcli/lib/CM4/netgrub.usbboot.bin /mmc/CM4/rootfs.tgz /mmc/CM4/alpine.tar /mmc/CM4/notes.txt \
+    /mmc/CM4/old.img.bak /mmc/CM5/disk.IMG.ZST; do
+  mock file "$f" ""
+done
+
 #--- config file: hal and board, the environment wins
 BMCLI_BOARD=v2_5
 fresh v2_5
@@ -1639,11 +1688,12 @@ complete() {
   esac
   if [ "$got" = "$want" ]; then ok; else fail "got '$got', expected '$want'"; fi
 }
-complete "api board help node " bmcli
+complete "api board help image node " bmcli
 complete "start " bmcli api
 complete "listen log loglevel nosync " bmcli api start
 complete "" bmcli api start listen
-complete "board help node " bmcli
+# options before the object are left out
+complete "api board help image node " bmcli -v
 complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli node
 complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli -v node
 complete "off on reset shutdown status " bmcli node power
@@ -1667,6 +1717,12 @@ complete "off on reset shutdown status " Node power
 complete "start status stop 1 2 3 4 all " Node msd
 complete "netgrub " bmcli node boot
 complete "1 2 3 4 all " bmcli node boot netgrub
+complete "list ls " bmcli image
+complete "sbc kind " bmcli image list
+complete "RK1 CM4 CM5 " bmcli image list sbc
+complete "img tar usbboot " bmcli i l kind
+complete "kind " bmcli image list sbc RK1
+complete "sbc " bmcli image ls kind img
 # the completion script itself, in bash if there is one
 if command -v bash > /dev/null; then
   mkdir -p "$tmp/path"

@@ -649,6 +649,54 @@ function ops:gadget(gtype, env)
   return self:usbboot_image(gtype, "storage-gadget", env)
 end
 
+-- the kinds of image files, by name: usbboot <name>.usbboot.bin (a USB
+-- boot image, see usbboot_image), img <name>.img (a disk image), tar
+-- <name>.tar (a rootfs tarball); img and tar also compressed, the
+-- compressor's suffix after it (<name>.img.xz), tar also as .tgz, .txz, ...
+ops.IMAGE_KINDS = { "img", "tar", "usbboot" }
+local COMPRESSORS = { gz = "gzip", xz = "xz", zst = "zstd", zstd = "zstd", bz2 = "bzip2", lz4 = "lz4", lzma = "lzma" }
+local TAR_SHORT = { tgz = "gzip", txz = "xz", tzst = "zstd", tbz2 = "bzip2", tbz = "bzip2" }
+
+-- kind, compressor ("" for none) of a file name; nil if it is no image
+function ops.image_kind(name)
+  local n = name:lower()
+  if n:find("%.usbboot%.bin$") then return "usbboot", "" end
+  local short = TAR_SHORT[n:match("%.(%w+)$") or ""]
+  if short then return "tar", short end
+  local comp = ""
+  local base, suffix = n:match("^(.+)%.(%w+)$")
+  if base and COMPRESSORS[suffix] then n, comp = base, COMPRESSORS[suffix] end
+  if n:find(".%.img$") then return "img", comp end
+  if n:find(".%.tar$") then return "tar", comp end
+  return nil
+end
+
+-- the images below <dir>/<type>/ of the image dirs (gadget_dirs: /mmc,
+-- then the image's /opt/bmcli/lib), by type then dir then name; f.sbc,
+-- f.kind: only these (nil: all); a usbboot image in a later dir that an
+-- earlier one has too is marked shadowed (usbboot_image takes the first)
+-- returns { { sbc =, kind =, comp =, size =, path =, shadowed = }, ... }
+function ops:images(f)
+  f = f or {}
+  local list = {}
+  for _, t in ipairs(self.p.image_types or {}) do
+    if not f.sbc or f.sbc == t then
+      local seen = {}
+      for _, d in ipairs(self.p.gadget_dirs or {}) do
+        for _, e in ipairs(self.hal.files(d .. "/" .. t)) do
+          local kind, comp = ops.image_kind(e.name)
+          if kind and (not f.kind or f.kind == kind) then
+            list[#list + 1] = { sbc = t, kind = kind, comp = comp, size = e.size,
+              path = d .. "/" .. t .. "/" .. e.name, shadowed = kind == "usbboot" and seen[e.name] or nil }
+            seen[e.name] = true
+          end
+        end
+      end
+    end
+  end
+  return list
+end
+
 -- loads what makes the module a USB storage device; returns a description
 -- rpiboot: the boot dir, BMCLI_RPIBOOT_DIR, else the storage gadget of
 -- the boot device (id: CM4 0a5c:2711, CM5 0a5c:2712) if its bootfiles.bin

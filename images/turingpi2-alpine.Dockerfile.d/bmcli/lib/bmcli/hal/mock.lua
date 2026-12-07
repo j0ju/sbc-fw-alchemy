@@ -281,6 +281,21 @@ function hal.listdir(path)
   return t
 end
 
+-- the simulated files directly in a directory (tests: images below
+-- /mmc), else the real ones
+function hal.files(path)
+  local w = load()
+  local prefix = path .. "/"
+  local t = {}
+  for k, v in pairs(w.files) do
+    local name = k:sub(1, #prefix) == prefix and k:sub(#prefix + 1)
+    if name and not name:find("/") then t[#t + 1] = { name = name, size = #v } end
+  end
+  if #t == 0 then return real.files(path) end
+  table.sort(t, function(a, b) return a.name < b.name end)
+  return t
+end
+
 function hal.gpio_get_lines(chip, lines)
   local w = load()
   local t = {}

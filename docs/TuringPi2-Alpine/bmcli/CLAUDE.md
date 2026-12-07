@@ -767,15 +767,16 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
     UNMAP, plus `provisioning_mode` set to `unmap` by hand on the BMC
     (`/sys/block/sdX/device/scsi_disk/*/provisioning_mode`); untested, more
     work, other gadget config.
-- `bmcli images|img [list|ls]` (user idea, 12/2026): list the images below
-  `/mmc/<SBC>` (RK1, CM4 for now; the storage gadget blobs left out): name,
-  size, type (rootfs tarball or disk image), compression. Compression by
-  magic (gzip `1f 8b`, xz `fd 37 7a 58 5a`, zstd `28 b5 2f fd`, bzip2 `BZh`,
-  lz4 `04 22 4d 18`), the type from the first blocks after decompressing
-  only those: tar `ustar` at 257, MBR `55 aa` at 510, GPT `EFI PART` at
-  512. A new top level class next to `node` and `board`, with completion.
-  Follow-up: write an image to a node in msd (`/dev/nodeN/mmcblk0`), eg.
-  after a discard.
+- `bmcli image [list|ls] [sbc SBC] [kind KIND]` (done 12/2026, user's
+  grammar): `ops:images()` over `gadget_dirs`/`<SBC>`, kind by name only
+  (`ops.image_kind`: img `*.img[.COMP]`, tar `*.tar[.COMP]`/`.tgz`...,
+  usbboot `*.usbboot.bin`), `hal.files()` (one `find -L ... -exec stat`).
+  CLI only, no API route; completion offers the values (`VALUES` entries
+  that are lists). Not done from the idea: the type by magic (compression
+  `1f 8b`, `fd 37 7a 58 5a`, `28 b5 2f fd`, `BZh`, `04 22 4d 18`; tar
+  `ustar` at 257, MBR `55 aa` at 510, GPT `EFI PART` at 512). Follow-up:
+  write an image to a node in msd (`/dev/nodeN/mmcblk0`), eg. after a
+  discard.
 - Big image: a firmware variant that ships the storage gadget blobs (CM4
   and RK1, ~23 MB together) in the image, eg. `turingpi2-alpine-big`, so
   `msd`/`inventory` work right after flashing, without copying them to
