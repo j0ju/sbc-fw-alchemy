@@ -1,7 +1,8 @@
 #!ipxe
-# embedded script of the RK1 usbboot loader (rk1-usbboot-loader.build.sh)
-echo == iPXE on U-Boot EFI (SNP), RK1 booted by the BMC via maskrom ==
-ifstat
+# embedded script of the usbboot loaders (rk1-, cm4-usbboot-loader.build.sh)
+echo == iPXE on U-Boot EFI (SNP), node booted by the BMC via USB boot ==
+# a failing command ends the script and iPXE (no NIC: ifstat fails)
+ifstat || goto nonet
 dhcp || goto nonet
 route
 echo next-server ${next-server} filename ${filename}
@@ -10,6 +11,6 @@ isset ${filename} || goto shell
 prompt --key 0x02 --timeout 5000 Ctrl-B for the iPXE shell, else autoboot ... && goto shell ||
 autoboot || goto shell
 :nonet
-echo no DHCP answer
+echo no network device or no DHCP answer
 :shell
 shell

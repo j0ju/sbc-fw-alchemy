@@ -1,4 +1,4 @@
-/* iPXE config/local/general.h for rk1-usbboot-loader.build.sh */
+/* iPXE config/local/general.h for the usbboot loaders (rk1-, cm4-usbboot-loader.build.sh) */
 #define NET_PROTO_IPV6
 #define PING_CMD
 #define IPSTAT_CMD

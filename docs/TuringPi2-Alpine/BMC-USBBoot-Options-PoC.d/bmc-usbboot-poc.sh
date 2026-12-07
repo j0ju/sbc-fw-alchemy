@@ -2,24 +2,33 @@
 # LICENSE: GPL v2, see LICENSE
 # (C) 2026 Joerg Jungermann
 #
-# PoC: boot an RK1 node from the BMC via maskrom (rkdeveloptool db) into a
-# boot loader in RAM (output/turingpi2-alpine.RK1.usbboot-loader.bin:
-# U-Boot with a boot menu, iPXE, GRUB) and drive it over the node's
-# console. Runs on the BMC (busybox sh, libgpiod v2, bmcli, rkdeveloptool).
+# PoC: boot a node from the BMC via its USB boot mode into a boot loader in
+# RAM (U-Boot with a boot menu, iPXE, GRUB) and drive it over the node's
+# console: RK1 via maskrom (rkdeveloptool db
+# output/turingpi2-alpine.RK1.usbboot-loader.bin), CM4 via rpiboot
+# (output/turingpi2-alpine.CM4.usbboot-loader.bin, a bootfiles.bin: a tar
+# with 2711/ is taken for rpiboot). Runs on the BMC (busybox sh, libgpiod v2,
+# bmcli, rkdeveloptool, rpiboot).
 # See ../BMC-USBBoot-Options-PoC.md.
 #
 #   bmc-usbboot-poc.sh run NODE LOADER ENTRY [STEP...]
-#     node off, USB to the BMC, boot pin, node on, rkdeveloptool db LOADER,
-#     boot pin off; when U-Boot's boot menu shows, picks ENTRY (0 bootflow
-#     scan, 1 iPXE, 2 GRUB, 3 U-Boot shell, - = no key: the default after
-#     its timeout), then the STEPs on the console:
+#     node off, USB to the BMC, boot pin, node on, rkdeveloptool db LOADER
+#     (rpiboot -d DIR with LOADER as DIR/bootfiles.bin), boot pin off;
+#     when U-Boot's boot menu shows, picks ENTRY (0 bootflow scan, 1 iPXE,
+#     2 GRUB, 3 U-Boot shell, - = no key: the default after its timeout),
+#     then the STEPs on the console:
 #       wait:REGEX[:SECONDS]   wait for REGEX (grep -E) in the console log
 #       key:STRING             send STRING as it is (printf %b: \033[B, \r)
 #       sleep:SECONDS
 #       anything else          a command line: sent with CR, then
-#                              STEP_SLEEP seconds (default 4)
+#                              STEP_SLEEP seconds (default 4); with
+#                              CHAR_DELAY (s, eg. 0.05) one character at a
+#                              time (GRUB on the CM4 loses characters)
 #     at the end: node off, boot pin off. Times and the console go to
 #     /tmp/usbboot-poc.nodeN.{log,console}.
+#   bmc-usbboot-poc.sh load NODE LOADER
+#     the same boot into the loader, but no console handling (watch and use
+#     it in a terminal: minicom/picocom on /dev/ttySN), the node stays on
 #   bmc-usbboot-poc.sh off NODE    node off, boot pin off
 #
 # Power: only the node given on the command line (node_power refuses any
@@ -56,34 +65,80 @@ off() {
   gpio_set "node$NODE-rpiboot=0"
 }
 
+# a command line to the node's console, with CR
+type_line() {
+  local l="$1" i=0
+  if [ -z "${CHAR_DELAY:-}" ]; then
+    printf '%s\r' "$l" > $tty
+    return
+  fi
+  while [ $i -lt ${#l} ]; do
+    printf '%s' "${l:$i:1}" > $tty
+    sleep "$CHAR_DELAY"
+    i=$((i+1))
+  done
+  printf '\r' > $tty
+}
+
+usb_id() {	# LOADER: the USB id of the node's boot mode for it
+  # CM4: a bootfiles.bin (tar, 2711/) for rpiboot; else RK1, rkdeveloptool
+  if tar -tf "$1" 2> /dev/null | grep -q '^2711/'; then
+    echo 0a5c:2711
+  else
+    echo 2207:350b
+  fi
+}
+
+usb_boot() {	# NODE LOADER USBID: node off, USB to the BMC, boot pin, on, load
+  local n=$1 loader=$2 usbid=$3 t dir
+  node_power off $n
+  sleep 1
+  bmcli node usb route bmc $n
+  gpio_set node$n-rpiboot=1
+  say "power on"
+  node_power on $n
+  t=0
+  until lsusb | grep -q " $usbid"; do
+    t=$((t+1)); [ $t -le 100 ] || die "no USB boot device $usbid"
+    sleep 0.1
+  done
+  say "USB boot device $usbid"
+  if [ $usbid = 0a5c:2711 ]; then
+    dir=/tmp/usbboot-poc.rpiboot
+    mkdir -p $dir && ln -sf "$(readlink -f "$loader")" $dir/bootfiles.bin
+    timeout 60 rpiboot -d $dir
+    say "rpiboot done"
+  else
+    rkdeveloptool db "$loader"
+    say "db done"
+  fi
+  gpio_set node$n-rpiboot=0
+}
+
+load() {	# NODE LOADER: boot into the loader, node stays on
+  local n=$1 loader=$2
+  [ -f "$loader" ] || die "no loader '$loader'"
+  : > "$LOG.node$n.log"
+  trap "node_power off $n; gpio_set node$n-rpiboot=0" EXIT
+  usb_boot $n "$loader" "$(usb_id "$loader")"
+  trap - EXIT
+  say "node $n runs the loader, console /dev/ttyS$n; off: $0 off $n"
+}
+
 run() {	# NODE LOADER ENTRY STEP...
-  local n=$1 loader=$2 entry=$3 tty=/dev/ttyS$1 pid t s i
+  local n=$1 loader=$2 entry=$3 tty=/dev/ttyS$1 pid s i
   shift 3
   CON=$LOG.node$n.console
   [ -f "$loader" ] || die "no loader '$loader'"
   ! fuser $tty > /dev/null 2>&1 || die "$tty is in use (picocom?)"
   : > "$LOG.node$n.log"; : > "$CON"
-  node_power off $n
-  sleep 1
-  bmcli node usb route bmc $n
-  gpio_set node$n-rpiboot=1
   stty -F $tty 115200 raw -echo
   cat $tty > "$CON" &
   pid=$!
   trap "kill $pid 2> /dev/null; node_power off $n; gpio_set node$n-rpiboot=0" EXIT
-  say "power on"
-  node_power on $n
-  t=0
-  until lsusb | grep -q " 2207:350b"; do
-    t=$((t+1)); [ $t -le 100 ] || die "no maskrom device"
-    sleep 0.1
-  done
-  say "maskrom device"
-  rkdeveloptool db "$loader"
-  say "db done"
-  gpio_set node$n-rpiboot=0
+  usb_boot $n "$loader" "$(usb_id "$loader")"
   wait_for "U-Boot 20[0-9][0-9]" 20 || true
-  wait_for "RK1 usbboot loader" 30
+  wait_for "usbboot loader ===" 30
   if [ "$entry" != - ]; then
     wait_for "U-Boot Boot Menu" 15
     sleep 0.5
@@ -97,7 +152,7 @@ run() {	# NODE LOADER ENTRY STEP...
               case "$s" in *:[0-9]*) wait_for "${s%:*}" "${s##*:}" || true ;; *) wait_for "$s" 30 || true ;; esac ;;
       key:*)  printf '%b' "${s#key:}" > $tty ;;
       sleep:*) sleep "${s#sleep:}" ;;
-      *)      say "> $s"; printf '%s\r' "$s" > $tty; sleep "$STEP_SLEEP" ;;
+      *)      say "> $s"; type_line "$s"; sleep "$STEP_SLEEP" ;;
     esac
   done
   sleep 2
@@ -105,12 +160,13 @@ run() {	# NODE LOADER ENTRY STEP...
 }
 
 case "${1:-}" in
-  run|off)
+  run|load|off)
     case "${2:-}" in [1-4]) NODE=$2 ;; *) die "$1: NODE 1..4 expected" ;; esac
     readonly NODE ;;
 esac
 case "${1:-}" in
   run) shift 2; run "$NODE" "$@" ;;
+  load) [ $# -eq 3 ] || die "load NODE LOADER"; load "$NODE" "$3" ;;
   off) off ;;
   *)   sed -n '/^#   /,/^#$/p' "$0"; exit 1 ;;
 esac

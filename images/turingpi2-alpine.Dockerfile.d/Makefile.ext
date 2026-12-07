@@ -119,6 +119,8 @@ output/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
 # default entry 0..3 after TURINGPI2_RK1_LOADER_DELAY s; not in the image
 TURINGPI2_RK1_LOADER_DEFAULT ?= 0
 TURINGPI2_RK1_LOADER_DELAY ?= 5
+# iPXE debug output (iPXE's DEBUG=, eg. efi_snp,efi_image), RK1 and CM4 loader
+TURINGPI2_IPXE_DEBUG ?=
 output/turingpi2-alpine.RK1.usbboot-loader.bin: \
   images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh.d/*) \
@@ -129,7 +131,21 @@ output/turingpi2-alpine.RK1.usbboot-loader.bin: \
   #
 	$(E) BUILD $@
 	$(Q) mkdir -p output
-	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-loader -e HOME=/workspace -e LOADER_DEFAULT=$(TURINGPI2_RK1_LOADER_DEFAULT) -e LOADER_DELAY=$(TURINGPI2_RK1_LOADER_DELAY) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
+	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-loader -e HOME=/workspace -e LOADER_DEFAULT=$(TURINGPI2_RK1_LOADER_DEFAULT) -e LOADER_DELAY=$(TURINGPI2_RK1_LOADER_DELAY) -e IPXE_DEBUG=$(TURINGPI2_IPXE_DEBUG) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
+
+# CM4 usbboot loader (PoC, the same as the RK1 loader for rpiboot): a
+# bootfiles.bin for "rpiboot -d DIR", U-Boot (rpi_arm64) with the RK1
+# loader's boot menu, iPXE and GRUB from its .d; not in the image
+output/turingpi2-alpine.CM4.usbboot-loader.bin: \
+  images/turingpi2-alpine.Dockerfile.d/cm4-usbboot-loader.build.sh \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/cm4-usbboot-loader.build.sh.d/*) \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh.d/*) \
+  .deps/img-mangler.built \
+  .deps/turingpi2-buildroot.volume \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-cm4-loader -e HOME=/workspace -e LOADER_DEFAULT=$(TURINGPI2_RK1_LOADER_DEFAULT) -e LOADER_DELAY=$(TURINGPI2_RK1_LOADER_DELAY) -e IPXE_DEBUG=$(TURINGPI2_IPXE_DEBUG) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
 
 # seed of the mmc-data partition (2nd partition, /mmc on the BMC) of
 # output/turingpi2-alpin%.img, .sqfs.img, .erofs.img: the storage gadgets for bmcli node msd and

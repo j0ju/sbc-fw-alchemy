@@ -1,4 +1,4 @@
-/* iPXE config/local/nap.h for rk1-usbboot-loader.build.sh
+/* iPXE config/local/nap.h for the usbboot loaders (rk1-, cm4-usbboot-loader.build.sh)
  *
  * NAP_EFI's cpu_nap() is a WFI on arm64. U-Boot's EFI runs without
  * interrupts, nothing wakes the CPU: every getkey() with a timeout

@@ -1,4 +1,4 @@
-# Turing Pi 2: boot loaders for a node from the BMC via USB boot, PoC (RK1)
+# Turing Pi 2: boot loaders for a node from the BMC via USB boot, PoC (RK1, CM4)
 
 Question: can the BMC boot a node via its USB boot mode (RK1: maskrom +
 `rkdeveloptool db`, CM4/CM5: `rpiboot`), like the storage gadget, but into
@@ -17,10 +17,30 @@ NIC and the disks:
 | iPXE (EFI, SNP) | yes (with `NAP_NULL`, see Findings) | - (iPXE does not list local disks; `exit` goes back to U-Boot) | `net0` via U-Boot's SNP, link up | SLAAC from the lab router, ping to the BMC (link-local and routed) |
 | GRUB (EFI, standalone) | yes, also its menu | `(hd0)` NVMe, `(hd1)` eMMC with `gpt1` (FAT) / `gpt2` (ext4), files listed | `efinet0` | `net_ipv6_autoconf`: SLAAC address and default route |
 
-**Not tested yet**: network *boot* (DHCP/TFTP/PXE, netgrub, iPXE chain).
-The node segment of the lab board tipi has no DHCPv4 server; it is to be
-tested in the tp24/tp25 lab, which has one (blocked for now). CM4/CM5
-(`rpiboot`) are not covered.
+**Yes for the CM4 too** (2026-12-06, lab board tp24, v2.4, node 3 = CM4
+8 GB without eMMC, SD card; section [CM4](#cm4-rpiboot)): the same loader
+for `rpiboot`, U-Boot `rpi_arm64` with the same menu, iPXE and GRUB:
+
+| CM4 | console | disks | NIC | network tested |
+|---|---|---|---|---|
+| U-Boot shell | yes (PL011) | SD card (`mmc 0`, 64 GB, exFAT); PCIe link up, ASM1061 AHCI found, no SATA disk seen (see CM4) | `eth0` (GENET) | `dhcp` from the lab's DHCP server |
+| iPXE | yes | - | `net0` via SNP, link up | DHCP: address, next-server and boot file (`grub/arm64-efi.0`) |
+| GRUB | yes, its command line with `CHAR_DELAY` (see Findings) | `(hd0,msdos1)` exFAT | `efinet0` | `net_bootp`: address and next-server |
+
+**Network boot of a netgrub (2026-12-07, tp24 lab, a dnsmasq handing
+ARM64 EFI clients a netgrub, `grub-mknetdir`'s `core.efi`)**, section
+[Network boot](#network-boot-netgrub-tp24-lab):
+
+| path | result |
+|---|---|
+| U-Boot: `dhcp`, `tftpboot` the boot file, `bootefi` | works (RK1), the netgrub menu comes up |
+| U-Boot → iPXE → netgrub (iPXE `autoboot`, TFTP) | netgrub hangs silently after the download, no output; cause open |
+| U-Boot → iPXE → GRUB over HTTP | GRUB finds no network card: Debian's GRUB switches to the firmware's network protocols for an `http://` boot path, which U-Boot does not have |
+
+Decision (user, 2026-12-07): netgrub is booted directly by U-Boot, without
+iPXE: `netgrub.usbboot.bin` per module type (see
+[Storage-Gadget.md](Storage-Gadget.md) for the files on the BMC). CM5 is
+not covered: mainline U-Boot has no driver for its Ethernet (RP1).
 
 Nothing is written to the node: the loader runs from RAM, U-Boot's
 environment is nowhere, EFI variables are not stored
@@ -33,6 +53,8 @@ an ESP on the node's disks).
 make output/turingpi2-alpine.RK1.usbboot-loader.bin
 # default menu entry and its timeout (s):
 make TURINGPI2_RK1_LOADER_DEFAULT=1 TURINGPI2_RK1_LOADER_DELAY=3 output/turingpi2-alpine.RK1.usbboot-loader.bin
+# iPXE with debug output on the console (iPXE's DEBUG=, RK1 and CM4 loader):
+make -B TURINGPI2_IPXE_DEBUG=efi_snp,efi_image output/turingpi2-alpine.RK1.usbboot-loader.bin
 ```
 
 `images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh`, its
@@ -98,6 +120,15 @@ ssh tipi 'nohup sh /tmp/bmc-usbboot-poc.sh run 1 /mmc/poc-usbboot/RK1.usbboot-lo
   "wait:GNU GRUB:40" "sleep:1" "key:c" "wait:grub> :10" "ls" "net_ls_cards" "exit" \
   > /tmp/usbboot-poc.run.log 2>&1 &'
 # entry: 0 bootflow scan, 1 iPXE, 2 GRUB, 3 U-Boot shell, - no key (default)
+```
+
+To use the loader by hand, `load` boots the node into it and leaves it on,
+without touching the console; `off` switches it off again:
+
+```sh
+sh /tmp/bmc-usbboot-poc.sh load 2 /tmp/turingpi2-alpine.RK1.usbboot-loader.bin
+picocom -b 115200 /dev/ttyS2
+sh /tmp/bmc-usbboot-poc.sh off 2
 ```
 
 The console must be free (no picocom on `/dev/ttySN`). The loader of the PoC
@@ -205,6 +236,21 @@ grub> exit
   variables" with Armbian's U-Boot on node 1); the loader uses
   `EFI_VARIABLE_NO_STORE`. `efi_mgr` then finds no boot option and the scan
   goes on with the disks.
+* **iPXE exits when a command of its embedded script fails** (QEMU, no
+  NIC: `ifstat` failed, "Application failed, r = 7", back to U-Boot): the
+  script uses `ifstat || goto nonet`, so without a NIC it ends in the iPXE
+  shell.
+* **GRUB on the CM4 loses typed characters** (a command line sent at once
+  comes through as `net_ls_car` + the next command): GRUB echoes each
+  character with cursor escapes and polls the console slowly, U-Boot's
+  PL011 driver has no RX buffer. U-Boot and iPXE take the same input. The
+  PoC script types one character at a time with `CHAR_DELAY=0.05`; by hand
+  it does not matter. The RK1 (16550 UART) is not affected.
+* **GRUB 2.12's `net_bootp` names the interface `efinet0:dhcp`**, the
+  variables are `net_efinet0_dhcp_*` (`net_efinet0_dhcp_next_server`); the
+  netboot entry of `grub.cfg` read `net_efinet0_next_server` and would not
+  have found the TFTP server. Fixed (both names).
+* GRUB modules `exfat`, `ntfs` added: SD cards come with exFAT (node 3's).
 * GRUB's `ls` on a device without a filesystem prints "file
   `/boot/grub/arm64-efi/<fs>.mod` not found" for each filesystem module not
   embedded (the autoload list is complete, the memdisk is not): cosmetic.
@@ -213,23 +259,55 @@ grub> exit
 * U-Boot's `bootflow scan` without a DHCPv4 server spends ~45 s per DHCP
   attempt on the ethernet bootdev (`NET_RETRY_COUNT=5`), twice.
 
-## Network boot (next, tp24/tp25 lab)
+## Network boot: netgrub (tp24 lab)
 
-What to expect there (a dnsmasq with DHCPv4 and TFTP that gives ARM64 EFI
-clients, client-arch 11, a netgrub):
+The lab's dnsmasq gives ARM64 EFI clients (client arch 11) DHCPv4 and a
+netgrub (`grub-mknetdir`'s `core.efi`, Debian GRUB 2.12) over TFTP; the
+netgrub loads its modules and `grub.cfg` from the same server.
 
-* entry 1, U-Boot: the ethernet bootdev does DHCP + PXE (client arch 0x0b);
-  `efi` bootmeth fetches the boot file and runs it, `pxe` looks for
-  `pxelinux.cfg/`.
-* entry 2, iPXE: `dhcp` gets an address and a boot file, `autoboot` chains
-  it (Ctrl-B within 5 s for the shell).
-* entry 3, GRUB: menu entry 1 does `net_bootp` and
-  `configfile (tftp)/grub/grub.cfg` from the DHCP server.
+**U-Boot directly: works** (RK1, tp24 node 2: modules and `grub.cfg` over
+TFTP, the lab menu shown), from the U-Boot shell (menu entry 4):
 
-To test: the boot file of each path, `wget`/HTTP in U-Boot, iPXE's HTTP,
-IPv6 netboot (DHCPv6/RA), and booting `input/RK1-armbian-current.img` this
-way (eg. GRUB `linux`/`devicetree`/`initrd` from TFTP/HTTP, or an iSCSI/NBD
-root).
+```
+setenv autoload no; dhcp; tftpboot ${kernel_addr_r} ${serverip}:${bootfile}; bootefi ${kernel_addr_r}
+```
+
+**U-Boot → iPXE → GRUB: no network in GRUB**, the same on the RK1 (node 2)
+and the CM4 (node 3), iPXE's script stopped with Ctrl-B:
+
+* iPXE `chain http://<BMC>:8080/grub.efi` (the loader's own GRUB, served
+  once by busybox `nc` on the BMC): GRUB comes up, `net_ls_cards` is empty,
+  `net_bootp` does nothing; `echo $grub_netfs_type` says `efi`. Cause:
+  Debian's GRUB patches `support-uefi-networking-protocols` and
+  `efinet-also-use-the-firmware-acceleration-for-http` (2.12-9+deb13u4)
+  switch GRUB's network to the firmware's UEFI protocols (IP4/IP6 config,
+  DHCP, HTTP) when the device path of the boot device ends in a `URI()`
+  node starting with `http://` or `https://`. iPXE (current master) gives
+  every image it starts such a device: `.../MacAddr()/MacAddr()/URI(http://
+  .../grub.efi)`, a handle of its own with the PXE base code, iPXE's
+  download and file protocols. U-Boot has none of those UEFI network
+  protocols, so GRUB's EFI network finds no card; GRUB's own `efinet`
+  (SNP) is not even tried. Started by U-Boot, the device path has no URI,
+  `grub_netfs_type` is `grub` and `efinet0` is there.
+* iPXE `autoboot` (DHCP boot file over TFTP, as the lab gives it): the
+  netgrub is downloaded, then nothing on the console for 3+ minutes (the
+  netgrub prints nothing before its menu). A `tftp://` URI does not trigger
+  the switch above, so the cause is something else, not found: a test of
+  the loader's own GRUB over TFTP needs a TFTP server on the BMC (busybox
+  has none; Alpine's `tftp-hpa`).
+* Not the cause: the debug build of iPXE (`TURINGPI2_IPXE_DEBUG=efi_snp,
+  efi_image`) shows no `Start`/`Initialize` from GRUB on iPXE's SNP, but
+  iPXE's SNP is already initialized then, so GRUB would not call them
+  anyway. `lsefi` in GRUB lists both SNP handles (U-Boot's NIC and iPXE's
+  child of it).
+
+Ways around it, not taken: a GRUB without those two Debian patches (only
+for the loader's own GRUB, not the lab's netgrub); iPXE loading GRUB over
+TFTP only (depends on the open TFTP case).
+
+To test: IPv6 netboot (DHCPv6/RA), `wget`/HTTP in U-Boot, and booting
+`input/RK1-armbian-current.img` this way (eg. GRUB `linux`/`devicetree`/
+`initrd` from TFTP/HTTP, or an iSCSI/NBD root).
 
 ## bmcli: what to change, where (not done)
 
@@ -249,13 +327,120 @@ bmcli is not changed by this PoC.
   RKBOOT CRC must be recomputed, `rkboot_pack.py`).
 * `lib/bmcli/config.lua` / `etc/bmcli/bmcli.conf`: `BMCLI_RK1_LOADER`,
   default `/mmc/TP2/RK1.usbboot-loader.bin`, else `/opt/bmcli/lib`, as the
-  gadget.
+  gadget; CM4: `BMCLI_CM4_LOADER`, `/mmc/TP2/CM4.usbboot-loader.bin`, linked
+  as `bootfiles.bin` into an rpiboot dir of its own, as `ops:rpiboot_dir()`
+  does for the gadget (`gadgets[id]`: `dir`, `env`).
 * `lib/bmcli/board/*.lua`: nothing board specific beyond what msd uses (v2.4:
   one node on USB at a time; v2.5: one Rockusb device at a time for
   rkdeveloptool).
 * `images/turingpi2-alpine.Dockerfile.d/Makefile.ext`: add the loader to the
   mmc-data seed (`output/turingpi2-alpine.mmc-data.seed.tar`, as
-  `TP2/RK1.usbboot-loader.bin`).
+  `TP2/RK1.usbboot-loader.bin`, `TP2/CM4.usbboot-loader.bin`).
+
+## CM4 (rpiboot)
+
+```sh
+make output/turingpi2-alpine.CM4.usbboot-loader.bin   # same TURINGPI2_RK1_LOADER_DEFAULT, _DELAY
+```
+
+`images/turingpi2-alpine.Dockerfile.d/cm4-usbboot-loader.build.sh`, its
+U-Boot fragment in `cm4-usbboot-loader.build.sh.d/u-boot.config`; iPXE and
+GRUB are built from the RK1 loader's `.d` (`ipxe.*`, `grub.cfg`), iPXE's
+sources shared.
+
+Delivery as the CM4 storage gadget: the output is a `bootfiles.bin` (tar)
+for `rpiboot -d DIR`: usbboot's bootloader files (`2711/`, pinned as the
+gadget), `2711/config.txt` with `boot_ramdisk=1`, and `2711/boot.img`
+(FAT) that the bootloader loads as RAM disk and `start4.elf` boots from:
+
+| in boot.img | |
+|---|---|
+| `config.txt` | `arm_64bit=1`, `kernel=u-boot.bin`, `initramfs efi-apps.bin 0x10000000`, `enable_uart=1`, `uart_2ndstage=1` |
+| `u-boot.bin` | mainline v2026.10, `rpi_arm64_defconfig` + fragment |
+| `efi-apps.bin` | iPXE (349 KB) at 0x10000000, padded to 64 KiB, GRUB (2.0 MB) at 0x10060000 |
+| `start4.elf`, `fixup4.dat`, `bcm2711-rpi-cm4.dtb` | from usbboot's `mass-storage-gadget64/boot.img` |
+
+U-Boot cannot read the firmware's RAM disk, so iPXE and GRUB come in as the
+firmware's `initramfs` at a fixed address and U-Boot starts them with
+`bootefi ADDR:SIZE`, as on the RK1. U-Boot runs from the firmware's DT
+(`OF_BOARD`), the console is `serial0` (GPIO 14/15, the node UART of the
+Turing Pi 2).
+
+The fragment on `rpi_arm64_defconfig`:
+
+* no environment on the node: the defconfig keeps it in FAT on `mmc 0:1`
+  (the eMMC/SD): `ENV_IS_IN_FAT` off, `ENV_IS_NOWHERE`; EFI variables not
+  stored, as on the RK1,
+* NVMe (`NVME_PCI`, `CMD_NVME`: M.2 of nodes 1/2) and AHCI over PCIe
+  (`AHCI_PCI`, `SCSI_AHCI`, `CMD_SCSI`: node 3's ASM1061 SATA), not in the
+  defconfig; GENET, PCIe (brcmstb), SD/eMMC, xHCI-PCI (node 4's VL805) are,
+* `CMD_BOOTMENU`, `BOOTDELAY=1`, prompt `=> ` (defconfig `U-Boot> `); the
+  network is the defconfig's lwIP stack (DHCP, TFTP, wget/HTTP).
+
+Loader file 7.4 MB.
+
+### Smoke test in QEMU (build host)
+
+QEMU 10 `raspi4b` runs the same `u-boot.bin` with the CM4 DTB; it has no
+GENET and no PCIe (QEMU disables both in the DT), the SD card is on
+`mmc 1` there (the real CM4: eMMC/SD on `mmc 0`, emmc2). `efi-apps.bin`
+comes in with QEMU's loader device at the address of `config.txt`:
+
+```sh
+tar -xf output/turingpi2-alpine.CM4.usbboot-loader.bin 2711/boot.img
+# u-boot.bin, efi-apps.bin, bcm2711-rpi-cm4.dtb out of 2711/boot.img (mtools or a loop mount)
+qemu-img create -f qcow2 -b $PWD/input/RK1-armbian-current.img -F raw sd.qcow2 4G   # SD: a power of 2
+qemu-system-aarch64 -M raspi4b -display none -serial stdio -serial null -monitor none \
+  -kernel u-boot.bin -dtb bcm2711-rpi-cm4.dtb \
+  -device loader,file=efi-apps.bin,addr=0x10000000,force-raw=on \
+  -drive file=sd.qcow2,if=sd,format=qcow2
+```
+
+Results (2026-12-06): U-Boot boot menu after 1.5 s; U-Boot shell: `mmc 1`
+the SD card with the test image's `bootfs`/`rootfs`, files listed, `bootcmd`
+as built; GRUB: `(hd0)` with `gpt1`/`gpt2` and files, no NIC (QEMU);
+iPXE: "no network device", its shell takes input, a timed `prompt` expires
+(`NAP_NULL`), `exit` back to U-Boot.
+
+### On a CM4 (lab board tp24, node 3, 2026-12-06)
+
+```sh
+scp output/turingpi2-alpine.CM4.usbboot-loader.bin docs/TuringPi2-Alpine/BMC-USBBoot-Options-PoC.d/bmc-usbboot-poc.sh BMC:/tmp/
+ssh BMC 'nohup sh /tmp/bmc-usbboot-poc.sh run 3 /tmp/turingpi2-alpine.CM4.usbboot-loader.bin 3 \
+  "wait:=> :20" "mmc info" "pci enum" "pci" "scsi scan" "sleep:40" "scsi info" "net list" "dhcp" \
+  > /tmp/usbboot-poc.run.log 2>&1 &'
+# GRUB's command line: one character at a time
+ssh BMC 'CHAR_DELAY=0.05 nohup sh /tmp/bmc-usbboot-poc.sh run 3 /tmp/turingpi2-alpine.CM4.usbboot-loader.bin 2 \
+  "wait:GNU GRUB:60" "sleep:1" "key:c" "wait:grub> :10" "ls" "net_ls_cards" "net_bootp" "net_ls_addr" "exit" \
+  > /tmp/usbboot-poc.run.log 2>&1 &'
+```
+
+The PoC script takes a loader that is a tar with `2711/` for `rpiboot -d`
+(waits for `0a5c:2711`), anything else for `rkdeveloptool db`.
+
+Results:
+
+* boot: rpiboot hands over `config.txt` and `boot.img`, the bootloader
+  loads `boot.img` as RAM disk ("Loading boot.img ... FAT16"), `start4.elf`
+  loads `efi-apps.bin` to 0x10000000 ("initramfs (efi-apps.bin) loaded"),
+  `u-boot.bin` to 0x80000 and the DT; U-Boot: "RPI Compute Module 4
+  (0xd03141)", DRAM 7.9 GiB, console on the PL011 (the firmware sets it
+  up, `serial0`), `Loading Environment from nowhere`.
+* timings: power on → rpiboot done 11.0 s, → U-Boot 0.5 s, → boot menu
+  1.5 s: 13 s (RK1: 9 s).
+* disks: `mmc 0` the SD card (SD High Speed, 59.5 GiB, MBR, one exFAT
+  partition, empty); no eMMC on this CM4. PCIe: "link up, 5.0 Gbps x1",
+  `pci`: the BCM2711 bridge and the ASM1061 (1b21:0611); `scsi scan`: "AHCI
+  0001.0200 32 slots 2 ports 6 Gbps", "SATA link 1 timeout", "timeout exit!",
+  no device (takes ~30 s). Whether a SATA disk is attached to node 3 was not
+  checked; with one, U-Boot's AHCI on the ASM1061 is still open (Linux needs
+  `pcie_aspm=off` there). "PCI: Failed autoconfig bar 10..20" at start is
+  the bridge's BARs, as on Raspberry Pi 4 U-Boot generally.
+* USB: "No USB controllers found": the CM4's own USB2 (dwc2) is the bus to
+  the BMC and left off, node 3 has no xHCI on PCIe.
+* network: `eth0` GENET, `dhcp` gets an address from the lab's server (6
+  ms); iPXE `net0` link up, DHCP with next-server and boot file; GRUB
+  `efinet0`, `net_bootp`. U-Boot of this build has no `ping6`.
 
 ## Idea, low prio: CDC network over the node's USB to the BMC (not done)
 

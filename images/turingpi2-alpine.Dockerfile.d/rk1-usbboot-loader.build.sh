@@ -35,7 +35,9 @@ umask 022
 #
 # usage: rk1-usbboot-loader.build.sh <output file>
 # env:   LOADER_DEFAULT=0..3, LOADER_DELAY (s), UBOOT_TAG, UBOOT_REPO,
-#        RKBIN_REPO, RKBIN_DDR, RKBIN_BL31, IPXE_REPO, IPXE_REF
+#        RKBIN_REPO, RKBIN_DDR, RKBIN_BL31, IPXE_REPO, IPXE_REF,
+#        IPXE_DEBUG (iPXE's DEBUG=, eg. efi_snp,efi_image: debug output on
+#        the console)
 
 #- debug
   trap 'exit $?' EXIT
@@ -61,6 +63,7 @@ umask 022
   RKBIN_BL31="${RKBIN_BL31:-rk3588_bl31_v1.56.elf}"
   IPXE_REPO="${IPXE_REPO:-https://github.com/ipxe/ipxe.git}"
   IPXE_REF="${IPXE_REF:-master}"
+  IPXE_DEBUG="${IPXE_DEBUG:-}"
 
   # DRAM layout, see above
   IPXE_ADDR=0x00200000
@@ -68,7 +71,7 @@ umask 022
   SPL_LOAD_FIT_ADDRESS=0x03000000
   UBOOT_TEXT_BASE=0x03400000
 
-  GRUB_MODULES="part_gpt part_msdos fat ext2 xfs btrfs iso9660 normal configfile search search_fs_file
+  GRUB_MODULES="part_gpt part_msdos fat exfat ntfs ext2 xfs btrfs iso9660 normal configfile search search_fs_file
     search_fs_uuid search_label ls cat echo test true halt reboot help linux fdt gzio xzio zstd lsefi
     efinet net tftp http regexp sleep minicmd chain"
 
@@ -101,7 +104,7 @@ umask 022
   install -m 0644 "$SRC/ipxe.general.h" "$IPXE_DIR/src/config/local/general.h"
   install -m 0644 "$SRC/ipxe.nap.h" "$IPXE_DIR/src/config/local/nap.h"   # no WFI, see there
   make -s -C "$IPXE_DIR/src" -j"$(nproc)" ${CROSS_COMPILE:+CROSS="$CROSS_COMPILE"} \
-    EMBED="$SRC/ipxe.embed" bin-arm64-efi/snp.efi
+    ${IPXE_DEBUG:+DEBUG="$IPXE_DEBUG"} EMBED="$SRC/ipxe.embed" bin-arm64-efi/snp.efi
   cp "$IPXE_DIR/src/bin-arm64-efi/snp.efi" "$TMP/ipxe.efi"
 
 #- GRUB: arm64 EFI standalone, the modules of Debian's grub-efi-arm64-bin
