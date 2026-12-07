@@ -419,7 +419,12 @@ Factory-Reset: without loosing config?
 I prefer to put my images and content below:
  * `/mmc/RK1` - images and patches for RK1, and its USB boot images: the
    storage gadget for `bmcli node msd` (`storage-gadget.usbboot.bin`), the
-   netgrub image for `bmcli node boot netgrub` (`netgrub.usbboot.bin`)
+   netgrub image for `bmcli node boot netgrub` (`netgrub.usbboot.bin`);
+   `Uboot.MMC.img`: Armbian's RK1 U-Boot ("current") as an unpartitioned
+   image for the eMMC, eg. to boot from NVMe or the network: `bmcli node msd 1`,
+   `dd if=/mmc/RK1/Uboot.MMC.img of=/dev/node1/mmcblk0 bs=1M conv=fsync`
+   (this erases the eMMC's partition table; built from
+   `input/RK1-armbian-current.img`, `make output/turingpi2-alpine.RK1.Uboot.MMC.img`)
  * `/mmc/CM4`, `/mmc/CM5` - the same for CM4, CM5
    (USB boot images: `make output/turingpi2-alpine.mmc-data.seed.tar`, in
    `output/turingpi2-alpine.img` already)

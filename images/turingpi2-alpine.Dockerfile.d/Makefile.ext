@@ -176,6 +176,18 @@ output/turingpi2-alpine.CM4.netgrub.usbboot.bin: \
 	$(Q) mkdir -p output
 	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-cm4-netgrub -e HOME=/workspace -e LOADER=netgrub -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
 
+# RK1 U-Boot for the eMMC (on the BMC /mmc/RK1/Uboot.MMC.img): the boot area
+# of an Armbian RK1 image ("current"), unpartitioned (rk1-uboot-mmc.build.sh)
+TURINGPI2_RK1_ARMBIAN_IMG ?= input/RK1-armbian-current.img
+output/turingpi2-alpine.RK1.Uboot.MMC.img: \
+  images/turingpi2-alpine.Dockerfile.d/rk1-uboot-mmc.build.sh \
+  $(TURINGPI2_RK1_ARMBIAN_IMG) \
+  .deps/img-mangler.built \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler --name turingpi2-build-rk1-uboot-mmc sh $(SHOPT) /src/$< /src/$(TURINGPI2_RK1_ARMBIAN_IMG) /src/$@ || { rm -f $@; exit 1; }
+
 # seed of the mmc-data partition (2nd partition, /mmc on the BMC) of
 # output/turingpi2-alpin%.img, .sqfs.img, .erofs.img: the USB boot images
 # by type (RK1, CM4, CM5) as bmcli looks for them, so /mmc/<type>/ on the
@@ -183,16 +195,19 @@ output/turingpi2-alpine.CM4.netgrub.usbboot.bin: \
 # for a running BMC: tar -xf ... -C /mmc
 #  <type>/storage-gadget.usbboot.bin  bmcli node msd, node inventory
 #  <type>/netgrub.usbboot.bin         bmcli node boot netgrub
+#  RK1/Uboot.MMC.img                  U-Boot for an RK1's eMMC (Armbian's)
 TURINGPI2_USBBOOT_GADGETS = RK1 CM4 CM5
 TURINGPI2_USBBOOT_NETGRUB = RK1 CM4
 output/turingpi2-alpine.mmc-data.seed.tar: \
   $(foreach t,$(TURINGPI2_USBBOOT_GADGETS),output/turingpi2-alpine.$(t).mass-storage-gadget64.bin) \
   $(foreach t,$(TURINGPI2_USBBOOT_NETGRUB),output/turingpi2-alpine.$(t).netgrub.usbboot.bin) \
+  output/turingpi2-alpine.RK1.Uboot.MMC.img \
   #
 	$(E) GEN $@
 	$(Q) tar -cf $@.tmp --owner=0 --group=0 --mode=0644 \
 	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.mass-storage-gadget64\.bin$$|\1/storage-gadget.usbboot.bin|' \
 	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.netgrub\.usbboot\.bin$$|\1/netgrub.usbboot.bin|' \
+	  --transform 's|^turingpi2-alpine\.RK1\.Uboot\.MMC\.img$$|RK1/Uboot.MMC.img|' \
 	  -C output $(patsubst output/%,%,$^)
 	$(Q) mv -f $@.tmp $@
 
