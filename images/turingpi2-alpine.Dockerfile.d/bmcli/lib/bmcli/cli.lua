@@ -59,15 +59,20 @@ local USAGE_NODE = [[
                               after the other, RK1s without their gadget
                               (usbplug) one at a time (rkdeveloptool)
   @@@@ msd stop NODES         nodes off, USB boot released
-  @@@@ boot netgrub NODES     boot from the network: the node boots from USB
-                              into U-Boot in RAM (/mmc/TYPE/
-                              netgrub.usbboot.bin, else in /opt/bmcli/lib/TYPE;
-                              TYPE RK1, CM4), which takes the boot file from
-                              DHCP over TFTP and starts it (a netgrub); then
-                              the node's USB is released (v2.4), the node
-                              stays on. v2.4: one node at a time, fails if
-                              another node is in msd; a node in msd is
-                              switched off first
+  @@@@ boot [sbc SBC] IMG NODES
+                              boot a USB boot image from RAM: the node boots
+                              from USB (as msd start) and loads
+                              /mmc/SBC/IMG.usbboot.bin (else in
+                              /opt/bmcli/lib/SBC; bmcli image list kind
+                              usbboot), then the node's USB is released
+                              (v2.4), the node stays on. SBC: RK1, CM4, CM5,
+                              the node has to present that type, else it is
+                              switched off again; without sbc: the type the
+                              node presents. IMG: eg. netgrub (U-Boot in RAM:
+                              DHCP, TFTP, starts the boot file, a netgrub),
+                              not storage-gadget (msd). v2.4: one node at a
+                              time, fails if another node is in msd; a node
+                              in msd is switched off first
   @@@@ usb [status] [NODES]   same as status
   @@@@ usb route bmc NODES    the node's USB to the BMC as USB device (its
                               running OS may offer a gadget), the BMC host;
@@ -543,13 +548,11 @@ function msd.stop(argv, i, ctx)
   end))
 end
 
--- boot IMAGE NODES: a USB boot image other than the storage gadget
-local boot = {
-  PRIORITY = {},
-  ARGS = {},
-  VALUES = {},
-  NODES = true,
-}
+-- boot [sbc SBC] IMG NODES: a USB boot image other than the storage gadget
+-- (<dir>/<SBC>/IMG.usbboot.bin); SBC: that type's image, the node has to
+-- present it; else the type the node presents. IMG: a name of the images
+-- there (also with .usbboot.bin, abbreviated if unique), else as given
+local BOOT_SBC = { "sbc" }
 
 -- the nodes given, each once, sorted
 local function nodes_given(ctx)
@@ -561,40 +564,79 @@ local function nodes_given(ctx)
   return list
 end
 
-local function boot_image(name)
-  return function(argv, i, ctx)
-    local opts, e = parse_args(argv, i, ctx, { table = boot, action = name })
-    if not opts then return nil, e end
-    local u = ctx.ops.p.usb
-    local list = nodes_given(ctx)
-    if #list == 0 then return nil, { errmsg = "boot " .. name .. ": give the nodes", exitcode = 1 } end
-    if u and (u.msd_max or 1) == 1 and #list > 1 then
-      return nil, { errmsg = string.format("boot %s: %s routes one node at a time to the BMC (USB mux), "
-        .. "give one node", name, ctx.ops.p.model), exitcode = 1 }
-    end
-    for _, n in ipairs(list) do
-      local r, be = ctx.ops:boot(n, name)
-      if not r then
-        if not ctx.dry then ctx.ops:sync() end
-        return nil, be
-      end
-      if ctx.dry then
-        out("node%d: boot %s (dry run)", n, name)
-      else
-        local line = string.format("node%d: %s booted (%s, %s)", n, name, r.type or "?", r.driver or "?")
-        if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
-        out("%s", line)
-      end
-      info(ctx, "node%d: %s", n, table.concat(r.actions, ", "))
-    end
-    if not ctx.dry then
-      local s, se = ctx.ops:sync()
-      if not s then return nil, se end
-    end
-    return true
-  end
+-- the image word: as given, without .usbboot.bin; an exact name of the
+-- images there wins, then a unique abbreviation; returns name | nil, err
+local function boot_image_name(ctx, word, sbc)
+  word = word:gsub("%.usbboot%.bin$", "")
+  local names = ops_mod.usbboot_names(ctx.ops.hal, ctx.ops.p, sbc)
+  local name, me = CLI.match(names, word)
+  if me then return nil, me end
+  return name or word
 end
-boot.netgrub = boot_image("netgrub")
+
+local function boot(argv, i, ctx)
+  local sbc, word
+  while argv[i] do
+    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
+    if e then return nil, e end
+    if not ok then
+      local names = ops_mod.usbboot_names(ctx.ops.hal, ctx.ops.p, nil)
+      local is_name = false
+      for _, nm in ipairs(names) do is_name = is_name or nm == argv[i] end
+      if not is_name and CLI.match(BOOT_SBC, argv[i]) then
+        local v = argv[i + 1]
+        local val, ve = CLI.match(ctx.ops.p.image_types, (v or ""):upper())
+        if ve then return nil, ve end
+        if not val then
+          return err(string.format("sbc: expected %s%s", table.concat(ctx.ops.p.image_types, ", "),
+            v and (", got '" .. v .. "'") or ""))
+        end
+        if sbc and sbc ~= val then return err("sbc given twice") end
+        sbc = val
+        i = i + 1
+      elseif word then
+        return err(string.format("boot: two images given, '%s' and '%s'", word, argv[i]))
+      else
+        word = argv[i]
+      end
+    end
+    i = i + 1
+  end
+  if not word then
+    local names = ops_mod.usbboot_names(ctx.ops.hal, ctx.ops.p, sbc)
+    return err(string.format("boot: give the image (%s) and the nodes",
+      #names > 0 and table.concat(names, ", ") or "none in " .. table.concat(ctx.ops.p.gadget_dirs, ", ")))
+  end
+  local name, ne = boot_image_name(ctx, word, sbc)
+  if not name then return nil, ne end
+  local u = ctx.ops.p.usb
+  local list = nodes_given(ctx)
+  if #list == 0 then return nil, { errmsg = "boot " .. name .. ": give the nodes", exitcode = 1 } end
+  if u and (u.msd_max or 1) == 1 and #list > 1 then
+    return nil, { errmsg = string.format("boot %s: %s routes one node at a time to the BMC (USB mux), "
+      .. "give one node", name, ctx.ops.p.model), exitcode = 1 }
+  end
+  for _, n in ipairs(list) do
+    local r, be = ctx.ops:boot(n, name, sbc)
+    if not r then
+      if not ctx.dry then ctx.ops:sync() end
+      return nil, be
+    end
+    if ctx.dry then
+      out("node%d: boot %s (dry run)", n, name)
+    else
+      local line = string.format("node%d: %s booted (%s, %s)", n, name, r.type or "?", r.driver or "?")
+      if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+      out("%s", line)
+    end
+    info(ctx, "node%d: %s", n, table.concat(r.actions, ", "))
+  end
+  if not ctx.dry then
+    local synced, se = ctx.ops:sync()
+    if not synced then return nil, se end
+  end
+  return true
+end
 
 local usb = {
   PRIORITY = { "status" },
@@ -746,6 +788,10 @@ local node = {
   msd = msd,
   boot = boot,
   inventory = inventory,
+  -- completion: boot's DATA word sbc and its values; the image names
+  -- (COMPLETE, from the files)
+  ARGS = { boot = BOOT_SBC },
+  VALUES = { sbc = board_common.image_types },
   usb = usb,
 }
 node.status = show_status
@@ -1133,6 +1179,36 @@ M.commands = {
 
 --- completion ---
 
+-- the HAL for completion (reads files only, never a line): BMCLI_HAL or
+-- hal= of the config file, else linux; nil if it does not load
+local function complete_hal()
+  local conf = config.load()
+  local name = config.get(conf, "hal", "BMCLI_HAL", "linux")
+  if not name:match("^[%w_]+$") then return nil end
+  local ok, hal = pcall(require, "bmcli.hal." .. name)
+  return ok and hal or nil
+end
+
+-- boot: the image names (of the SBC given with sbc), none once one is given
+node.COMPLETE = {
+  boot = function(ws, i)
+    local hal = complete_hal()
+    if not hal then return {} end
+    local sbc
+    for j = i, #ws - 1 do
+      if CLI.match(BOOT_SBC, ws[j]) then sbc = CLI.match(board_common.image_types, ws[j + 1]:upper()) end
+    end
+    local names = ops_mod.usbboot_names(hal, board_common, sbc)
+    for j = i, #ws do
+      local w = ws[j]:gsub("%.usbboot%.bin$", "")
+      for _, nm in ipairs(names) do
+        if nm == w and not (j > i and CLI.match(BOOT_SBC, ws[j - 1])) then return {} end
+      end
+    end
+    return names
+  end,
+}
+
 -- node ids offered (both board profiles have 4 nodes; no hardware access here)
 local COMPLETE_IDS = { "1", "2", "3", "4", "all" }
 
@@ -1197,6 +1273,10 @@ function M.complete(words)
   end
   for _, w in ipairs(args) do
     if not given[w] then c[#c + 1] = w end
+  end
+  -- candidates the action finds itself (eg. boot: the image names)
+  if t.COMPLETE and t.COMPLETE[action] then
+    for _, w in ipairs(t.COMPLETE[action](ws, i)) do c[#c + 1] = w end
   end
   if t.NODES then
     for _, id in ipairs(COMPLETE_IDS) do c[#c + 1] = id end

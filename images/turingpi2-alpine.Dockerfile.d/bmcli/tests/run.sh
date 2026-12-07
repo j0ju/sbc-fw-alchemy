@@ -1003,6 +1003,44 @@ node power off all'
       expect "node3 on"
       run 0 node power off 3
     fi
+    # boot [sbc SBC] IMG: any usbboot image of the type, SBC checked
+    mock clear
+    run 2 node boot sbc RK1 netgrub 3
+    expect "node3 presents a CM4 (rpiboot), not a RK1"
+    run 0 node power 3
+    expect_not "node3 on"
+    mock file /mmc/CM4/netgrub.usbboot.bin ""
+    mock clear
+    run 2 node boot sbc cm4 netgrub 3
+    expect "boot netgrub: no netgrub image (/mmc/CM4/netgrub.usbboot.bin), none there"
+    expect_changes 0
+    run 2 node boot sbc CM4 netgrub 1
+    expect "none there"
+    mock file /mmc/CM4/netgrub.usbboot.bin cm4
+    mock file /opt/bmcli/lib/CM4/rescue.usbboot.bin cm4
+    run 1 node boot 3
+    expect "boot: give the image (netgrub, rescue) and the nodes"
+    run 1 node boot sbc RK1 3
+    expect "boot: give the image (netgrub) and the nodes"
+    run 1 node boot storage-gadget 3
+    expect "the storage gadget goes with msd: bmcli node msd start 3"
+    run 1 node boot ../x 3
+    expect "boot: invalid image name '../x'"
+    run 1 node boot netgrub rescue 3
+    expect "boot: two images given, 'netgrub' and 'rescue'"
+    run 1 node boot sbc CM6 netgrub 3
+    expect "sbc: expected RK1, CM4, CM5, got 'CM6'"
+    run 1 node boot netgrub 3 sbc
+    expect "sbc: expected RK1, CM4, CM5"
+    BMCLI_RUN_DIR="$tmp/run" run 0 node boot 3 r
+    expect "node3: rescue booted (CM4, rpiboot)"
+    current="boot rescue CM4 link"
+    if [ "$(readlink "$tmp/run/rpiboot-rescue.CM4/bootfiles.bin")" = /opt/bmcli/lib/CM4/rescue.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-rescue.CM4")"; fi
+    run 0 node power off 3
+    run 0 node boot sbc CM4 3 netgrub.usbboot.bin
+    expect "node3: netgrub booted (CM4, rpiboot)"
+    run 0 node power off 3
+    mock file /opt/bmcli/lib/CM4/rescue.usbboot.bin ""
     mock clear
     run 0 node boot netgrub 1
     expect "node1: netgrub booted (RK1, rockusb)"
@@ -1715,8 +1753,23 @@ complete "" bmcli frob
 complete "boot help inventory msd power status usb 1 2 3 4 all " Node
 complete "off on reset shutdown status " Node power
 complete "start status stop 1 2 3 4 all " Node msd
-complete "netgrub " bmcli node boot
-complete "1 2 3 4 all " bmcli node boot netgrub
+complete "sbc 1 2 3 4 all " bmcli node boot
+mock file /mmc/RK1/netgrub.usbboot.bin x
+mock file /mmc/RK1/storage-gadget.usbboot.bin x
+mock file /opt/bmcli/lib/CM4/rescue.usbboot.bin x
+mock file /mmc/CM4/netgrub.usbboot.bin x
+complete "sbc netgrub rescue 1 2 3 4 all " bmcli node boot
+complete "sbc 1 2 3 4 all " bmcli node boot netgrub
+complete "sbc 1 2 3 4 all " bmcli n b 2 rescue.usbboot.bin
+complete "RK1 CM4 CM5 " bmcli node boot sbc
+complete "netgrub 1 2 3 4 all " bmcli node boot sbc RK1
+complete "netgrub rescue 1 2 3 4 all " bmcli node boot sbc cm4 2
+complete "1 2 3 4 all " bmcli node boot sbc RK1 netgrub
+complete "sbc netgrub rescue 1 2 3 4 all " Node boot
+for f in /mmc/RK1/netgrub.usbboot.bin /mmc/RK1/storage-gadget.usbboot.bin /opt/bmcli/lib/CM4/rescue.usbboot.bin \
+    /mmc/CM4/netgrub.usbboot.bin; do
+  mock file "$f" ""
+done
 complete "list ls " bmcli image
 complete "sbc kind " bmcli image list
 complete "RK1 CM4 CM5 " bmcli image list sbc

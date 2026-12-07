@@ -671,6 +671,29 @@ function ops.image_kind(name)
   return nil
 end
 
+-- the names of the USB boot images node boot can load (<dir>/<type>/
+-- <name>.usbboot.bin, the storage gadget left out) of a type, or of all
+-- types (sbc nil), sorted, each once; p: a board profile (gadget_dirs,
+-- image_types); no node access, completion uses it too
+function ops.usbboot_names(hal, p, sbc)
+  local seen, names = {}, {}
+  for _, t in ipairs(p.image_types or {}) do
+    if not sbc or sbc == t then
+      for _, d in ipairs(p.gadget_dirs or {}) do
+        for _, e in ipairs(hal.files(d .. "/" .. t)) do
+          local name = e.name:match("^(.+)%.usbboot%.bin$")
+          if name and name ~= "storage-gadget" and not seen[name] then
+            seen[name] = true
+            names[#names + 1] = name
+          end
+        end
+      end
+    end
+  end
+  table.sort(names)
+  return names
+end
+
 -- the images below <dir>/<type>/ of the image dirs (gadget_dirs: /mmc,
 -- then the image's /opt/bmcli/lib), by type then dir then name; f.sbc,
 -- f.kind: only these (nil: all); a usbboot image in a later dir that an
@@ -1104,11 +1127,13 @@ function ops:usbboot_start(n, step, before_on)
 end
 
 -- node n boots a USB boot image other than the storage gadget from RAM
--- (name: netgrub, <dir>/<type>/netgrub.usbboot.bin): as msd up to the
+-- (name: eg. netgrub, <dir>/<type>/netgrub.usbboot.bin): as msd up to the
 -- load, then the node's USB is released (v2.4: the mux off), the node
--- stays on and runs it. v2.4: refused while another node is in msd, a node
--- in msd is stopped first (refused while one of its disks is mounted)
-function ops:boot(n, name)
+-- stays on and runs it. sbc (RK1, CM4, CM5): the image of that type, the
+-- node has to present it; nil: the type of the USB boot device the node
+-- presents. v2.4: refused while another node is in msd, a node in msd is
+-- stopped first (refused while one of its disks is mounted)
+function ops:boot(n, name, sbc)
   local u = self.p.usb
   if not u then
     return nil, { errmsg = "boot: not supported on " .. self.p.model .. " yet", exitcode = 2 }
@@ -1116,6 +1141,13 @@ function ops:boot(n, name)
   local dry = self.hal.name:find("dryrun")
   local t0 = self.hal.now_ms()
   local r = { node = n, image = name, actions = {} }
+  -- a name, not a path: it becomes part of file and run dir names
+  if type(name) ~= "string" or not name:find("^[%w][%w._+-]*$") then
+    return nil, { errmsg = string.format("boot: invalid image name '%s'", tostring(name)), exitcode = 1 }
+  end
+  if name == "storage-gadget" then
+    return nil, { errmsg = "boot: the storage gadget goes with msd: bmcli node msd start " .. n, exitcode = 1 }
+  end
   local all = self:msd_all()
   local other, oerr = self:msd_other(n, all)
   if other then return nil, oerr end
@@ -1126,15 +1158,20 @@ function ops:boot(n, name)
         n, table.concat(busy, ", ")), exitcode = 2 }
     end
   end
-  -- before anything is switched: the image of at least one type is there
+  -- before anything is switched: the image of the type given, else of at
+  -- least one type, is there
   local any
   for _, t in ipairs(self.p.image_types or { "RK1", "CM4", "CM5" }) do
-    local _, there = self:usbboot_image(t, name)
-    any = any or there
+    if not sbc or sbc == t then
+      local _, there = self:usbboot_image(t, name)
+      any = any or there
+    end
   end
   if not any then
-    return nil, { errmsg = string.format("boot %s: no %s image (%s), make output/turingpi2-alpine.mmc-data.seed.tar",
-      name, name, select(1, self:usbboot_image("<type>", name))), exitcode = 2 }
+    local names = ops.usbboot_names(self.hal, self.p, sbc)
+    return nil, { errmsg = string.format("boot %s: no %s image (%s), %s; make output/turingpi2-alpine.mmc-data.seed.tar",
+      name, name, select(1, self:usbboot_image(sbc or "<type>", name)),
+      #names > 0 and ("there: " .. table.concat(names, ", ")) or "none there"), exitcode = 2 }
   end
   if not dry then self:msd_mark(n, true) end
   local function step(desc, ok, err)
@@ -1145,14 +1182,19 @@ function ops:boot(n, name)
     local drv, usbdev, t_on = self:usbboot_start(n, step)
     if not drv then return end
     r.driver, r.type = drv.name, self:usbboot_type(drv, usbdev)
+    if sbc and r.type ~= sbc then
+      error({ errmsg = string.format("node%d presents a %s (%s), not a %s: not booting the %s image of a %s",
+        n, r.type or "?", drv.name, sbc, sbc, sbc), exitcode = 2, off = true })
+    end
     local loaded = self:usbboot_load(drv, n, usbdev, name)
     if loaded then r.actions[#r.actions + 1] = loaded end
     self:event("usbboot: node%d %s loaded, %.1f seconds", n, name, (self.hal.now_ms() - t_on) / 1000)
   end)
   if not dry then self:msd_mark(n, false) end
   if not ok then
-    -- the image of its type missing: the node is off again
-    if type(perr) == "table" and perr.errmsg and perr.errmsg:find("image: .* missing") then
+    -- the image of its type missing, another type than given: the node is
+    -- off again
+    if type(perr) == "table" and (perr.off or (perr.errmsg and perr.errmsg:find("image: .* missing"))) then
       self:power_set(n, "off")
     end
     return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }

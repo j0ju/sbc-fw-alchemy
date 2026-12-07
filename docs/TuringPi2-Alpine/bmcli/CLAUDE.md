@@ -146,6 +146,14 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   `/opt/bmcli/lib`; names `storage-gadget` (msd, inventory) and `netgrub`.
   `ops:usbboot_image()`; the gadget's old name `/mmc/TP2/<type>.storage-
   gadget.usbboot.bin` (and in `/opt/bmcli/lib`) still found with a warning.
+- `node boot [sbc SBC] IMG NODES` (user, 12/2026, was `boot netgrub`): any
+  `<dir>/<SBC>/IMG.usbboot.bin` but the storage gadget; `ops:boot(n,
+  name, sbc)`, sbc given: image checked for it first, another type
+  presented = error (`off`, node off again). IMG word: exact name of
+  `ops.usbboot_names()` > `sbc` keyword > unique abbreviation > as given
+  (name checked `^[%w][%w._+-]*$`: it goes into paths). `node boot` is a
+  function now, completion via `node.COMPLETE.boot` (reads the files with
+  the config's HAL, `complete_hal()`).
 - `node boot netgrub NODES` (12/2026): `ops:boot(n, name)` =
   `ops:usbboot_start()` (msd's start: off, route, boot pin, on, wait for the
   boot device, pin released; msd uses it too) + `usbboot_load(..., name)`

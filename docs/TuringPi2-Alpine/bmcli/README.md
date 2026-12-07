@@ -42,7 +42,8 @@ bmcli node power shutdown timeout 90 1
 bmcli node msd                  # = node status
 bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 1)
 bmcli node msd stop 1
-bmcli node boot netgrub 2       # boot from the network: U-Boot from RAM, DHCP, TFTP, netgrub
+bmcli node boot netgrub 2       # boot a USB boot image from RAM, here: U-Boot, DHCP, TFTP, netgrub
+bmcli node boot sbc CM4 netgrub 3  # the same, the node has to be a CM4
 bmcli node usb route bmc 3      # node 3's USB to the BMC (node device), power untouched
 bmcli node usb release 3        # v2.4: its USB link off again (mux off)
 bmcli node inventory up 1 3     # what is in the slots: boots them into msd (= refresh)
@@ -427,14 +428,23 @@ node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  /dev/node3/sda       sda
 module that does not show up as a USB boot device within 15 s is left on in
 USB boot mode: `msd stop`.
 
-### Network boot: `boot netgrub`
+### USB boot images: `boot [sbc SBC] IMG`
 
-`boot netgrub NODES` boots a node from the network without touching what
-is installed on it: as `msd` it boots the node from USB (node off, USB to
-the BMC, boot pin, on), but loads `TYPE/netgrub.usbboot.bin` (`/mmc/`,
-else `/opt/bmcli/lib/`; TYPE by the USB boot device: RK1, CM4), then
-releases the node's USB (v2.4: mux off) and returns, the node stays on. The
-image is mainline U-Boot in RAM (no environment, EFI variables not stored)
+`boot [sbc SBC] IMG NODES` boots a node into a USB boot image without
+touching what is installed on it: as `msd` it boots the node from USB
+(node off, USB to the BMC, boot pin, on), but loads
+`SBC/IMG.usbboot.bin` (`/mmc/`, else `/opt/bmcli/lib/`; `bmcli image list
+kind usbboot` shows them), then releases the node's USB (v2.4: mux off)
+and returns, the node stays on. Without `sbc` the SBC is the type of the
+USB boot device the node presents (RK1, CM4, CM5); with it the image has
+to exist for that SBC before anything is switched, and a node presenting
+another type is switched off again. IMG may carry `.usbboot.bin` and be
+abbreviated if unique; `storage-gadget` is refused (that is `msd`).
+Completion offers the image names found (of the SBC, after `sbc SBC`).
+
+#### Network boot: `boot netgrub`
+
+The `netgrub` image is mainline U-Boot in RAM (no environment, EFI variables not stored)
 whose boot command probes the disks (PCIe, NVMe, SATA, USB), does DHCP,
 loads the boot file of the DHCP answer from its next-server over TFTP and
 starts it as an EFI application (`bootefi`): a netgrub (`grub-mknetdir`), or
@@ -469,7 +479,7 @@ switches the node off again.
 |---|---|---|
 | `img` | `NAME.img`, compressed `NAME.img.xz`, ... | a disk image |
 | `tar` | `NAME.tar`, `NAME.tar.gz`, `NAME.tgz`, ... | a rootfs tarball |
-| `usbboot` | `NAME.usbboot.bin` | a USB boot image (`msd`, `boot netgrub`) |
+| `usbboot` | `NAME.usbboot.bin` | a USB boot image (`msd`, `node boot`) |
 
 Compressors by suffix: `gz`, `xz`, `zst`/`zstd`, `bz2`, `lz4`, `lzma` (tar
 also `tgz`, `txz`, `tzst`, `tbz`/`tbz2`). Other files are left out. A
