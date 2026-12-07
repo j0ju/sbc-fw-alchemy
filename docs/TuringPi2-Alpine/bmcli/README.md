@@ -652,8 +652,14 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     above) answers a token and sets the cookie `bmcli_session` (HttpOnly,
     SameSite=Strict, Secure with `api_cookie_secure=yes`); send the cookie
     or `Authorization: Bearer TOKEN`. Expires after 30 min idle, 12 h at
-    most; `POST /v1/logout` ends it. Sessions live in `/run/bmcli/sessions`
-    (gone at reboot).
+    most; `POST /v1/logout` ends it. A session also ends as soon as the
+    user's `/etc/shadow` entry changes: a new password, `passwd -l`,
+    `userdel`, or its expiry date passing (the session file keeps a hash
+    of the password field and the expiry date, checked on every use).
+    Users not in `/etc/shadow` (another PAM backend) are not checked
+    again: end their sessions by hand. Sessions live in
+    `/run/bmcli/sessions` (gone at reboot); `rm /run/bmcli/sessions/*`
+    ends all of them.
   - A static token (`Authorization: Bearer TOKEN`) from
     `/etc/bmcli/static.token.db` (0600 root, edited by hand, lines
     `user:token:scopes`, `#` comments; scopes comma separated): only the

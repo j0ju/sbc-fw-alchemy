@@ -532,7 +532,9 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   `update-rc`; (11) DONE (12/2026) hardware v2.4 and v2.5; follow-ups
   (branch bmcli-api/10-reexec-sync, below); (12) DONE (12/2026) docs
   pass; then (user, 12/2026) a basic pentest of the core, merge to main,
-  (13) a web UI PoC, then production use on a third board.
+  (12c, 12/2026) a security audit with the Cloudflare skill
+  (`../sec-audit-pentest/`), (13) a web UI PoC, then production use on a
+  third board.
 - API server (step 4, 12/2026): `http.lua` (HTTP subset over a luaposix
   fd: Content-Length only, `Expect: 100-continue` answered, 16 KiB head,
   64 KiB body, 10 s), `api.lua`: `api.routes(cli.commands)` from the `API`
@@ -678,6 +680,23 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   plain text; a long action holds the lock (by design, `busy` 409 for the
   others); internal error messages name Lua file paths (to logged in
   clients only).
+- Security audit (12/2026, branch bmcli-api/12c-sec-audit-pentest):
+  Cloudflare security-audit skill, quick profile, on main 10e50a0;
+  results in `../sec-audit-pentest/2026-12-06-bmcli-run-1/` (REPORT.md;
+  index and how to compare runs in `../sec-audit-pentest/README.md`).
+  Confirmed, fixed on bmcli-api/12d-sec-fixes (with regression tests):
+  Lua modules from the cwd (`bin/bmcli` kept `./?.lua`: now absolute
+  paths only), quadratic header trim before auth (`http.lua` parse_head:
+  now gsub + byte loop), sessions not revalidated after a password
+  change or lock (`auth.lua`: the session file has a third field, an
+  FNV-1a mark of the shadow password field and expiry, "-" for users not
+  in shadow (not checked again), "!" if locked/expired at login; old
+  two-field files are refused). Hardware (tp24, tp25, overlay copies,
+  12/2026): a planted cjson.lua in /tmp not loaded; a 16 KiB
+  "X: a<spaces>b" header 0.011 s CPU natively (the image's old parser
+  12.4 s); the root mark reads the real /etc/shadow. Open leads: newlines in node USB strings in the
+  state file, the failed-login table never shrinks. Deferred: node
+  detection by USB id only. Put later runs next to it.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
   ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),

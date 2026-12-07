@@ -119,6 +119,19 @@ for BMCLI_BOARD in v2_4 v2_5; do
   [ -n "$VERBOSE" ] && cat "$tmp/out"
   fresh "$BMCLI_BOARD"
 
+  #--- no modules from the cwd (bmcli runs as root; security audit 2026-12-06)
+  mkdir -p "$tmp/cwd/posix/sys"
+  for m in cjson posix/sys/socket posix/fcntl posix/unistd posix/sys/stat; do
+    echo "io.stderr:write('MARKER $m.lua from the cwd\\n')" > "$tmp/cwd/$m.lua"
+  done
+  current="bmcli board from a dir with planted modules"
+  ( cd "$tmp/cwd" && "$LUA" "$bmcli" board ) > "$tmp/out" 2>&1 && ok || fail "exit code $?"
+  expect_not "MARKER"
+  current="bmcli -L node power on 1 from a dir with planted modules"
+  ( cd "$tmp/cwd" && "$LUA" "$bmcli" -L node power on 1 ) > "$tmp/out" 2>&1 && ok || fail "exit code $?"
+  expect_not "MARKER"
+  fresh "$BMCLI_BOARD"
+
   #--- api.lua: routes, answers, serve on a unix socket (needs cjson, luaposix)
   if "$LUA" -e 'require("cjson"); require("posix.sys.socket")' 2> /dev/null; then
     current="tests/api.lua [$BMCLI_BOARD]"

@@ -245,6 +245,22 @@ require("posix.signal").kill(pid, require("posix.signal").SIGTERM)
 require("posix.sys.wait").wait(pid)
 check(not io.open(sock), "serve: socket removed on SIGTERM")
 
+-- header values: trimmed in linear time (no backtracking pattern:
+-- "X: a<16000 spaces>b" took 20 s before; security audit 2026-12-06)
+do
+  local a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+  local value = "a" .. string.rep(" ", 16000) .. "b"
+  http.send_all(a, "GET /v1 HTTP/1.1\r\nX: " .. value .. "\r\nY: \t v w \t\r\nZ:\r\n\r\n")
+  local t0 = os.clock()
+  local req = http.read_request(b, { timeout_ms = 5000 })
+  local cpu = os.clock() - t0
+  unistd.close(a)
+  unistd.close(b)
+  check(req and req.headers.x == value and req.headers.y == "v w" and req.headers.z == "",
+    "header values trimmed, inner spaces kept")
+  check(cpu < 1, string.format("16 KiB header parsed in linear time (%.3f s CPU)", cpu))
+end
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 
