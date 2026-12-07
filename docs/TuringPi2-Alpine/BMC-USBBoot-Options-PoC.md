@@ -256,3 +256,43 @@ bmcli is not changed by this PoC.
 * `images/turingpi2-alpine.Dockerfile.d/Makefile.ext`: add the loader to the
   mmc-data seed (`output/turingpi2-alpine.mmc-data.seed.tar`, as
   `TP2/RK1.usbboot-loader.bin`).
+
+## Idea, low prio: CDC network over the node's USB to the BMC (not done)
+
+A USB network link (CDC ECM/NCM) between a node and the BMC, beside the
+ACM console the storage gadgets already have (`ACM+MSD`), for a network
+boot over the BMC's USB (not only the lab segment) and for the gadget's
+shell over IP. Estimated only, nothing implemented (2026-12-07); sizes from
+builds on tpn4 (Linux 6.18.66 allnoconfig + kernel.config, U-Boot
+v2026.10), runtime untested.
+
+| image | to add | size |
+|---|---|---|
+| CM4 storage gadget | the kernel has networking; `u_ether usb_f_ecm` (+ `usb_f_ncm`) in `MODULES` | +13 KB (ECM), +19 KB (ECM+NCM), zstd in the initramfs |
+| RK1 storage gadget | kernel.config has `CONFIG_NET` off: `NET INET UNIX PACKET NETDEVICES`, `USB_CONFIGFS_ECM`/`_NCM` | Image 7.86 → 9.41 MB, zstd 2.74 → 3.38 MB (+643 KB, +23 %) |
+| RK1 usbboot loader (U-Boot) | `USB_ETHER USB_ETH_CDC CMD_BIND` | +7.7 KB |
+| CM4 usbboot loader (U-Boot) | the same + `USB_GADGET USB_GADGET_DWC2_OTG` | +16.9 KB |
+
+* RK1 gadget: the network stack is the cost, not the CDC function; the
+  FIT stays far below its limit (46 MB); estimated +0.2..0.3 s for `db`.
+* U-Boot: gadget ethernet is ECM or RNDIS, no NCM/EEM, and it is the only
+  function (no composite with `ums` or ACM). Not bound by itself on
+  Rockchip or Raspberry Pi: `bind usb_gadget 0 usb_ether` (`CMD_BIND`) or a
+  board hook before `dhcp`/`tftp`. iPXE (snp.efi) and GRUB (efinet) should
+  use it via U-Boot's EFI SNP, unchecked.
+* CM4 U-Boot: the dwc2 host and the dwc2 gadget driver both match
+  `brcm,bcm2835-usb`; the loader would have to pick a mode (DT `dr_mode`)
+  for its only USB2 controller, the bus to the BMC.
+* CM4 gadget: dwc2 has few endpoints; ACM (3) + one mass storage function
+  per disk (2) + ECM (3) may run out at 2..3 disks, to check.
+* BMC: no kernel change; the buildroot `linux_defconfig` has `usbnet`,
+  `cdc_ether`, `cdc_ncm`, `cdc_eem`, `rndis_host` as modules, the Alpine
+  image gets all modules (`Dockerfile.seed`). Missing: loading the module
+  when the node shows up, addresses (static IPv4 per node or IPv6 link
+  local), a DHCP/TFTP server for netboot (busybox `udhcpd` or dnsmasq).
+* bmcli: matches the configuration string `ACM+MSD` (`hal/mock.lua`,
+  `tests/run.sh`); another function changes it.
+* Throughput: USB 2.0, ~37 MB/s, shared with the mass storage.
+* If done: ECM everywhere (the common protocol of U-Boot and Linux, one
+  host driver `cdc_ether` on the BMC); NCM only if Linux to Linux
+  throughput matters.
