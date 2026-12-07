@@ -222,9 +222,9 @@ Possible commands are (short form in brackets)
      * `/etc/hostname` and `/etc/hosts` with `-NAND` appended to the hostname
      * the bmcli state, `/run/cache/bmcli/state` (else
        `/var/lib/bmcli/state`) as `/var/lib/bmcli/state`
-     * the storage gadgets `/mmc/*/storage-gadget.usbboot.bin` as
-       `/opt/bmcli/lib/*`, if they exist; one that does not fit is skipped
-       with a warning
+     * the USB boot images `/mmc/<type>/*.usbboot.bin` (storage gadget,
+       netgrub) as `/opt/bmcli/lib/<type>/*`, if they exist; one that does
+       not fit is skipped with a warning
      * the `mmc` service disabled (whiteouts of its runlevel links, as
        `rc-update del`): the NAND system leaves the SD/MMC card alone, no
        `/mmc`; `kexec mmc` and `flash mmc` mount the card themselves
@@ -245,8 +245,8 @@ Possible commands are (short form in brackets)
      (`-> ../boot/mmcblk.preinit`, the init of the layout in `/boot` of the image), `/sbin/preinit -> init`,
      `ROOTFS.<build.meta>/root.sqfs` (the UBI volume `rootfs`, compared after
      copying), `ROOTFS.<build.meta>/boot` (`/rom/boot`), `CURRENT`, `/boot`
-   * partition 2: the storage gadgets in `TP2/`, `overlay -> overlay.1stboot`
-     with a copy of the NAND overlay (hostname without `-NAND`, the gadgets
+   * partition 2: the USB boot images in `<type>/`, `overlay -> overlay.1stboot`
+     with a copy of the NAND overlay (hostname without `-NAND`, the images
      not twice, the `mmc` service enabled again: its whiteouts removed)
    * on the NAND system the `mmc` service enabled again (`rc-update add`,
      which `flash` disabled) and started: `/mmc` is the new card
@@ -418,7 +418,8 @@ Factory-Reset: without loosing config?
 
 I prefer to put my images and content below:
  * `/mmc/RK1` - images and patches for RK1, and its USB boot images: the
-   storage gadget for `bmcli node msd` (`storage-gadget.usbboot.bin`)
+   storage gadget for `bmcli node msd` (`storage-gadget.usbboot.bin`), the
+   netgrub image for `bmcli node boot netgrub` (`netgrub.usbboot.bin`)
  * `/mmc/CM4`, `/mmc/CM5` - the same for CM4, CM5
    (USB boot images: `make output/turingpi2-alpine.mmc-data.seed.tar`, in
    `output/turingpi2-alpine.img` already)

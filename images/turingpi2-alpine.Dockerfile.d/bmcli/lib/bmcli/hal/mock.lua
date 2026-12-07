@@ -414,6 +414,14 @@ function hal.exec(argv)
     if not n then save() return 124, "Waiting for BCM2835/6/7/2711/2712...\n" end
     local u = w.usb[n]
     dir = dir or ""
+    -- a netgrub image: U-Boot from RAM, no USB device any more
+    if dir:find("netgrub") then
+      local mod = u.mod
+      usb_remove(w, n)
+      w.usb[n] = { mod = mod, plug = true, netgrub = true }
+      save()
+      return 0, "Second stage boot server done\n"
+    end
     local gadget = dir:find("mass%-storage%-gadget") or dir:find("msg64")
     -- the BCM2712 has no legacy msd firmware (no 2712/ in the msd dir)
     if u.mod == "cm5" and not gadget then
@@ -463,6 +471,13 @@ function hal.exec(argv)
   if argv[2] == "db" then
     if not u or u.plug then save() return 1, "Creating Comm Object failed!\n" end
     u.plug = true
+    if tostring(argv[3]):find("netgrub") then
+      -- a netgrub image: U-Boot from RAM, no USB device any more
+      usb_remove(w, n)
+      w.usb[n] = { mod = "rk1", plug = true, netgrub = true }
+      save()
+      return 0, "Downloading bootloader succeeded.\n"
+    end
     local a3 = tostring(argv[3])
     if a3:find("RK1%.mass%-storage%-gadget") or a3:find("rk1%-gadget") or a3:find("RK1/storage%-gadget") then
       -- the RK1 storage gadget: Linux, its gadget names each disk in the

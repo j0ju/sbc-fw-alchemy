@@ -58,6 +58,15 @@ local USAGE_NODE = [[
                               after the other, RK1s without their gadget
                               (usbplug) one at a time (rkdeveloptool)
   @@@@ msd stop NODES         nodes off, USB boot released
+  @@@@ boot netgrub NODES     boot from the network: the node boots from USB
+                              into U-Boot in RAM (/mmc/TYPE/
+                              netgrub.usbboot.bin, else in /opt/bmcli/lib/TYPE;
+                              TYPE RK1, CM4), which takes the boot file from
+                              DHCP over TFTP and starts it (a netgrub); then
+                              the node's USB is released (v2.4), the node
+                              stays on. v2.4: one node at a time, fails if
+                              another node is in msd; a node in msd is
+                              switched off first
   @@@@ usb [status] [NODES]   same as status
   @@@@ usb route bmc NODES    the node's USB to the BMC as USB device (its
                               running OS may offer a gadget), the BMC host;
@@ -521,6 +530,49 @@ function msd.stop(argv, i, ctx)
   end))
 end
 
+-- boot IMAGE NODES: a USB boot image other than the storage gadget
+local boot = {
+  PRIORITY = {},
+  ARGS = {},
+  VALUES = {},
+  NODES = true,
+}
+
+local function boot_image(name)
+  return function(argv, i, ctx)
+    local opts, e = parse_args(argv, i, ctx, { table = boot, action = name })
+    if not opts then return nil, e end
+    local u = ctx.ops.p.usb
+    local list = nodes_of(ctx)
+    if not ctx.nodes or #list == 0 then return nil, { errmsg = "boot " .. name .. ": give the nodes", exitcode = 1 } end
+    if u and (u.msd_max or 1) == 1 and #list > 1 then
+      return nil, { errmsg = string.format("boot %s: %s routes one node at a time to the BMC (USB mux), "
+        .. "give one node", name, ctx.ops.p.model), exitcode = 1 }
+    end
+    for _, n in ipairs(list) do
+      local r, be = ctx.ops:boot(n, name)
+      if not r then
+        if not ctx.dry then ctx.ops:sync() end
+        return nil, be
+      end
+      if ctx.dry then
+        out("node%d: boot %s (dry run)", n, name)
+      else
+        local line = string.format("node%d: %s booted (%s, %s)", n, name, r.type or "?", r.driver or "?")
+        if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+        out("%s", line)
+      end
+      info(ctx, "node%d: %s", n, table.concat(r.actions, ", "))
+    end
+    if not ctx.dry then
+      local s, se = ctx.ops:sync()
+      if not s then return nil, se end
+    end
+    return true
+  end
+end
+boot.netgrub = boot_image("netgrub")
+
 local usb = {
   PRIORITY = { "status" },
   ARGS = { route = { "bmc" } },
@@ -669,6 +721,7 @@ local node = {
   DEFAULT_NODES = true,
   power = power,
   msd = msd,
+  boot = boot,
   inventory = inventory,
   usb = usb,
 }
@@ -690,7 +743,7 @@ function node.DEFAULT(argv, i, ctx)
         return err(string.format("the nodes go last now: '%s %s %s'",
           ctx.prog_node or "node", table.concat(rest, " "), table.concat(ids, " ")))
       end
-      return err(string.format("unknown class '%s', expected status, power, msd, inventory or nodes", argv[j]))
+      return err(string.format("unknown class '%s', expected status, power, msd, boot, inventory or nodes", argv[j]))
     end
     j = j + 1
   end

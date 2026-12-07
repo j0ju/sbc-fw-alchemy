@@ -147,19 +147,52 @@ output/turingpi2-alpine.CM4.usbboot-loader.bin: \
 	$(Q) mkdir -p output
 	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-cm4-loader -e HOME=/workspace -e LOADER_DEFAULT=$(TURINGPI2_RK1_LOADER_DEFAULT) -e LOADER_DELAY=$(TURINGPI2_RK1_LOADER_DELAY) -e IPXE_DEBUG=$(TURINGPI2_IPXE_DEBUG) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
 
+# netgrub images (bmcli node boot netgrub, on the BMC
+# /mmc/<type>/netgrub.usbboot.bin): the usbboot loaders' U-Boot without
+# menu, iPXE and GRUB; its boot command (rk1-usbboot-loader.build.sh.d/
+# netgrub.bootcmd) does DHCP, loads the boot file over TFTP and starts it
+# (bootefi), a netgrub. RK1 and CM4; no CM5: mainline U-Boot has no driver
+# for its Ethernet (RP1)
+output/turingpi2-alpine.RK1.netgrub.usbboot.bin: \
+  images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh.d/*) \
+  images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/rkboot_pack.py \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/u-boot.patches/*.patch) \
+  .deps/img-mangler.built \
+  .deps/turingpi2-buildroot.volume \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-netgrub -e HOME=/workspace -e LOADER=netgrub -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
+
+output/turingpi2-alpine.CM4.netgrub.usbboot.bin: \
+  images/turingpi2-alpine.Dockerfile.d/cm4-usbboot-loader.build.sh \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/cm4-usbboot-loader.build.sh.d/*) \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh.d/*) \
+  .deps/img-mangler.built \
+  .deps/turingpi2-buildroot.volume \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p output
+	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-cm4-netgrub -e HOME=/workspace -e LOADER=netgrub -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
+
 # seed of the mmc-data partition (2nd partition, /mmc on the BMC) of
-# output/turingpi2-alpin%.img, .sqfs.img, .erofs.img: the storage gadgets for bmcli node msd and
-# node inventory, by type (RK1, CM4, CM5) as bmcli looks for them:
-# <type>/storage-gadget.usbboot.bin, so /mmc/<type>/ on the BMC, next to the
-# type's OS images (else bmcli looks in /opt/bmcli/lib/<type>); for a running
-# BMC: tar -xf ... -C /mmc
+# output/turingpi2-alpin%.img, .sqfs.img, .erofs.img: the USB boot images
+# by type (RK1, CM4, CM5) as bmcli looks for them, so /mmc/<type>/ on the
+# BMC, next to the type's OS images (else bmcli looks in /opt/bmcli/lib/<type>);
+# for a running BMC: tar -xf ... -C /mmc
+#  <type>/storage-gadget.usbboot.bin  bmcli node msd, node inventory
+#  <type>/netgrub.usbboot.bin         bmcli node boot netgrub
 TURINGPI2_USBBOOT_GADGETS = RK1 CM4 CM5
+TURINGPI2_USBBOOT_NETGRUB = RK1 CM4
 output/turingpi2-alpine.mmc-data.seed.tar: \
   $(foreach t,$(TURINGPI2_USBBOOT_GADGETS),output/turingpi2-alpine.$(t).mass-storage-gadget64.bin) \
+  $(foreach t,$(TURINGPI2_USBBOOT_NETGRUB),output/turingpi2-alpine.$(t).netgrub.usbboot.bin) \
   #
 	$(E) GEN $@
 	$(Q) tar -cf $@.tmp --owner=0 --group=0 --mode=0644 \
 	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.mass-storage-gadget64\.bin$$|\1/storage-gadget.usbboot.bin|' \
+	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.netgrub\.usbboot\.bin$$|\1/netgrub.usbboot.bin|' \
 	  -C output $(patsubst output/%,%,$^)
 	$(Q) mv -f $@.tmp $@
 

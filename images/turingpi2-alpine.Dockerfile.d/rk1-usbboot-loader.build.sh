@@ -21,6 +21,11 @@ umask 022
 #        RAM with bootefi (on U-Boot's EFI: block I/O and SNP network)
 #      - rkboot_pack.py (of the storage gadget): usb471 + usb472 into an
 #        RKBOOT loader
+#  * LOADER=netgrub: the netgrub image instead (RK1/netgrub.usbboot.bin
+#    on the BMC, bmcli node boot netgrub): the same U-Boot without menu,
+#    iPXE and GRUB, its boot command (.d/netgrub.bootcmd) does DHCP, loads
+#    the DHCP answer's boot file over TFTP (a netgrub) and starts it with
+#    bootefi; the U-Boot shell if that fails
 #
 # Memory layout: the boot ROM loads usb472 to DRAM 0; usb472 is SPL + U-Boot
 # FIT, padded to IPXE_ADDR, then iPXE, padded to the next 64 KiB (GRUB_ADDR),
@@ -34,7 +39,8 @@ umask 022
 # and the rest are cached in /workspace/rk1-loader.
 #
 # usage: rk1-usbboot-loader.build.sh <output file>
-# env:   LOADER_DEFAULT=0..3, LOADER_DELAY (s), UBOOT_TAG, UBOOT_REPO,
+# env:   LOADER=menu|netgrub (default menu),
+#        LOADER_DEFAULT=0..3, LOADER_DELAY (s), UBOOT_TAG, UBOOT_REPO,
 #        RKBIN_REPO, RKBIN_DDR, RKBIN_BL31, IPXE_REPO, IPXE_REF,
 #        IPXE_DEBUG (iPXE's DEBUG=, eg. efi_snp,efi_image: debug output on
 #        the console)
@@ -53,6 +59,8 @@ umask 022
   W=/workspace/rk1-loader
   WS=/workspace/rk1-msg64       # shared with the storage gadget
 
+  LOADER="${LOADER:-menu}"
+  case "$LOADER" in menu | netgrub ) ;; * ) echo "E: LOADER=$LOADER: menu or netgrub" >&2; exit 1 ;; esac
   LOADER_DEFAULT="${LOADER_DEFAULT:-0}"
   LOADER_DELAY="${LOADER_DELAY:-5}"
   UBOOT_TAG="${UBOOT_TAG:-v2026.10}"
@@ -97,6 +105,7 @@ umask 022
 
 #- iPXE: arm64 EFI, SNP only (the network driver is U-Boot's), embedded script
   IPXE_DIR="$W/ipxe"
+  if [ "$LOADER" = menu ]; then
   if [ ! -d "$IPXE_DIR/.git" ]; then
     rm -rf "$IPXE_DIR"
     git clone -q --depth 1 -b "$IPXE_REF" "$IPXE_REPO" "$IPXE_DIR"
@@ -106,8 +115,10 @@ umask 022
   make -s -C "$IPXE_DIR/src" -j"$(nproc)" ${CROSS_COMPILE:+CROSS="$CROSS_COMPILE"} \
     ${IPXE_DEBUG:+DEBUG="$IPXE_DEBUG"} EMBED="$SRC/ipxe.embed" bin-arm64-efi/snp.efi
   cp "$IPXE_DIR/src/bin-arm64-efi/snp.efi" "$TMP/ipxe.efi"
+  fi
 
 #- GRUB: arm64 EFI standalone, the modules of Debian's grub-efi-arm64-bin
+  if [ "$LOADER" = menu ]; then
   ( cd "$TMP" && apt-get -qq download grub-efi-arm64-bin:arm64 && dpkg-deb -x grub-efi-arm64-bin_*_arm64.deb grubpkg )
   GRUB_LIB="$TMP/grubpkg/usr/lib/grub/arm64-efi"
   [ -f "$GRUB_LIB/kernel.img" ] || { echo "E: no arm64-efi GRUB modules" >&2; exit 1; }
@@ -115,11 +126,13 @@ umask 022
     --modules="$GRUB_MODULES" --install-modules="$GRUB_MODULES" \
     --locales= --fonts= --themes= \
     "boot/grub/grub.cfg=$SRC/grub.cfg"
+  fi
 
 #- U-Boot (own tree: patched) and rkbin (shared with the storage gadget)
   UBOOT_DIR="$W/u-boot-$UBOOT_TAG"
   RKBIN_DIR="$WS/rkbin"
   UBUILD="$W/build-u-boot"
+  [ "$LOADER" = menu ] || UBUILD="$W/build-u-boot-$LOADER"
   if [ ! -d "$UBOOT_DIR/.git" ]; then
     rm -rf "$UBOOT_DIR"
     git -c advice.detachedHead=false clone -q --depth 1 -b "$UBOOT_TAG" "$UBOOT_REPO" "$UBOOT_DIR"
@@ -140,26 +153,31 @@ umask 022
 #- U-Boot: maskrom images, the boot menu; "bootefi ADDR:SIZE" starts an EFI
 #  image already in RAM (a bare ADDR: "No UEFI binary known", only images
 #  loaded by a load command)
-  size_ipxe=$(stat -c %s "$TMP/ipxe.efi")
-  size_grub=$(stat -c %s "$TMP/grub.efi")
-  GRUB_ADDR=$(printf '0x%08x' $(( (IPXE_ADDR + size_ipxe + 0xffff) & ~0xffff )))
-  [ "$size_grub" -le $((SPL_LOAD_FIT_ADDRESS - GRUB_ADDR)) ] || { echo "E: GRUB too large ($size_grub)" >&2; exit 1; }
   #  EFI applications see only the block devices U-Boot has probed before
   #  bootefi (without scan_disks GRUB saw the eMMC only, not the NVMe)
   hex() { printf '0x%x' "$1"; }
   BOOTMENU="setenv scan_disks 'pci enum; nvme scan; scsi scan; usb start';"
+  if [ "$LOADER" = netgrub ]; then
+    BOOTMENU="$BOOTMENU $(awk 'NF && !/^#/ { printf "%s%s", sep, $0; sep = "; " }' "$SRC/netgrub.bootcmd")"
+    case "$BOOTMENU" in *'"'* ) echo "E: netgrub.bootcmd has a double quote" >&2; exit 1 ;; esac
+  else
+  size_ipxe=$(stat -c %s "$TMP/ipxe.efi")
+  size_grub=$(stat -c %s "$TMP/grub.efi")
+  GRUB_ADDR=$(printf '0x%08x' $(( (IPXE_ADDR + size_ipxe + 0xffff) & ~0xffff )))
+  [ "$size_grub" -le $((SPL_LOAD_FIT_ADDRESS - GRUB_ADDR)) ] || { echo "E: GRUB too large ($size_grub)" >&2; exit 1; }
   BOOTMENU="$BOOTMENU setenv bootmenu_0 'U-Boot: disks and network (bootflow scan)=bootflow scan -lb';"
   BOOTMENU="$BOOTMENU setenv bootmenu_1 'iPXE=run scan_disks; bootefi $IPXE_ADDR:$(hex "$size_ipxe")';"
   BOOTMENU="$BOOTMENU setenv bootmenu_2 'GRUB=run scan_disks; bootefi $GRUB_ADDR:$(hex "$size_grub")';"
   BOOTMENU="$BOOTMENU setenv bootmenu_3 'U-Boot shell=echo';"
   BOOTMENU="$BOOTMENU setenv bootmenu_default $LOADER_DEFAULT; bootmenu $LOADER_DELAY"
+  fi
   FRAGMENT="$TMP/u-boot.config"
   {
     cat "$SRC/u-boot.config"
     cat << EOF
 CONFIG_ROCKCHIP_MASKROM_IMAGE=y
 CONFIG_USE_BOOTCOMMAND=y
-CONFIG_BOOTCOMMAND="echo === RK1 usbboot loader ===; $BOOTMENU"
+CONFIG_BOOTCOMMAND="echo === RK1 usbboot $LOADER ===; $BOOTMENU"
 CONFIG_SPL_LOAD_FIT_ADDRESS=$SPL_LOAD_FIT_ADDRESS
 CONFIG_TEXT_BASE=$UBOOT_TEXT_BASE
 EOF
@@ -177,15 +195,18 @@ EOF
     ROCKCHIP_TPL="$RKBIN_DIR/bin/rk35/$RKBIN_DDR" \
     BL31="$RKBIN_DIR/bin/rk35/$RKBIN_BL31"
 
-#- usb472 = SPL + U-Boot FIT, padded, iPXE, padded, GRUB; packed with usb471
+#- usb472 = SPL + U-Boot FIT, padded, iPXE, padded, GRUB (netgrub: SPL +
+#  U-Boot FIT only); packed with usb471
   size_472=$(stat -c %s "$UBUILD/u-boot-rockchip-usb472.bin")
   [ "$size_472" -le $((IPXE_ADDR)) ] || { echo "E: usb472 larger than the iPXE offset" >&2; exit 1; }
   cp "$UBUILD/u-boot-rockchip-usb471.bin" "$TMP/usb471.bin"
   cp "$UBUILD/u-boot-rockchip-usb472.bin" "$TMP/usb472.bin"
-  truncate -s $((IPXE_ADDR)) "$TMP/usb472.bin"
-  cat "$TMP/ipxe.efi" >> "$TMP/usb472.bin"
-  truncate -s $((GRUB_ADDR)) "$TMP/usb472.bin"
-  cat "$TMP/grub.efi" >> "$TMP/usb472.bin"
+  if [ "$LOADER" = menu ]; then
+    truncate -s $((IPXE_ADDR)) "$TMP/usb472.bin"
+    cat "$TMP/ipxe.efi" >> "$TMP/usb472.bin"
+    truncate -s $((GRUB_ADDR)) "$TMP/usb472.bin"
+    cat "$TMP/grub.efi" >> "$TMP/usb472.bin"
+  fi
   ( cd "$TMP" && python3 -I "$GADGET_SRC/rkboot_pack.py" RK3588 usb471.bin usb472.bin loader.bin )
 
 #- output
@@ -194,10 +215,12 @@ EOF
   cat << EOF
 u-boot:   $UBOOT_TAG ($(git -C "$UBOOT_DIR" rev-parse --short HEAD))
 rkbin:    $(git -C "$RKBIN_DIR" rev-parse --short HEAD) $RKBIN_DDR $RKBIN_BL31
+loader:   $LOADER, $OUT $(stat -c %s "$OUT") bytes
+EOF
+  [ "$LOADER" = netgrub ] || cat << EOF
 ipxe:     $(git -C "$IPXE_DIR" rev-parse --short HEAD) snp.efi $size_ipxe bytes at $IPXE_ADDR
 grub:     $(ls "$TMP"/grub-efi-arm64-bin_*_arm64.deb | sed 's|.*/||') $size_grub bytes at $GRUB_ADDR
 menu:     default $LOADER_DEFAULT after $LOADER_DELAY s
-loader:   $OUT $(stat -c %s "$OUT") bytes
 EOF
   if [ -n "${OWNER:-}" ]; then
     chown "$OWNER:${GROUP:-$OWNER}" "$OUT"

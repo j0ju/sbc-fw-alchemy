@@ -1,0 +1,10 @@
+# U-Boot boot command of the netgrub images (rk1-, cm4-usbboot-loader.build.sh
+# with LOADER=netgrub): DHCP, the boot file of the DHCP answer from its
+# next-server over TFTP (an arm64 EFI netgrub), bootefi; up to 3 tries, then
+# the U-Boot shell. The disks are probed first, so the EFI application sees
+# them (NVMe, SATA, USB). One command per line, joined with "; " into
+# CONFIG_BOOTCOMMAND: no double quotes, no comments after a command.
+run scan_disks
+setenv autoload no
+for try in 1 2 3; do if env exists nb_done; then true; elif dhcp; then if env exists bootfile; then if tftpboot ${kernel_addr_r} ${serverip}:${bootfile}; then setenv nb_done 1; bootefi ${kernel_addr_r}; fi; else echo netgrub: no boot file in the DHCP answer; fi; fi; done
+echo netgrub: no network boot or it returned, this is the U-Boot shell

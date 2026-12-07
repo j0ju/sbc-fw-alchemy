@@ -970,6 +970,49 @@ node power off all'
     run 2 node inventory refresh 2
     run 0 node msd stop 2
     if grep -q "^node2_" "$BMCLI_STATE_CACHE"; then current="inventory CM5: gone"; fail "$(grep ^node2_ "$BMCLI_STATE_CACHE")"; else ok; fi
+    # boot netgrub: the image of the module's type, the node stays on
+    # (v2.4: its USB released)
+    mock clear
+    run 2 node boot netgrub 3
+    expect "boot netgrub: no netgrub image (/mmc/<type>/netgrub.usbboot.bin)"
+    expect_changes 0
+    mock file /mmc/RK1/netgrub.usbboot.bin rk1
+    run 2 node boot netgrub 3
+    expect "CM4: no netgrub image: /mmc/CM4/netgrub.usbboot.bin missing"
+    run 0 node power 3
+    expect_not "node3 on"
+    mock file /mmc/CM4/netgrub.usbboot.bin cm4
+    BMCLI_RUN_DIR="$tmp/run" run 0 -v node boot netgrub 3
+    expect "node3: netgrub booted (CM4, rpiboot)"
+    expect "netgrub loaded"
+    current="boot netgrub CM4 link"
+    if [ "$(readlink "$tmp/run/rpiboot-netgrub.CM4/bootfiles.bin")" = /mmc/CM4/netgrub.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-netgrub.CM4")"; fi
+    if [ "$BMCLI_BOARD" = v2_4 ]; then
+      expect "usb released"
+      run 0 node power 3
+      expect "node3 on"
+      # one node on the mux: refused while it is in msd
+      BMCLI_CM4_MSG64="$tmp/msg64.bin" run 0 node msd start 3
+      run 2 node boot netgrub 1
+      expect "node3 is in msd"
+      run 1 node boot netgrub 1 3
+      expect "give one node"
+      run 0 node msd stop 3
+    else
+      run 0 node power 3
+      expect "node3 on"
+      run 0 node power off 3
+    fi
+    mock clear
+    run 0 node boot netgrub 1
+    expect "node1: netgrub booted (RK1, rockusb)"
+    if mock log | grep -q "rkdeveloptool db /mmc/RK1/netgrub.usbboot.bin"; then ok; else
+      current="boot netgrub RK1 db"; fail "$(mock log | grep rkdeveloptool)"; fi
+    run 0 node power off 1
+    run 0 -n node boot netgrub 1
+    expect "node1: boot netgrub (dry run)"
+    mock file /mmc/RK1/netgrub.usbboot.bin ""
+    mock file /mmc/CM4/netgrub.usbboot.bin ""
     # boot files missing
     BMCLI_RPIBOOT_DIR=/nonexistent run 2 node msd start 3
     expect "rpiboot: /nonexistent missing"
@@ -1600,8 +1643,9 @@ complete "api board help node " bmcli
 complete "start " bmcli api
 complete "listen log loglevel nosync " bmcli api start
 complete "" bmcli api start listen
-complete "help inventory msd power status usb 1 2 3 4 all " bmcli node
-complete "help inventory msd power status usb 1 2 3 4 all " bmcli -v node
+complete "board help node " bmcli
+complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli node
+complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli -v node
 complete "off on reset shutdown status " bmcli node power
 complete "off on reset shutdown status " bmcli n p
 complete "delay 1 2 3 4 all " bmcli node power reset
@@ -1618,9 +1662,11 @@ complete "flush restore save status sync " bmcli board
 complete "stagger " bmcli board restore
 complete "" bmcli help
 complete "" bmcli frob
-complete "help inventory msd power status usb 1 2 3 4 all " Node
+complete "boot help inventory msd power status usb 1 2 3 4 all " Node
 complete "off on reset shutdown status " Node power
 complete "start status stop 1 2 3 4 all " Node msd
+complete "netgrub " bmcli node boot
+complete "1 2 3 4 all " bmcli node boot netgrub
 # the completion script itself, in bash if there is one
 if command -v bash > /dev/null; then
   mkdir -p "$tmp/path"

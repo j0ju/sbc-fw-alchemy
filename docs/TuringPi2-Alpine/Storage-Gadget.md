@@ -117,7 +117,8 @@ ums 7.5 s, CM4 legacy msd 15 s).
   `make output/turingpi2-alpine.mmc-data.seed.tar` (`BMCLI_CM4_MSG64`,
   `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET` override the paths). Each type has
   a directory for its USB boot images, next to its OS images (`/mmc/RK1/`,
-  since 12/2026). The old names
+  since 12/2026): `storage-gadget.usbboot.bin`, `netgrub.usbboot.bin` for
+  `bmcli node boot netgrub` (RK1, CM4; see bmcli's README). The old names
   `/mmc/TP2/<type>.storage-gadget.usbboot.bin` still work, with a warning.
   To move them on a BMC:
   `cd /mmc && for t in RK1 CM4 CM5; do [ -f TP2/$t.storage-gadget.usbboot.bin ] && mkdir -p $t && mv TP2/$t.storage-gadget.usbboot.bin $t/storage-gadget.usbboot.bin; done`

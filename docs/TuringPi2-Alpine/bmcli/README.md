@@ -42,6 +42,7 @@ bmcli node power shutdown timeout 90 1
 bmcli node msd                  # = node status
 bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 1)
 bmcli node msd stop 1
+bmcli node boot netgrub 2       # boot from the network: U-Boot from RAM, DHCP, TFTP, netgrub
 bmcli node usb route bmc 3      # node 3's USB to the BMC (node device), power untouched
 bmcli node usb release 3        # v2.4: its USB link off again (mux off)
 bmcli node inventory up 1 3     # what is in the slots: boots them into msd (= refresh)
@@ -423,6 +424,38 @@ node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  /dev/node3/sda       sda
 `power on` then boots it from its eMMC again. A
 module that does not show up as a USB boot device within 15 s is left on in
 USB boot mode: `msd stop`.
+
+### Network boot: `boot netgrub`
+
+`boot netgrub NODES` boots a node from the network without touching what
+is installed on it: as `msd` it boots the node from USB (node off, USB to
+the BMC, boot pin, on), but loads `TYPE/netgrub.usbboot.bin` (`/mmc/`,
+else `/opt/bmcli/lib/`; TYPE by the USB boot device: RK1, CM4), then
+releases the node's USB (v2.4: mux off) and returns, the node stays on. The
+image is mainline U-Boot in RAM (no environment, EFI variables not stored)
+whose boot command probes the disks (PCIe, NVMe, SATA, USB), does DHCP,
+loads the boot file of the DHCP answer from its next-server over TFTP and
+starts it as an EFI application (`bootefi`): a netgrub (`grub-mknetdir`), or
+any arm64 EFI boot file. Three tries, then the U-Boot shell on the node's
+console.
+
+```
+# bmcli -t node boot netgrub 2
+node2: netgrub booted (RK1, rockusb) 3490ms
+# bmcli -t node boot netgrub 3
+node3: netgrub booted (CM4, rpiboot) 10990ms
+```
+
+Measured on v2.4 (12/2026, a dnsmasq handing ARM64 EFI clients a netgrub):
+RK1 `db` 2.0 s, the netgrub menu 12 s after bmcli returned; CM4 rpiboot
+9 s, the menu 11 s later. v2.4: one node at a time on the mux, refused
+while another node is in msd; a node in msd is switched off first. The DHCP
+server has to give the boot file to ARM64 EFI clients (client architecture
+11, option 93). No CM5 image: mainline U-Boot has no driver for its
+Ethernet (RP1). Build: `make output/turingpi2-alpine.RK1.netgrub.usbboot.bin
+output/turingpi2-alpine.CM4.netgrub.usbboot.bin` (in the mmc-data seed);
+background: `docs/TuringPi2-Alpine/BMC-USBBoot-Options-PoC.md`. `power off`
+switches the node off again.
 
 ### What is in a slot: `inventory`
 

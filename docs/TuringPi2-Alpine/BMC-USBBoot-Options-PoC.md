@@ -38,8 +38,9 @@ ARM64 EFI clients a netgrub, `grub-mknetdir`'s `core.efi`)**, section
 | U-Boot → iPXE → GRUB over HTTP | GRUB finds no network card: Debian's GRUB switches to the firmware's network protocols for an `http://` boot path, which U-Boot does not have |
 
 Decision (user, 2026-12-07): netgrub is booted directly by U-Boot, without
-iPXE: `netgrub.usbboot.bin` per module type (see
-[Storage-Gadget.md](Storage-Gadget.md) for the files on the BMC). CM5 is
+iPXE: `netgrub.usbboot.bin` per module type, `bmcli node boot netgrub`,
+tested on an RK1 and a CM4 (section
+[Netgrub images](#netgrub-images-bmcli-node-boot-netgrub-done)). CM5 is
 not covered: mainline U-Boot has no driver for its Ethernet (RP1).
 
 Nothing is written to the node: the loader runs from RAM, U-Boot's
@@ -309,16 +310,58 @@ To test: IPv6 netboot (DHCPv6/RA), `wget`/HTTP in U-Boot, and booting
 `input/RK1-armbian-current.img` this way (eg. GRUB `linux`/`devicetree`/
 `initrd` from TFTP/HTTP, or an iSCSI/NBD root).
 
-## bmcli: what to change, where (not done)
+## Netgrub images: `bmcli node boot netgrub` (done)
 
-bmcli is not changed by this PoC.
+The decision of the network boot above, built and in bmcli (12/2026):
+`<type>/netgrub.usbboot.bin` (on the BMC `/mmc/RK1/`, `/mmc/CM4/`, in the
+mmc-data seed), `bmcli node boot netgrub NODES` boots the node from USB into
+it, releases its USB and returns, the node stays on (bmcli's README,
+"Network boot").
 
-* `lib/bmcli/ops.lua`: msd's start (route, boot pin, power on, wait for
-  the maskrom device, `rkdeveloptool db`) as its own step, eg.
-  `ops:usbboot(n, file)`; msd then waits for the disks, a new `node boot`
-  releases the boot pin and returns (the node is in its boot menu).
-* `lib/bmcli/cli.lua`: `bmcli node boot loader NODES [uboot|ipxe|grub|shell]`;
-  without a choice the loader's default entry.
+```sh
+make output/turingpi2-alpine.RK1.netgrub.usbboot.bin   # 3.2 MB
+make output/turingpi2-alpine.CM4.netgrub.usbboot.bin   # 4.9 MB, a bootfiles.bin
+```
+
+The loaders' build scripts with `LOADER=netgrub`: the same U-Boot, no menu,
+no iPXE, no GRUB; its boot command is
+`rk1-usbboot-loader.build.sh.d/netgrub.bootcmd` (both types): `scan_disks`,
+then up to 3 tries of `dhcp`, `tftpboot ${kernel_addr_r}
+${serverip}:${bootfile}`, `bootefi ${kernel_addr_r}`; the U-Boot shell after
+that. Nothing is written to the node (as the loaders: no environment, EFI
+variables not stored).
+
+Tested 2026-12-07 on tp24 (v2.4), `bmcli node boot netgrub` with the files
+in `/mmc/<type>/`:
+
+| node | bmcli | then netgrub's menu | GRUB |
+|---|---|---|---|
+| 2, RK1 | 3.4 s (`db` 2.0 s) | 11-12 s | `grub_netfs_type` `grub`, `efinet0` with its DHCP address, prefix `(tftp,<server>)/grub` |
+| 3, CM4 | 10.3-11.0 s (rpiboot 9 s) | 10-11 s | the same |
+
+* **CM4: U-Boot's lwIP DHCP got no boot file**: `rpi_arm64_defconfig` uses
+  the lwIP network stack, whose DHCP request has no client architecture
+  (option 93); the lab's DHCP server picks the boot file by it (ARM64 EFI,
+  11) and sent none ("netgrub: no boot file in the DHCP answer", 3 tries).
+  The CM4 netgrub image uses U-Boot's legacy stack (`CONFIG_NET_LEGACY`), as
+  the RK1's defconfig: it sends option 93, the boot file came. The CM4 menu
+  loader keeps lwIP (its `dhcp` has the same gap; iPXE and GRUB send the
+  option themselves).
+* CM5: no image, mainline U-Boot (v2026.10, master of 12/2026: device tree
+  bindings only) has no driver for RP1, the CM5's Ethernet.
+* node 3's SATA disk: the CM4 storage gadget (Linux) shows a 500 GB disk on
+  the ASM1061, U-Boot's AHCI does not ("SATA link 1 timeout", also in the
+  netgrub image): an EFI application started by U-Boot does not see it.
+
+## bmcli: what to change, where (for the menu loaders, not done)
+
+bmcli has `node boot netgrub` (above); the menu loaders are not in bmcli.
+
+* `lib/bmcli/ops.lua`: done for netgrub: `ops:usbboot_start()` (msd's
+  start up to the USB boot device), `ops:boot(n, name)` loads
+  `<type>/<name>.usbboot.bin`; a menu loader would be one more name.
+* `lib/bmcli/cli.lua`: `bmcli node boot loader NODES [uboot|ipxe|grub|shell]`
+  next to `boot netgrub`; without a choice the loader's default entry.
 * Choosing the entry: the loader takes no arguments from the BMC (only
   `db`). Options: (a) bmcli types it on the node's console (arrow keys +
   Enter while "U-Boot Boot Menu" shows, as the PoC script does), (b) one
@@ -432,9 +475,9 @@ Results:
   partition, empty); no eMMC on this CM4. PCIe: "link up, 5.0 Gbps x1",
   `pci`: the BCM2711 bridge and the ASM1061 (1b21:0611); `scsi scan`: "AHCI
   0001.0200 32 slots 2 ports 6 Gbps", "SATA link 1 timeout", "timeout exit!",
-  no device (takes ~30 s). Whether a SATA disk is attached to node 3 was not
-  checked; with one, U-Boot's AHCI on the ASM1061 is still open (Linux needs
-  `pcie_aspm=off` there). "PCI: Failed autoconfig bar 10..20" at start is
+  no device (takes ~30 s). Node 3 has a SATA disk (500 GB, seen by the CM4
+  storage gadget's Linux, 2026-12-07): U-Boot's AHCI on the ASM1061 misses
+  it, open (Linux needs `pcie_aspm=off` there). "PCI: Failed autoconfig bar 10..20" at start is
   the bridge's BARs, as on Raspberry Pi 4 U-Boot generally.
 * USB: "No USB controllers found": the CM4's own USB2 (dwc2) is the bus to
   the BMC and left off, node 3 has no xHCI on PCIe.

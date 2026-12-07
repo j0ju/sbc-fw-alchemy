@@ -141,6 +141,22 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   no longer race. Disks: `wait_disks` (as many as the gadget's storage
   interfaces, else list stable 1.5 s). No export on the BMC gadget (removed
   12/2026, not tested on hardware; see Ideas).
+- USB boot images (user decision 12/2026): `<dir>/<type>/<name>.usbboot.bin`,
+  dirs `/mmc` (next to the type's OS images, `/mmc/RK1`) then
+  `/opt/bmcli/lib`; names `storage-gadget` (msd, inventory) and `netgrub`.
+  `ops:usbboot_image()`; the gadget's old name `/mmc/TP2/<type>.storage-
+  gadget.usbboot.bin` (and in `/opt/bmcli/lib`) still found with a warning.
+- `node boot netgrub NODES` (12/2026): `ops:boot(n, name)` =
+  `ops:usbboot_start()` (msd's start: off, route, boot pin, on, wait for the
+  boot device, pin released; msd uses it too) + `usbboot_load(..., name)`
+  (rockusb: `db` the file; rpiboot: linked into
+  `/run/bmcli/rpiboot-<name>.<type>/`), then `usb_release` on v2.4; the node
+  stays on, U-Boot needs no USB. Refused while another node is in msd
+  (`msd_other`), claims the msd run file while it switches. The type comes
+  from the boot device; image missing for it: the node is switched off
+  again. Mock: a load of a file with "netgrub" in its path removes the USB
+  device. Tested on v2.4 (tp24, 12/2026): RK1 3.4 s, CM4 10.3 s, netgrub
+  up 10-12 s later.
 - `node inventory refresh|up NODES` (`ops:inventory`; `inventory NODES` is
   show, user 12/2026): CM4 and RK1 data from the
   storage gadgets' USB strings (configuration `ACM+MSD;rev=;mem=;model=`

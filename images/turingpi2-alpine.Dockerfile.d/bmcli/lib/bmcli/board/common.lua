@@ -89,6 +89,7 @@ local common = {
   image_name = "%s/%s.usbboot.bin",
   gadget_old_dirs = { "/mmc/TP2", "/opt/bmcli/lib" },
   gadget_old_name = "%s.storage-gadget.usbboot.bin",
+  image_types = { "RK1", "CM4", "CM5" },
   run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   -- written by the kexec-load hook (etc/conf.d/kexec-load) into the DT it
   -- hands over: the epoch second the kexec was loaded; U-Boot's DT never

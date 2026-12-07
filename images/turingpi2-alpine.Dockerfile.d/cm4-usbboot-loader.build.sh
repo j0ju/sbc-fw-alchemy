@@ -26,6 +26,11 @@ umask 022
 #    U-Boot cannot read the firmware's RAM disk: iPXE and GRUB come in as the
 #    "initramfs" at a fixed address, U-Boot starts them with
 #    bootefi ADDR:SIZE (as on the RK1). U-Boot runs from the firmware's DT.
+#  * LOADER=netgrub: the netgrub image instead (CM4/netgrub.usbboot.bin
+#    on the BMC, bmcli node boot netgrub): the same U-Boot without menu,
+#    iPXE and GRUB (no efi-apps.bin), the RK1 netgrub image's boot command
+#    (rk1-usbboot-loader.build.sh.d/netgrub.bootcmd): DHCP, the boot file
+#    over TFTP (a netgrub), bootefi; the U-Boot shell if that fails
 #
 # Runs in img-mangler (Debian; amd64 cross compiles, the GRUB modules via
 # multiarch) with the turingpi2-buildroot volume at /workspace: iPXE's
@@ -33,7 +38,8 @@ umask 022
 # U-Boot is cached in /workspace/cm4-loader.
 #
 # usage: cm4-usbboot-loader.build.sh <output file>
-# env:   LOADER_DEFAULT=0..3, LOADER_DELAY (s), UBOOT_TAG, UBOOT_REPO,
+# env:   LOADER=menu|netgrub (default menu),
+#        LOADER_DEFAULT=0..3, LOADER_DELAY (s), UBOOT_TAG, UBOOT_REPO,
 #        IPXE_REPO, IPXE_REF,
 #        IPXE_DEBUG (iPXE's DEBUG=, eg. efi_snp,efi_image: debug output on
 #        the console)
@@ -53,6 +59,8 @@ umask 022
   WR=/workspace/rk1-loader      # iPXE sources, shared with the RK1 loader
   CHIP=2711
 
+  LOADER="${LOADER:-menu}"
+  case "$LOADER" in menu | netgrub ) ;; * ) echo "E: LOADER=$LOADER: menu or netgrub" >&2; exit 1 ;; esac
   LOADER_DEFAULT="${LOADER_DEFAULT:-0}"
   LOADER_DELAY="${LOADER_DELAY:-5}"
   UBOOT_TAG="${UBOOT_TAG:-v2026.10}"
@@ -99,6 +107,7 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
 
 #- iPXE: arm64 EFI, SNP only, as the RK1 loader (its .d)
   IPXE_DIR="$WR/ipxe"
+  if [ "$LOADER" = menu ]; then   # iPXE, GRUB, efi-apps.bin: menu only
   if [ ! -d "$IPXE_DIR/.git" ]; then
     rm -rf "$IPXE_DIR"
     git clone -q --depth 1 -b "$IPXE_REF" "$IPXE_REPO" "$IPXE_DIR"
@@ -128,28 +137,42 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
   cp "$TMP/ipxe.efi" "$TMP/efi-apps.bin"
   truncate -s "$GRUB_OFF" "$TMP/efi-apps.bin"
   cat "$TMP/grub.efi" >> "$TMP/efi-apps.bin"
+  fi
 
 #- U-Boot: rpi_arm64 + fragment, the boot menu
   #  EFI applications see only the block devices U-Boot has probed before
   #  bootefi (RK1: GRUB saw the eMMC only, not the NVMe)
   UBOOT_DIR="$W/u-boot-$UBOOT_TAG"
   UBUILD="$W/build-u-boot"
+  [ "$LOADER" = menu ] || UBUILD="$W/build-u-boot-$LOADER"
   if [ ! -d "$UBOOT_DIR/.git" ]; then
     rm -rf "$UBOOT_DIR"
     git -c advice.detachedHead=false clone -q --depth 1 -b "$UBOOT_TAG" "$UBOOT_REPO" "$UBOOT_DIR"
   fi
   BOOTMENU="setenv scan_disks 'pci enum; nvme scan; scsi scan; usb start';"
+  if [ "$LOADER" = netgrub ]; then
+    BOOTMENU="$BOOTMENU $(awk 'NF && !/^#/ { printf "%s%s", sep, $0; sep = "; " }' "$EFI_SRC/netgrub.bootcmd")"
+    case "$BOOTMENU" in *'"'* ) echo "E: netgrub.bootcmd has a double quote" >&2; exit 1 ;; esac
+  else
   BOOTMENU="$BOOTMENU setenv bootmenu_0 'U-Boot: disks and network (bootflow scan)=bootflow scan -lb';"
   BOOTMENU="$BOOTMENU setenv bootmenu_1 'iPXE=run scan_disks; bootefi $IPXE_ADDR:$(hex "$size_ipxe")';"
   BOOTMENU="$BOOTMENU setenv bootmenu_2 'GRUB=run scan_disks; bootefi $GRUB_ADDR:$(hex "$size_grub")';"
   BOOTMENU="$BOOTMENU setenv bootmenu_3 'U-Boot shell=echo';"
   BOOTMENU="$BOOTMENU setenv bootmenu_default $LOADER_DEFAULT; bootmenu $LOADER_DELAY"
+  fi
   FRAGMENT="$TMP/u-boot.config"
   {
     cat "$SRC/u-boot.config"
     cat << EOF
 CONFIG_USE_BOOTCOMMAND=y
-CONFIG_BOOTCOMMAND="echo === CM4 usbboot loader ===; $BOOTMENU"
+CONFIG_BOOTCOMMAND="echo === CM4 usbboot $LOADER ===; $BOOTMENU"
+EOF
+    # netgrub: U-Boot's legacy network stack, as on the RK1; lwIP's DHCP
+    # sends no client architecture (option 93), so a DHCP server that picks
+    # the boot file by it (ARM64 EFI: 11) gives none (seen on tp24)
+    [ "$LOADER" = menu ] || cat << EOF
+# CONFIG_NET_LWIP is not set
+CONFIG_NET_LEGACY=y
 EOF
   } > "$FRAGMENT"
   case "$UBUILD" in "$W"/build-* ) rm -rf "$UBUILD" ;; esac
@@ -182,16 +205,16 @@ EOF
 
 #- boot dir: config.txt, U-Boot, the EFI applications
   cp "$UBUILD/u-boot.bin" boot/u-boot.bin
-  cp efi-apps.bin boot/efi-apps.bin
-  cat > boot/config.txt << EOF
-# CM4 usbboot loader (Turing Pi 2), in boot.img: U-Boot, iPXE and GRUB in RAM
-[all]
-arm_64bit=1
-kernel=u-boot.bin
-initramfs efi-apps.bin $EFI_APPS_ADDR
-enable_uart=1
-uart_2ndstage=1
-EOF
+  [ "$LOADER" = netgrub ] || cp efi-apps.bin boot/efi-apps.bin
+  {
+    echo "# CM4 usbboot $LOADER (Turing Pi 2), in boot.img: U-Boot in RAM"
+    echo "[all]"
+    echo "arm_64bit=1"
+    echo "kernel=u-boot.bin"
+    [ "$LOADER" = netgrub ] || echo "initramfs efi-apps.bin $EFI_APPS_ADDR"
+    echo "enable_uart=1"
+    echo "uart_2ndstage=1"
+  } > boot/config.txt
 
 #- boot.img (FAT) and the bootloader's config.txt, bootfiles.bin (ustar)
   kb=$(( $(du -sk --apparent-size boot | cut -f1) + 1024 ))
@@ -199,7 +222,7 @@ EOF
   mcopy -s -i "pkg/$CHIP/boot.img" boot/* ::/
   mdir -/ -i "pkg/$CHIP/boot.img" ::/
   cat > "pkg/$CHIP/config.txt" << EOF
-# load boot.img (CM4 usbboot loader) as RAM disk, the firmware boots from it
+# load boot.img (CM4 usbboot $LOADER) as RAM disk, the firmware boots from it
 boot_ramdisk=1
 uart_2ndstage=1
 EOF
@@ -212,10 +235,12 @@ EOF
   cp bootfiles.bin "$OUT"
   cat << EOF
 u-boot:   $UBOOT_TAG ($(git -C "$UBOOT_DIR" rev-parse --short HEAD)) $UBOOT_DEFCONFIG
+loader:   $LOADER, $OUT $(stat -c %s "$OUT") bytes (bootfiles.bin for rpiboot -d DIR)
+EOF
+  [ "$LOADER" = netgrub ] || cat << EOF
 ipxe:     $(git -C "$IPXE_DIR" rev-parse --short HEAD) snp.efi $size_ipxe bytes at $IPXE_ADDR
 grub:     $(ls "$TMP"/grub-efi-arm64-bin_*_arm64.deb | sed 's|.*/||') $size_grub bytes at $GRUB_ADDR
 menu:     default $LOADER_DEFAULT after $LOADER_DELAY s
-loader:   $OUT $(stat -c %s "$OUT") bytes (bootfiles.bin for rpiboot -d DIR)
 EOF
   if [ -n "${OWNER:-}" ]; then
     chown "$OWNER:${GROUP:-$OWNER}" "$OUT"

@@ -699,11 +699,47 @@ function ops:rockusb_others(n, drv)
   return t
 end
 
--- n, dev: the node and its USB boot device (rpiboot -p <port> on a hub)
-function ops:usbboot_load(drv, n, dev)
+-- the type of the module behind a USB boot device (RK1, CM4, CM5)
+function ops:usbboot_type(drv, dev)
+  if drv.gadgets then
+    local g = drv.gadgets[dev and self:usb_id(dev) or ""]
+    return g and g.type or drv.type
+  end
+  return drv.type
+end
+
+-- a USB boot image (not the storage gadget) for the node's USB boot
+-- device: rockusb the file itself, rpiboot a run dir with the file linked
+-- as its bootfiles.bin; the loader and what it loads, or an error
+function ops:usbboot_image_loader(drv, dev, name)
+  local gtype = self:usbboot_type(drv, dev)
+  local bin, there = self:usbboot_image(gtype, name)
+  if not there then
+    error({ errmsg = string.format("%s: no %s image: %s missing (make output/turingpi2-alpine.mmc-data.seed.tar)",
+      gtype or "?", name, bin), exitcode = 2 })
+  end
+  if drv.name ~= "rpiboot" then return bin, name .. " loaded" end
+  local dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/rpiboot-" .. name .. "." .. gtype
+  local ok, err = self.hal.mkdir_p(dir)
+  if not ok then error(err) end
+  self.hal.remove(dir .. "/bootfiles.bin")
+  ok, err = self.hal.symlink(bin, dir .. "/bootfiles.bin")
+  if not ok then error(err) end
+  return dir, name .. " loaded"
+end
+
+-- n, dev: the node and its USB boot device (rpiboot -p <port> on a hub);
+-- image: a USB boot image by name (netgrub), else the storage gadget or
+-- the msd loader
+function ops:usbboot_load(drv, n, dev, image)
   local loader, loaded = os.getenv(drv.env) or drv.loader, nil
-  if drv.name == "rpiboot" then loader, loaded = self:rpiboot_dir(drv, dev and self:usb_id(dev)) end
-  if drv.name == "rockusb" then loader, loaded = self:rockusb_loader(drv) end
+  if image then
+    loader, loaded = self:usbboot_image_loader(drv, dev, image)
+  elseif drv.name == "rpiboot" then
+    loader, loaded = self:rpiboot_dir(drv, dev and self:usb_id(dev))
+  elseif drv.name == "rockusb" then
+    loader, loaded = self:rockusb_loader(drv)
+  end
   if not self.hal.exists(loader) then
     error({ errmsg = drv.name .. ": " .. loader .. " missing", exitcode = 2 })
   end
@@ -964,6 +1000,124 @@ function ops:usb_release(n)
   return r
 end
 
+-- node n into USB boot towards the BMC, up to its USB boot device: off,
+-- USB to the BMC with the boot pin, before_on(), on, the boot pin held
+-- until the device is there. Returns drv, usbdev, t_on (power on, ms);
+-- nothing in a dry run; errors are raised (tables, as step does)
+function ops:usbboot_start(n, step, before_on)
+  local u = self.p.usb
+  local dry = self.hal.name:find("dryrun")
+  local off, oerr = self:power_set(n, "off")
+  step(off and off.changed and "power off" or nil, off, oerr)
+  self:route_bmc_lines(n, step)
+  -- v2.4: every node a device, only node n with the boot pin (one goes
+  -- through the mux); on a hub only node n, the others may be in msd
+  local lines = {}
+  for m = 1, self.p.nodes do
+    if u.mux or m == n then
+      if u.device_line then lines[#lines + 1] = { u.device_line:format(m), 1 } end
+      lines[#lines + 1] = { u.boot_line:format(m), m == n and 1 or 0 }
+    end
+  end
+  step("usb boot", self.hal.gpio_set_lines(nil, lines))
+  self:event("usb: node%d to the BMC, boot pin set", n)
+  -- switched off just now: the rails discharge, so the power on is a
+  -- cold boot that reads the boot pin; a node that was off needs no wait
+  if off and off.changed then self.hal.sleep_ms(u.settle_ms) end
+  if before_on then before_on() end
+  local on, onerr = self:power_set(n, "on")
+  step("power on", on, onerr)
+  local t_on = self.hal.now_ms()
+  if dry then
+    self.hal.sleep_ms(u.boot_hold_ms)
+    step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
+    return nil
+  end
+
+  -- the boot pin stays set until the USB boot device is there: the boot
+  -- ROM has read it then (released as well when it never comes)
+  local drv
+  self:note("node%d: waiting for its USB boot device (timeout %ds)", n, u.enum_timeout_ms // 1000)
+  local usbdev = self:wait_for(u.enum_timeout_ms, u.poll_ms, function()
+    local d, dr = self:usbboot_device(n)
+    drv = dr
+    return d
+  end)
+  step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
+  self:event("usb: node%d boot pin released", n)
+  if not usbdev then
+    error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4, CM5) after %ds, "
+      .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2,
+      gone = "module" })
+  end
+  self:event("usbboot: node%d %s %s after %.1fs, loading", n, drv.name, self:usb_id(usbdev) or "?",
+    (self.hal.now_ms() - t_on) / 1000)
+  return drv, usbdev, t_on
+end
+
+-- node n boots a USB boot image other than the storage gadget from RAM
+-- (name: netgrub, <dir>/<type>/netgrub.usbboot.bin): as msd up to the
+-- load, then the node's USB is released (v2.4: the mux off), the node
+-- stays on and runs it. v2.4: refused while another node is in msd, a node
+-- in msd is stopped first (refused while one of its disks is mounted)
+function ops:boot(n, name)
+  local u = self.p.usb
+  if not u then
+    return nil, { errmsg = "boot: not supported on " .. self.p.model .. " yet", exitcode = 2 }
+  end
+  local dry = self.hal.name:find("dryrun")
+  local t0 = self.hal.now_ms()
+  local r = { node = n, image = name, actions = {} }
+  local all = self:msd_all()
+  local other, oerr = self:msd_other(n, all)
+  if other then return nil, oerr end
+  if all[n] then
+    local busy = self:mounted(all[n].disks)
+    if #busy > 0 then
+      return nil, { errmsg = string.format("node%d: in msd, %s mounted on the BMC, unmount first",
+        n, table.concat(busy, ", ")), exitcode = 2 }
+    end
+  end
+  -- before anything is switched: the image of at least one type is there
+  local any
+  for _, t in ipairs(self.p.image_types or { "RK1", "CM4", "CM5" }) do
+    local _, there = self:usbboot_image(t, name)
+    any = any or there
+  end
+  if not any then
+    return nil, { errmsg = string.format("boot %s: no %s image (%s), make output/turingpi2-alpine.mmc-data.seed.tar",
+      name, name, select(1, self:usbboot_image("<type>", name))), exitcode = 2 }
+  end
+  if not dry then self:msd_mark(n, true) end
+  local function step(desc, ok, err)
+    if not ok then error(err) end
+    if desc then r.actions[#r.actions + 1] = desc end
+  end
+  local ok, perr = pcall(function()
+    local drv, usbdev, t_on = self:usbboot_start(n, step)
+    if not drv then return end
+    r.driver, r.type = drv.name, self:usbboot_type(drv, usbdev)
+    local loaded = self:usbboot_load(drv, n, usbdev, name)
+    if loaded then r.actions[#r.actions + 1] = loaded end
+    self:event("usbboot: node%d %s loaded, %.1f seconds", n, name, (self.hal.now_ms() - t_on) / 1000)
+  end)
+  if not dry then self:msd_mark(n, false) end
+  if not ok then
+    -- the image of its type missing: the node is off again
+    if type(perr) == "table" and perr.errmsg and perr.errmsg:find("image: .* missing") then
+      self:power_set(n, "off")
+    end
+    return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
+  end
+  if u.mux and u.mux.release and not dry then
+    local rr, re = self:usb_release(n)
+    if not rr then return nil, re end
+    if rr.changed then r.actions[#r.actions + 1] = "usb released" end
+  end
+  r.ms = self.hal.now_ms() - t0
+  return r
+end
+
 -- node n into USB boot towards the BMC, its storage as block devices on
 -- the BMC (/dev/sdX, linked as /dev/nodeN/<name> by the mdev hook).
 -- RK1 (maskrom: RK1 storage gadget or usbplug, rockusb) and CM4 (rpiboot:
@@ -1002,57 +1156,15 @@ function ops:msd(n)
 
   local ok, perr = pcall(function()
     if r.already then return end
-    local off, oerr = self:power_set(n, "off")
-    step(off and off.changed and "power off" or nil, off, oerr)
-    self:route_bmc_lines(n, step)
-    -- v2.4: every node a device, only node n with the boot pin (one goes
-    -- through the mux); on a hub only node n, the others may be in msd
-    local lines = {}
-    for m = 1, self.p.nodes do
-      if u.mux or m == n then
-        if u.device_line then lines[#lines + 1] = { u.device_line:format(m), 1 } end
-        lines[#lines + 1] = { u.boot_line:format(m), m == n and 1 or 0 }
-      end
-    end
-    step("usb boot", self.hal.gpio_set_lines(nil, lines))
-    self:event("usb: node%d to the BMC, boot pin set", n)
-    -- switched off just now: the rails discharge, so the power on is a
-    -- cold boot that reads the boot pin; a node that was off needs no wait
-    if off and off.changed then self.hal.sleep_ms(u.settle_ms) end
     -- usb-storage scans a new device after delay_use seconds (default 1):
     -- the gadgets have their LUNs ready when they enumerate
-    if not dry then
+    local drv, usbdev, t_on = self:usbboot_start(n, step, function()
+      if dry then return end
       local du = trim(self.hal.read(u.delay_use or "") or "")
       if du and du ~= "0" and self.hal.write(u.delay_use, "0") then restore_delay = du end
-    end
-    local on, onerr = self:power_set(n, "on")
-    step("power on", on, onerr)
-    local t_on = self.hal.now_ms()
-    if dry then
-      self.hal.sleep_ms(u.boot_hold_ms)
-      step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
-      return
-    end
-
-    -- the boot pin stays set until the USB boot device is there: the boot
-    -- ROM has read it then (released as well when it never comes)
-    local drv
-    self:note("node%d: waiting for its USB boot device (timeout %ds)", n, u.enum_timeout_ms // 1000)
-    local usbdev = self:wait_for(u.enum_timeout_ms, u.poll_ms, function()
-      local d, dr = self:usbboot_device(n)
-      drv = dr
-      return d
     end)
-    step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
-    self:event("usb: node%d boot pin released", n)
-    if not usbdev then
-      error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4, CM5) after %ds, "
-        .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2,
-        gone = "module" })
-    end
+    if not drv then return end
     r.driver = drv.name
-    self:event("usbboot: node%d %s %s after %.1fs, loading", n, drv.name, self:usb_id(usbdev) or "?",
-      (self.hal.now_ms() - t_on) / 1000)
     local loaded = self:usbboot_load(drv, n, usbdev)
     if loaded then r.actions[#r.actions + 1] = loaded end
     self:note("node%d: waiting for its disks (timeout %ds)", n, u.disk_timeout_ms // 1000)
