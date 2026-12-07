@@ -4,20 +4,21 @@ set -eu
 umask 022
 
 # this does:
-#  * RK1/Uboot.MMC.img (on the BMC /mmc/RK1/, in the mmc-data seed): the
+#  * RK1/uboot.mmcblk0.img.xz (on the BMC /mmc/RK1/, in the mmc-data seed): the
 #    U-Boot of an Armbian RK1 image (input/RK1-armbian-current.img, Armbian
 #    "current"), as an unpartitioned image: its boot area from sector 0 up
 #    to the last data before the first partition. Sectors 0..63 are zero
 #    (no MBR, no GPT), the RK3588 boot ROM finds the idbloader (RKNS) at
 #    sector 64, Armbian's U-Boot FIT follows (at sector 16384).
 #    Written to the start of an RK1's eMMC (eg. after bmcli node msd 1:
-#    dd if=/mmc/RK1/Uboot.MMC.img of=/dev/node1/mmcblk0), the eMMC holds
-#    only U-Boot: its partition table is gone, U-Boot boots from NVMe, USB,
-#    SATA or the network.
+#    xzcat /mmc/RK1/uboot.mmcblk0.img.xz | dd of=/dev/node1/mmcblk0 obs=1M),
+#    the eMMC holds only U-Boot: its partition table is gone, U-Boot boots
+#    from NVMe, USB, SATA or the network.
 #
 # Runs in img-mangler (Debian: sfdisk, python3, xz).
 #
 # usage: rk1-uboot-mmc.build.sh <Armbian RK1 image (.img or .img.xz)> <output file>
+#   an output file named *.xz is compressed (xz, CRC32 check: busybox xzcat)
 
 #- debug
   trap 'exit $?' EXIT
@@ -70,11 +71,15 @@ EOF
 
 #- output
   mkdir -p "${OUT%/*}"
-  cp "$TMP/uboot.img" "$OUT"
+  case "$OUT" in
+    *.xz ) xz -9 --check=crc32 -T1 -c "$TMP/uboot.img" > "$OUT.tmp" ;;
+    * ) cp "$TMP/uboot.img" "$OUT.tmp" ;;
+  esac
+  mv -f "$OUT.tmp" "$OUT"
   cat << EOF
 armbian:  $(basename "$(readlink -f "$IN")")
 first partition at sector $START
-output:   $OUT $(stat -c %s "$OUT") bytes
+output:   $OUT $(stat -c %s "$OUT") bytes (image $(stat -c %s "$TMP/uboot.img") bytes)
 EOF
   if [ -n "${OWNER:-}" ]; then
     chown "$OWNER:${GROUP:-$OWNER}" "$OUT"
