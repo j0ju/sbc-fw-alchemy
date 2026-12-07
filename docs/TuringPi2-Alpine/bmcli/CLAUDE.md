@@ -691,7 +691,10 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   change or lock (`auth.lua`: the session file has a third field, an
   FNV-1a mark of the shadow password field and expiry, "-" for users not
   in shadow (not checked again), "!" if locked/expired at login; old
-  two-field files are refused). Open leads: newlines in node USB strings in the
+  two-field files are refused). Hardware (tp24, tp25, overlay copies,
+  12/2026): a planted cjson.lua in /tmp not loaded; a 16 KiB
+  "X: a<spaces>b" header 0.011 s CPU natively (the image's old parser
+  12.4 s); the root mark reads the real /etc/shadow. Open leads: newlines in node USB strings in the
   state file, the failed-login table never shrinks. Deferred: node
   detection by USB id only. Put later runs next to it.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
