@@ -142,10 +142,11 @@ function hal.listdir(path)
   return t
 end
 
--- the regular files in a directory (symlinks followed), sorted by name:
+-- the regular files in a directory and below (symlinks followed), sorted
+-- by name, the path relative to the directory (sub/x.img):
 -- { { name =, size = bytes }, ... }; {} if it does not exist
 function hal.files(path)
-  local rc, out = run("(find -L " .. shquote(path) .. " -mindepth 1 -maxdepth 1 -type f"
+  local rc, out = run("(find -L " .. shquote(path) .. " -mindepth 1 -type f"
     .. " -exec stat -L -c '%s %n' {} + 2> /dev/null)")
   local t = {}
   if rc ~= 0 then return t end

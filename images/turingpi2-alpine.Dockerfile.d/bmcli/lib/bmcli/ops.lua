@@ -659,8 +659,9 @@ local TAR_SHORT = { tgz = "gzip", txz = "xz", tzst = "zstd", tbz2 = "bzip2", tbz
 
 -- kind, compressor ("" for none) of a file name; nil if it is no image
 function ops.image_kind(name)
+  -- exactly .usbboot.bin, as usbboot_image looks them up
+  if name:find(".%.usbboot%.bin$") then return "usbboot", "" end
   local n = name:lower()
-  if n:find("%.usbboot%.bin$") then return "usbboot", "" end
   local short = TAR_SHORT[n:match("%.(%w+)$") or ""]
   if short then return "tar", short end
   local comp = ""
@@ -671,45 +672,25 @@ function ops.image_kind(name)
   return nil
 end
 
--- the names of the USB boot images node boot can load (<dir>/<type>/
--- <name>.usbboot.bin, the storage gadget left out) of a type, or of all
--- types (sbc nil), sorted, each once; p: a board profile (gadget_dirs,
--- image_types); no node access, completion uses it too
-function ops.usbboot_names(hal, p, sbc)
-  local seen, names = {}, {}
-  for _, t in ipairs(p.image_types or {}) do
-    if not sbc or sbc == t then
-      for _, d in ipairs(p.gadget_dirs or {}) do
-        for _, e in ipairs(hal.files(d .. "/" .. t)) do
-          local name = e.name:match("^(.+)%.usbboot%.bin$")
-          if name and name ~= "storage-gadget" and not seen[name] then
-            seen[name] = true
-            names[#names + 1] = name
-          end
-        end
-      end
-    end
-  end
-  table.sort(names)
-  return names
-end
 
 -- the images below <dir>/<type>/ of the image dirs (gadget_dirs: /mmc,
 -- then the image's /opt/bmcli/lib), by type then dir then name; f.sbc,
 -- f.kind: only these (nil: all); a usbboot image in a later dir that an
 -- earlier one has too is marked shadowed (usbboot_image takes the first)
--- returns { { sbc =, kind =, comp =, size =, path =, shadowed = }, ... }
-function ops:images(f)
+-- returns { { sbc =, kind =, comp =, size =, path =, name =, shadowed = }, ... };
+-- ops.image_list(hal, p, f) the same without an ops object (completion):
+-- p a board profile (gadget_dirs, image_types)
+function ops.image_list(hal, p, f)
   f = f or {}
   local list = {}
-  for _, t in ipairs(self.p.image_types or {}) do
+  for _, t in ipairs(p.image_types or {}) do
     if not f.sbc or f.sbc == t then
       local seen = {}
-      for _, d in ipairs(self.p.gadget_dirs or {}) do
-        for _, e in ipairs(self.hal.files(d .. "/" .. t)) do
+      for _, d in ipairs(p.gadget_dirs or {}) do
+        for _, e in ipairs(hal.files(d .. "/" .. t)) do
           local kind, comp = ops.image_kind(e.name)
           if kind and (not f.kind or f.kind == kind) then
-            list[#list + 1] = { sbc = t, kind = kind, comp = comp, size = e.size,
+            list[#list + 1] = { sbc = t, kind = kind, comp = comp, size = e.size, name = e.name,
               path = d .. "/" .. t .. "/" .. e.name, shadowed = kind == "usbboot" and seen[e.name] or nil }
             seen[e.name] = true
           end
@@ -718,6 +699,26 @@ function ops:images(f)
     end
   end
   return list
+end
+
+function ops:images(f)
+  return ops.image_list(self.hal, self.p, f)
+end
+
+-- what node boot can load and completion offers: the images of image list
+-- kind usbboot (of a type, all types: sbc nil), by name without
+-- .usbboot.bin, sorted, each once
+function ops.usbboot_names(hal, p, sbc)
+  local seen, names = {}, {}
+  for _, x in ipairs(ops.image_list(hal, p, { sbc = sbc, kind = "usbboot" })) do
+    local name = x.name:sub(1, -#".usbboot.bin" - 1)
+    if not seen[name] then
+      seen[name] = true
+      names[#names + 1] = name
+    end
+  end
+  table.sort(names)
+  return names
 end
 
 -- loads what makes the module a USB storage device; returns a description
@@ -790,7 +791,7 @@ function ops:usbboot_image_loader(drv, dev, name)
       gtype or "?", name, bin), exitcode = 2 })
   end
   if drv.name ~= "rpiboot" then return bin, name .. " loaded" end
-  local dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/rpiboot-" .. name .. "." .. gtype
+  local dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/rpiboot-" .. name:gsub("/", "_") .. "." .. gtype
   local ok, err = self.hal.mkdir_p(dir)
   if not ok then error(err) end
   self.hal.remove(dir .. "/bootfiles.bin")
@@ -1126,8 +1127,9 @@ function ops:usbboot_start(n, step, before_on)
   return drv, usbdev, t_on
 end
 
--- node n boots a USB boot image other than the storage gadget from RAM
--- (name: eg. netgrub, <dir>/<type>/netgrub.usbboot.bin): as msd up to the
+-- node n boots a USB boot image from RAM (name: eg. netgrub,
+-- <dir>/<type>/netgrub.usbboot.bin; the storage gadget too, without msd's
+-- bookkeeping, v2.4 releases its USB link): as msd up to the
 -- load, then the node's USB is released (v2.4: the mux off), the node
 -- stays on and runs it. sbc (RK1, CM4, CM5): the image of that type, the
 -- node has to present it; nil: the type of the USB boot device the node
@@ -1141,12 +1143,11 @@ function ops:boot(n, name, sbc)
   local dry = self.hal.name:find("dryrun")
   local t0 = self.hal.now_ms()
   local r = { node = n, image = name, actions = {} }
-  -- a name, not a path: it becomes part of file and run dir names
-  if type(name) ~= "string" or not name:find("^[%w][%w._+-]*$") then
+  -- a name in the SBC dir, maybe below it (sub/name), never out of it:
+  -- it becomes part of file and run dir names
+  if type(name) ~= "string" or not name:find("^[%w][%w._+/-]*$") or name:find("//")
+    or name:find("/$") or name:find("%.%.") then
     return nil, { errmsg = string.format("boot: invalid image name '%s'", tostring(name)), exitcode = 1 }
-  end
-  if name == "storage-gadget" then
-    return nil, { errmsg = "boot: the storage gadget goes with msd: bmcli node msd start " .. n, exitcode = 1 }
   end
   local all = self:msd_all()
   local other, oerr = self:msd_other(n, all)

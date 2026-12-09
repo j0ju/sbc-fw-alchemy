@@ -69,10 +69,12 @@ local USAGE_NODE = [[
                               the node has to present that type, else it is
                               switched off again; without sbc: the type the
                               node presents. IMG: eg. netgrub (U-Boot in RAM:
-                              DHCP, TFTP, starts the boot file, a netgrub),
-                              not storage-gadget (msd). v2.4: one node at a
-                              time, fails if another node is in msd; a node
-                              in msd is switched off first
+                              DHCP, TFTP, starts the boot file, a netgrub);
+                              storage-gadget too, but without what msd start
+                              adds (waiting for the disks, the msd mark;
+                              v2.4: its USB released, the disks go). v2.4:
+                              one node at a time, fails if another node is
+                              in msd; a node in msd is switched off first
   @@@@ usb [status] [NODES]   same as status
   @@@@ usb route bmc NODES    the node's USB to the BMC as USB device (its
                               running OS may offer a gadget), the BMC host;
@@ -127,10 +129,11 @@ local USAGE_BOARD = [[
   help                        this text]]
 
 local USAGE_IMAGE = [[
-  image [list] [sbc SBC] [kind KIND]
+  image|img [list] [-v] [sbc SBC] [kind KIND]
                               the images below /mmc/SBC/ (then the image's
-                              /opt/bmcli/lib/SBC/): SBC, kind, compressor,
-                              size, path; SBC: RK1, CM4, CM5 (default all);
+                              /opt/bmcli/lib/SBC/), subfolders too: SBC, kind,
+                              compressor, size, name in the SBC dir (-v: the
+                              path too); SBC: RK1, CM4, CM5 (default all);
                               KIND: img (NAME.img, a disk image), tar
                               (NAME.tar, a rootfs tarball), usbboot
                               (NAME.usbboot.bin, a USB boot image; one
@@ -548,8 +551,7 @@ function msd.stop(argv, i, ctx)
   end))
 end
 
--- boot [sbc SBC] IMG NODES: a USB boot image other than the storage gadget
--- (<dir>/<SBC>/IMG.usbboot.bin); SBC: that type's image, the node has to
+-- boot [sbc SBC] IMG NODES: any USB boot image (<dir>/<SBC>/IMG.usbboot.bin); SBC: that type's image, the node has to
 -- present it; else the type the node presents. IMG: a name of the images
 -- there (also with .usbboot.bin, abbreviated if unique), else as given
 local BOOT_SBC = { "sbc" }
@@ -920,6 +922,9 @@ local image = {
 function image.list(argv, i, ctx)
   local f = {}
   while argv[i] do
+    -- -v here as well as before the object: the path too
+    while argv[i] == "-v" or argv[i] == "--verbose" do ctx.verbose, i = true, i + 1 end
+    if not argv[i] then break end
     local w, me = CLI.match(image.ARGS.list, argv[i])
     if me then return nil, me end
     if not w then return err("unexpected '" .. argv[i] .. "', expected sbc or kind") end
@@ -938,15 +943,16 @@ function image.list(argv, i, ctx)
   end
   local list = ctx.ops:images(f)
   if #list == 0 then
-    local dirs = {}
-    for _, d in ipairs(ctx.ops.p.gadget_dirs or {}) do dirs[#dirs + 1] = d .. "/" .. (f.sbc or "SBC") end
-    out("no %simages in %s", f.kind and (f.kind .. " ") or "", table.concat(dirs, ", "))
+    -- the dir to put them in, not the image's own /opt/bmcli/lib
+    local d = (ctx.ops.p.gadget_dirs or { "/mmc" })[1]
+    out("no %simages found in %s", f.kind and (f.kind .. " ") or "", f.sbc and (d .. "/" .. f.sbc) or d)
     return true
   end
-  out("%-4s %-8s %-6s %6s  %s", "SBC", "KIND", "COMP", "SIZE", "PATH")
+  -- the name in the SBC dir; -v: the path too
+  out("%-4s %-8s %-6s %6s  %s", "SBC", "KIND", "COMP", "SIZE", ctx.verbose and "NAME  PATH" or "NAME")
   for _, x in ipairs(list) do
-    out("%-4s %-8s %-6s %6s  %s%s", x.sbc, x.kind, x.comp ~= "" and x.comp or "-",
-      human_size(x.size), x.path, x.shadowed and " (shadowed)" or "")
+    out("%-4s %-8s %-6s %6s  %s%s%s", x.sbc, x.kind, x.comp ~= "" and x.comp or "-",
+      human_size(x.size), x.name, x.shadowed and " (shadowed)" or "", ctx.verbose and ("  " .. x.path) or "")
   end
   return true
 end
@@ -1165,10 +1171,11 @@ local function help(_, _, ctx)
 end
 
 M.commands = {
-  PRIORITY = { "node", "board" },
+  PRIORITY = { "node", "board", "image" },
   node = node,
   board = boardcmd,
   image = image,
+  img = image,
   api = apicmd,
   help = help,
   DEFAULT = function(argv, i, ctx)

@@ -1019,13 +1019,31 @@ node power off all'
     mock file /mmc/CM4/netgrub.usbboot.bin cm4
     mock file /opt/bmcli/lib/CM4/rescue.usbboot.bin cm4
     run 1 node boot 3
-    expect "boot: give the image (netgrub, rescue) and the nodes"
+    expect "boot: give the image (netgrub, rescue"
     run 1 node boot sbc RK1 3
     expect "boot: give the image (netgrub) and the nodes"
-    run 1 node boot storage-gadget 3
-    expect "the storage gadget goes with msd: bmcli node msd start 3"
+    # the storage gadget too, as any other image (no msd bookkeeping)
+    mock file /mmc/CM4/storage-gadget.usbboot.bin cm4
+    BMCLI_RUN_DIR="$tmp/run" run 0 node boot stor 3
+    expect "node3: storage-gadget booted (CM4, rpiboot)"
+    current="boot storage-gadget CM4 link"
+    if [ "$(readlink "$tmp/run/rpiboot-storage-gadget.CM4/bootfiles.bin")" = /mmc/CM4/storage-gadget.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-storage-gadget.CM4")"; fi
+    run 0 node power off 3
+    mock file /mmc/CM4/storage-gadget.usbboot.bin ""
     run 1 node boot ../x 3
     expect "boot: invalid image name '../x'"
+    run 1 node boot test/../../x 3
+    expect "boot: invalid image name 'test/../../x'"
+    run 1 node boot test/ 3
+    expect "boot: invalid image name 'test/'"
+    # an image below the SBC dir: by its name relative to it
+    mock file /mmc/CM4/test/try.usbboot.bin cm4
+    BMCLI_RUN_DIR="$tmp/run" run 0 node boot test/try 3
+    expect "node3: test/try booted (CM4, rpiboot)"
+    current="boot test/try CM4 link"
+    if [ "$(readlink "$tmp/run/rpiboot-test_try.CM4/bootfiles.bin")" = /mmc/CM4/test/try.usbboot.bin ]; then ok; else fail "$(ls -l "$tmp/run")"; fi
+    run 0 node power off 3
+    mock file /mmc/CM4/test/try.usbboot.bin ""
     run 1 node boot netgrub rescue 3
     expect "boot: two images given, 'netgrub' and 'rescue'"
     run 1 node boot sbc CM6 netgrub 3
@@ -1628,7 +1646,8 @@ done
 #--- image list: the images below /mmc/<SBC> (then /opt/bmcli/lib/<SBC>)
 fresh v2_5
 run 0 image list
-expect "no images in /mmc/SBC, /opt/bmcli/lib/SBC"
+expect "no images found in /mmc"
+expect_not "/opt/bmcli/lib"
 mock file /mmc/RK1/uboot.mmcblk0.img.xz 0123456789
 mock file /mmc/RK1/storage-gadget.usbboot.bin "$(printf '%02000d' 0)"
 mock file /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin x
@@ -1638,28 +1657,49 @@ mock file /mmc/CM4/alpine.tar x
 mock file /mmc/CM4/notes.txt x
 mock file /mmc/CM4/old.img.bak x
 mock file /mmc/CM5/disk.IMG.ZST x
+mock file /mmc/CM5/OLD.USBBOOT.BIN x
+mock file /mmc/CM4/test/deep/try.usbboot.bin x
+mock file /mmc/CM4/test/notes.txt x
 run 0 image
-expect "SBC  KIND     COMP     SIZE  PATH"
-expect "RK1  img      xz         10  /mmc/RK1/uboot.mmcblk0.img.xz"
-expect "RK1  usbboot  -        2.0K  /mmc/RK1/storage-gadget.usbboot.bin"
-expect "RK1  usbboot  -           1  /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin (shadowed)"
-expect "CM4  usbboot  -           1  /opt/bmcli/lib/CM4/netgrub.usbboot.bin"
-expect "CM4  tar      gzip        1  /mmc/CM4/rootfs.tgz"
-expect "CM4  tar      -           1  /mmc/CM4/alpine.tar"
-expect "CM5  img      zstd        1  /mmc/CM5/disk.IMG.ZST"
+expect "SBC  KIND     COMP     SIZE  NAME"
+expect "RK1  img      xz         10  uboot.mmcblk0.img.xz"
+expect "RK1  usbboot  -        2.0K  storage-gadget.usbboot.bin"
+expect "RK1  usbboot  -           1  storage-gadget.usbboot.bin (shadowed)"
+expect "CM4  usbboot  -           1  netgrub.usbboot.bin"
+expect "CM4  tar      gzip        1  rootfs.tgz"
+expect "CM4  tar      -           1  alpine.tar"
+expect "CM5  img      zstd        1  disk.IMG.ZST"
+# below the SBC dir too, the name relative to it
+expect "CM4  usbboot  -           1  test/deep/try.usbboot.bin"
+expect_not "test/notes.txt"
+expect_not "/mmc/"
+run 0 -v img
+expect "SBC  KIND     COMP     SIZE  NAME  PATH"
+expect "RK1  usbboot  -           1  storage-gadget.usbboot.bin (shadowed)  /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin"
+expect "CM4  tar      gzip        1  rootfs.tgz  /mmc/CM4/rootfs.tgz"
+expect "CM4  usbboot  -           1  test/deep/try.usbboot.bin  /mmc/CM4/test/deep/try.usbboot.bin"
+run 0 image list sbc CM4 -v
+expect "CM4  tar      gzip        1  rootfs.tgz  /mmc/CM4/rootfs.tgz"
+expect_not "RK1"
+run 0 img -v
+expect "SBC  KIND     COMP     SIZE  NAME  PATH"
+run 0 image list -v kind tar -v
+expect "/mmc/CM4/alpine.tar"
 expect_not "notes.txt"
 expect_not "old.img.bak"
+expect_not "OLD.USBBOOT.BIN"
 run 0 image list sbc cm4
-expect "/mmc/CM4/rootfs.tgz"
+expect "rootfs.tgz"
 expect_not "RK1"
 run 0 i l k u s RK1
-expect "/mmc/RK1/storage-gadget.usbboot.bin"
+expect "storage-gadget.usbboot.bin"
 expect_not "uboot.mmcblk0"
-run 0 image ls kind tar
-expect "/mmc/CM4/alpine.tar"
+run 0 img ls kind tar
+expect "alpine.tar"
 expect_not "usbboot"
 run 0 image list sbc CM5 kind tar
-expect "no tar images in /mmc/CM5, /opt/bmcli/lib/CM5"
+expect "no tar images found in /mmc/CM5"
+expect_not "/opt/bmcli/lib"
 run 1 image list sbc CM6
 expect "E: sbc: expected RK1, CM4, CM5, got 'CM6'"
 run 1 image list kind
@@ -1670,7 +1710,8 @@ run 1 image list RK1
 expect "E: unexpected 'RK1', expected sbc or kind"
 for f in /mmc/RK1/uboot.mmcblk0.img.xz /mmc/RK1/storage-gadget.usbboot.bin /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin \
     /opt/bmcli/lib/CM4/netgrub.usbboot.bin /mmc/CM4/rootfs.tgz /mmc/CM4/alpine.tar /mmc/CM4/notes.txt \
-    /mmc/CM4/old.img.bak /mmc/CM5/disk.IMG.ZST; do
+    /mmc/CM4/old.img.bak /mmc/CM5/disk.IMG.ZST /mmc/CM5/OLD.USBBOOT.BIN /mmc/CM4/test/deep/try.usbboot.bin \
+    /mmc/CM4/test/notes.txt; do
   mock file "$f" ""
 done
 
@@ -1726,12 +1767,12 @@ complete() {
   esac
   if [ "$got" = "$want" ]; then ok; else fail "got '$got', expected '$want'"; fi
 }
-complete "api board help image node " bmcli
+complete "api board help image img node " bmcli
 complete "start " bmcli api
 complete "listen log loglevel nosync " bmcli api start
 complete "" bmcli api start listen
 # options before the object are left out
-complete "api board help image node " bmcli -v
+complete "api board help image img node " bmcli -v
 complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli node
 complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli -v node
 complete "off on reset shutdown status " bmcli node power
@@ -1758,19 +1799,26 @@ mock file /mmc/RK1/netgrub.usbboot.bin x
 mock file /mmc/RK1/storage-gadget.usbboot.bin x
 mock file /opt/bmcli/lib/CM4/rescue.usbboot.bin x
 mock file /mmc/CM4/netgrub.usbboot.bin x
-complete "sbc netgrub rescue 1 2 3 4 all " bmcli node boot
+mock file /mmc/RK1/test/try.usbboot.bin x
+complete "sbc netgrub rescue storage-gadget test/try 1 2 3 4 all " bmcli node boot
+current="complete: node boot = image list kind usbboot"
+want="$("$LUA" "$bmcli" image list kind usbboot | awk 'NR > 1 { n = $5; sub(/\.usbboot\.bin$/, "", n); print n }' | sort -u | tr '\n' ' ')"
+got="$("$LUA" "$bmcli" __complete node boot | grep -vx 'sbc\|[1-4]\|all' | sort | tr '\n' ' ')"
+if [ -n "$want" ] && [ "$got" = "$want" ]; then ok; else fail "got '$got', image list '$want'"; fi
 complete "sbc 1 2 3 4 all " bmcli node boot netgrub
 complete "sbc 1 2 3 4 all " bmcli n b 2 rescue.usbboot.bin
 complete "RK1 CM4 CM5 " bmcli node boot sbc
-complete "netgrub 1 2 3 4 all " bmcli node boot sbc RK1
+complete "netgrub storage-gadget test/try 1 2 3 4 all " bmcli node boot sbc RK1
 complete "netgrub rescue 1 2 3 4 all " bmcli node boot sbc cm4 2
 complete "1 2 3 4 all " bmcli node boot sbc RK1 netgrub
-complete "sbc netgrub rescue 1 2 3 4 all " Node boot
+complete "sbc netgrub rescue storage-gadget test/try 1 2 3 4 all " Node boot
 for f in /mmc/RK1/netgrub.usbboot.bin /mmc/RK1/storage-gadget.usbboot.bin /opt/bmcli/lib/CM4/rescue.usbboot.bin \
-    /mmc/CM4/netgrub.usbboot.bin; do
+    /mmc/CM4/netgrub.usbboot.bin /mmc/RK1/test/try.usbboot.bin; do
   mock file "$f" ""
 done
 complete "list ls " bmcli image
+complete "list ls " bmcli img
+complete "sbc kind " bmcli img list
 complete "sbc kind " bmcli image list
 complete "RK1 CM4 CM5 " bmcli image list sbc
 complete "img tar usbboot " bmcli i l kind

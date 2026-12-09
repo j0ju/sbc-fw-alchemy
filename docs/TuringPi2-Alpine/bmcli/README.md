@@ -54,8 +54,9 @@ bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
 bmcli board restore             # apply saved state, see below
 bmcli board sync                # en lines and power LED from the actual state, state saved
-bmcli image                     # the images below /mmc/<SBC>, see Images
+bmcli image                     # the images below /mmc/<SBC>, see Images (alias: img)
 bmcli image list sbc RK1 kind img
+bmcli img list -v               # with the full path
 bmcli -n node power off all     # dry run, prints what it would do
 bmcli -t node power on 2        # with timing
 bmcli -v board                  # with rail, en, latch shadow, LED, line errors
@@ -438,9 +439,14 @@ kind usbboot` shows them), then releases the node's USB (v2.4: mux off)
 and returns, the node stays on. Without `sbc` the SBC is the type of the
 USB boot device the node presents (RK1, CM4, CM5); with it the image has
 to exist for that SBC before anything is switched, and a node presenting
-another type is switched off again. IMG may carry `.usbboot.bin` and be
-abbreviated if unique; `storage-gadget` is refused (that is `msd`).
-Completion offers the image names found (of the SBC, after `sbc SBC`).
+another type is switched off again. IMG is the name in the SBC dir, an
+image in a subfolder with it (`test/try`, no `..`). It may carry `.usbboot.bin` and be
+abbreviated if unique (`s` is taken by `sbc`). Every `*.usbboot.bin` boots,
+`storage-gadget` too: then without what `msd start` adds (waiting for the
+disks, the msd mark that status, `msd stop` and the v2.4 USB checks go by),
+and on v2.4 the node's USB is released after the load, so its disks go.
+Completion offers the images `image list kind usbboot` shows (of the SBC,
+after `sbc SBC`), read when you press tab.
 
 #### Network boot: `boot netgrub`
 
@@ -471,27 +477,32 @@ switches the node off again.
 
 ### Images: `image list`
 
-`image [list|ls] [sbc SBC] [kind KIND]` lists the image files below
-`/mmc/SBC/`, then the image's `/opt/bmcli/lib/SBC/` (SBC: `RK1`, `CM4`,
-`CM5`, any case; without `sbc` all of them). The kind comes from the name:
+`image|img [list|ls] [-v] [sbc SBC] [kind KIND]` lists the image files below
+`/mmc/SBC/`, then the image's `/opt/bmcli/lib/SBC/`, subfolders included
+(SBC: `RK1`, `CM4`, `CM5`, any case; without `sbc` all of them). The kind comes from the name:
 
 | kind | name | what |
 |---|---|---|
 | `img` | `NAME.img`, compressed `NAME.img.xz`, ... | a disk image |
 | `tar` | `NAME.tar`, `NAME.tar.gz`, `NAME.tgz`, ... | a rootfs tarball |
-| `usbboot` | `NAME.usbboot.bin` | a USB boot image (`msd`, `node boot`) |
+| `usbboot` | `NAME.usbboot.bin` (lower case, as `msd` and `boot` look them up) | a USB boot image (`msd`, `node boot`) |
 
 Compressors by suffix: `gz`, `xz`, `zst`/`zstd`, `bz2`, `lz4`, `lzma` (tar
 also `tgz`, `txz`, `tzst`, `tbz`/`tbz2`). Other files are left out. A
 `usbboot` image in `/opt/bmcli/lib` that `/mmc` has too is not used, it is
-marked `(shadowed)`. Local only, not in the REST API.
+marked `(shadowed)`. NAME is the path in the SBC dir (`test/try.usbboot.bin`);
+`-v` (before `image` or after `list`) adds the full path. None there:
+`no images found in /mmc` (`/mmc/SBC` with `sbc`). Local only, not in the REST API.
 
 ```
 # bmcli image list sbc RK1
-SBC  KIND     COMP     SIZE  PATH
-RK1  usbboot  -        3.1M  /mmc/RK1/netgrub.usbboot.bin
-RK1  usbboot  -         11M  /mmc/RK1/storage-gadget.usbboot.bin
-RK1  img      xz       492K  /mmc/RK1/uboot.mmcblk0.img.xz
+SBC  KIND     COMP     SIZE  NAME
+RK1  usbboot  -        3.1M  netgrub.usbboot.bin
+RK1  usbboot  -         11M  storage-gadget.usbboot.bin
+RK1  img      xz       492K  uboot.mmcblk0.img.xz
+# bmcli img list sbc RK1 kind img -v
+SBC  KIND     COMP     SIZE  NAME  PATH
+RK1  img      xz       492K  uboot.mmcblk0.img.xz  /mmc/RK1/uboot.mmcblk0.img.xz
 ```
 
 ### What is in a slot: `inventory`

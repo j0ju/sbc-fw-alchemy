@@ -9,6 +9,13 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 - Run `tests/run.sh` (mock, needs `lua5.4`, `luac5.4`) after every change,
   before touching hardware. New hardware behaviour goes into `hal/mock.lua`
   first, so the tests cover it.
+- Run the tests as a normal user with `lua5.4-posix` and `lua5.4-cjson`
+  (else the syslog, API and lock tests are skipped); as root four client
+  tests fail (root writes the files they make unwritable). No lua on the
+  build host: `docker run --rm -v $PWD:/r:ro alpine:latest sh -c 'apk add
+  -q lua5.4 lua5.4-posix lua5.4-cjson bash; adduser -D t; su t -c "sh
+  /r/images/turingpi2-alpine.Dockerfile.d/bmcli/tests/run.sh"'` from the
+  repo top (the tests use files outside the bmcli dir).
 - Never start, restart or re-enable bmcd: it fights bmcli over the lines.
 - No lab details (addresses, host names, wiring of the test setup) in files
   of this repo.
@@ -147,10 +154,13 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   `ops:usbboot_image()`; the gadget's old name `/mmc/TP2/<type>.storage-
   gadget.usbboot.bin` (and in `/opt/bmcli/lib`) still found with a warning.
 - `node boot [sbc SBC] IMG NODES` (user, 12/2026, was `boot netgrub`): any
-  `<dir>/<SBC>/IMG.usbboot.bin` but the storage gadget; `ops:boot(n,
+  `<dir>/<SBC>/IMG.usbboot.bin`, no exemptions (user: the storage gadget
+  too, knowing it is weaker than msd: no disk wait, no msd mark, v2.4
+  releases the USB); `ops:boot(n,
   name, sbc)`, sbc given: image checked for it first, another type
   presented = error (`off`, node off again). IMG word: exact name of
-  `ops.usbboot_names()` > `sbc` keyword > unique abbreviation > as given
+  `ops.usbboot_names()` (= `image list kind usbboot`, one source:
+  `ops.image_list()`; `.usbboot.bin` exact case) > `sbc` keyword > unique abbreviation > as given
   (name checked `^[%w][%w._+-]*$`: it goes into paths). `node boot` is a
   function now, completion via `node.COMPLETE.boot` (reads the files with
   the config's HAL, `complete_hal()`).
