@@ -527,8 +527,9 @@ stop`), also after a failure once it was switched; with `-k`
   (`bmcli image list kind img`), as `SBC/NAME` (NAME as the list shows it,
   subfolders included) or NAME alone (the node's type first, else the only
   SBC that has it). Exact names only, no abbreviation. A compressed image is
-  unpacked while it is written (`xzcat < IMG | dd of=/dev/nodeN/DEV bs=1M
-  conv=fsync`; `zcat`, `bzcat`, `lzcat` of busybox, `zstdcat` of zstd;
+  unpacked while it is written (`xzcat < IMG | dd of=/dev/nodeN/DEV bs=4M
+  iflag=fullblock oflag=direct conv=fsync`: direct I/O, no page cache on
+  the BMC; `zcat`, `bzcat`, `lzcat` of busybox, `zstdcat` of zstd;
   `.lz4` needs the lz4 package), an uncompressed one by
   `dd` alone; then `partx -u` on the disk's BMC device (`/dev/sdX`), if
   that fails `partx -d` and `partx -a`, so the kernel knows the new

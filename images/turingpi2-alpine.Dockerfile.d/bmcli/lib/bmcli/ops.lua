@@ -1896,8 +1896,11 @@ function ops:flash_write(n, image, dev, opts)
   local be = busy(self, "flash", disk)
   if be then return nil, be end
   -- the image is the first command's stdin: its read position is the
-  -- progress
-  local dd = { "dd", "of=" .. disk.link, "bs=1M", "conv=fsync" }
+  -- progress. O_DIRECT: no page cache on the 116 MB BMC, the bytes written
+  -- are on the disk; fullblock: whole 4M blocks from the pipe (a short read
+  -- would make busybox dd drop O_DIRECT; it does so for a last block that
+  -- is no multiple of 512 bytes, tested 1.37); 4M: fewer synchronous writes
+  local dd = { "dd", "of=" .. disk.link, "bs=4M", "iflag=fullblock", "oflag=direct", "conv=fsync" }
   local cmds = x.comp == "" and { dd } or { { DECOMPRESS[x.comp] or x.comp }, dd }
   self:event("flash: node%d %s (%s) <- %s", n, disk.link, disk.dev, x.path)
   local r = { node = n, dev = dev, link = disk.link, image = x.sbc .. "/" .. x.name, path = x.path, sbc = x.sbc,

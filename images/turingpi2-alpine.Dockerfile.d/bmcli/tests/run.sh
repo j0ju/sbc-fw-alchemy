@@ -1623,7 +1623,7 @@ node power off all'
   # a NAME both SBCs have: the node's type
   run 0 node flash image armbian.img.xz dev mmcblk0 1
   expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0"
-  if mock log | grep -qxF "pipe xzcat < /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"; then ok; else
+  if mock log | grep -qxF "pipe xzcat < /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=4M iflag=fullblock oflag=direct conv=fsync"; then ok; else
     current="flash: xz into dd"; fail "$(mock log)"; fi
   if mock log | grep -qxF "pipe partx -u /dev/sda"; then ok; else
     current="flash: partitions updated"; fail "$(mock log)"; fi
@@ -1643,11 +1643,11 @@ node power off all'
   mock clear
   run 0 node fl im RK1/sub/raw.img d mmcblk0 1
   expect "node1: RK1/sub/raw.img written to /dev/node1/mmcblk0"
-  if mock log | grep -qxF "pipe dd of=/dev/node1/mmcblk0 bs=1M conv=fsync < /mmc/RK1/sub/raw.img"; then ok; else
+  if mock log | grep -qxF "pipe dd of=/dev/node1/mmcblk0 bs=4M iflag=fullblock oflag=direct conv=fsync < /mmc/RK1/sub/raw.img"; then ok; else
     current="flash: uncompressed by dd"; fail "$(mock log)"; fi
   mock clear
   run 0 -n node flash image RK1/armbian.img.xz dev mmcblk0 1
-  expect "would: xzcat < /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"
+  expect "would: xzcat < /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=4M iflag=fullblock oflag=direct conv=fsync"
   expect "(dry run)"
   expect_changes 0
   # no terminal: no progress bar

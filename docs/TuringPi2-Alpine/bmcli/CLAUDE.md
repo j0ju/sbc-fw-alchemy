@@ -237,6 +237,11 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   position from `/proc/PID/fdinfo/0`, written bytes from the disk's sysfs
   stat, rc file); `ops:flash_wait` polls every second, `ctx.progress` (cli:
   only on a tty / BMCLI_PROGRESS) draws the bar. Mock: `/mock/spawn_ms`.
+  dd with `bs=4M iflag=fullblock oflag=direct conv=fsync` (user, 12/2026):
+  busybox 1.37 dd on a 512 byte block device (loop): images 50 MiB, +512,
+  not a multiple of 512 all identical (it writes a short last block without
+  O_DIRECT); without fullblock the pipe's short reads make it drop O_DIRECT
+  early. Throughput on the BMC with direct I/O not measured yet.
   Open:
   `wipefs`/`partx` from util-linux (in the image via 110_add_packages).
   After the write `partx -u /dev/sdX`, failing that `partx -d` + `partx
