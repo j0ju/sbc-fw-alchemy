@@ -1571,31 +1571,47 @@ node power off all'
   mock file /mmc/RK1/sub/raw.img yyyy
   mock file /mmc/CM4/armbian.img.xz zzzz
   run 1 node flash dev mmcblk0 1
-  expect "flash: give image (flash image IMAGE dev DEV NODES)"
+  expect "flash: give image (flash [-k] image IMAGE dev DEV NODES)"
   run 1 node flash image RK1/armbian.img.xz 1
   expect "flash: give dev"
   run 1 node flash image RK1/armbian.img.xz dev mmcblk0
   expect "flash: give the nodes"
   run 1 node flash image RK1/armbian.img.xz dev mmcblk0 bogus 1
-  expect "flash: unexpected 'bogus', expected image, dev or nodes"
+  expect "flash: unexpected 'bogus', expected image, dev, -k or nodes"
   run 1 node erase dev mmcblk0 image x 1
-  expect "erase: unexpected 'image', expected dev or nodes"
+  expect "erase: unexpected 'image', expected dev, -k or nodes"
   run 1 node erase 1 dev
   expect "erase: dev needs a value"
-  # not in msd: no /dev/node1/mmcblk0
-  run 2 node flash image RK1/armbian.img.xz dev mmcblk0 1
-  expect "flash: /dev/node1/mmcblk0 does not exist (node1 in msd? bmcli node msd start 1"
-  run 2 node erase dev mmcblk0 1
-  expect "erase: /dev/node1/mmcblk0 does not exist"
-  run 0 node msd 1
+  # an image that is not there: refused before the node is touched
+  mock clear
+  run 2 node flash image RK1/nosuch.img dev mmcblk0 1
+  expect "flash: no image 'RK1/nosuch.img'"
+  expect_changes 0
+  # dry run of a node not in msd: what msd and the write would do
+  run 0 -n node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "would: gpioset"
+  expect "would: xzcat < /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0"
+  expect "would: gpioset -t0 node1-rpiboot=0"
+  expect "(node off again) (dry run)"
+  run 0 -n -k node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "(put into msd, kept) (dry run)"
+  expect_changes 0
+  # not in msd: put into msd first; the disk not there then: refused, the
+  # node off again; -k: it stays in msd
+  run 2 node flash image RK1/armbian.img.xz dev nvme0n1 1
+  expect "flash: /dev/node1/nvme0n1 does not exist, node1 in msd has: mmcblk0 (node1 off again)"
+  run 0 node 1
+  expect "node1 off"
+  run 2 node flash -k image RK1/armbian.img.xz dev nvme0n1 1
+  expect "flash: /dev/node1/nvme0n1 does not exist, node1 in msd has: mmcblk0"
+  expect_not "off again"
   run 0 node
   expect "/dev/node1/mmcblk0"
+  expect_file "$BMCLI_STATE_CACHE" "node1_disks=mmcblk0:31.3GB"
   run 2 node flash image RK1/nosuch.img dev mmcblk0 1
   expect "flash: no image 'RK1/nosuch.img' (there: RK1/armbian.img.xz, RK1/sub/raw.img, CM4/armbian.img.xz)"
   run 2 node flash image CM4/armbian.img.xz dev mmcblk0 1
   expect "flash: CM4/armbian.img.xz is a CM4 image, node1 is a RK1"
-  run 2 node flash image RK1/armbian.img.xz dev nvme0n1 1
-  expect "flash: /dev/node1/nvme0n1 does not exist"
   run 1 node erase dev ../x 1
   expect "erase: invalid disk name '../x'"
   # no abbreviation of the image: it overwrites a disk
@@ -1605,20 +1621,51 @@ node power off all'
   # a NAME both SBCs have: the node's type
   run 0 node flash image armbian.img.xz dev mmcblk0 1
   expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0"
-  if mock log | grep -qxF "pipe xzcat /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"; then ok; else
+  if mock log | grep -qxF "pipe xzcat < /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"; then ok; else
     current="flash: xz into dd"; fail "$(mock log)"; fi
-  if mock log | grep -qxF "pipe blockdev --rereadpt /dev/node1/mmcblk0"; then ok; else
-    current="flash: partitions read again"; fail "$(mock log)"; fi
+  if mock log | grep -qxF "pipe partx -u /dev/sda"; then ok; else
+    current="flash: partitions updated"; fail "$(mock log)"; fi
+  # partx -u fails: partitions removed and added again; that failing too:
+  # a warning, the image is written
+  mock clear
+  mock file /mock/pipe_fail "partx -u"
+  run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  mock log > "$tmp/out"
+  expect "pipe partx -d /dev/sda"
+  expect "pipe partx -a /dev/sda"
+  mock file /mock/pipe_fail "partx"
+  run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "W: node1: partx -d /dev/sda failed (exit 1): simulated failure"
+  expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0"
+  mock file /mock/pipe_fail ""
   mock clear
   run 0 node fl im RK1/sub/raw.img d mmcblk0 1
   expect "node1: RK1/sub/raw.img written to /dev/node1/mmcblk0"
-  if mock log | grep -qxF "pipe dd if=/mmc/RK1/sub/raw.img of=/dev/node1/mmcblk0 bs=1M conv=fsync"; then ok; else
+  if mock log | grep -qxF "pipe dd of=/dev/node1/mmcblk0 bs=1M conv=fsync < /mmc/RK1/sub/raw.img"; then ok; else
     current="flash: uncompressed by dd"; fail "$(mock log)"; fi
   mock clear
   run 0 -n node flash image RK1/armbian.img.xz dev mmcblk0 1
-  expect "would: xzcat /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"
+  expect "would: xzcat < /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"
   expect "(dry run)"
   expect_changes 0
+  # no terminal: no progress bar
+  run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect_not "ETA"
+  # progress on a terminal (BMCLI_PROGRESS=1): the image read as a bar,
+  # written, throughput now and on average; the mock pipeline runs 3 s,
+  # reads 100000 bytes, writes 200000
+  mock file /mmc/RK1/armbian.img.xz "$(printf '%0100000d' 0)"
+  mock file /mock/spawn_ms 3000
+  BMCLI_PROGRESS=1 run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "node1 [------------------------]   0% 0.0 MB written, - now, - avg, ETA -"
+  expect "node1 [########----------------]  33% 0.1 MB written, 0.1 MB/s now, 0.1 MB/s avg, ETA 0:02"
+  expect "node1 [########################] 100% 0.2 MB written, 0.1 MB/s now, 0.1 MB/s avg, took 0:03"
+  expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0"
+  expect "N: flash: node1 /dev/node1/mmcblk0 written, 3.0 seconds, 0.2 MB, 0.1 MB/s"
+  BMCLI_PROGRESS=0 run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect_not "ETA"
+  mock file /mock/spawn_ms ""
+  mock file /mmc/RK1/armbian.img.xz xxxx
   mock file /mock/pipe_fail "dd of="
   run 2 node flash image RK1/armbian.img.xz dev mmcblk0 1
   expect "flash /dev/node1/mmcblk0 failed (exit 1): simulated failure"
@@ -1641,13 +1688,36 @@ node power off all'
   expect "pipe wipefs -af /dev/node1/mmcblk0"
   expect "pipe dd if=/dev/zero of=/dev/node1/mmcblk0 bs=512 count=32 conv=fsync"
   expect "pipe dd if=/dev/zero of=/dev/node1/mmcblk0 bs=512 count=32 seek=61071328 conv=fsync"
+  expect "pipe partx -u /dev/sda"
   current="erase: partitions first"
-  if mock log | head -1 | grep -qxF "pipe wipefs -af /dev/sda1"; then ok; else fail "$(mock log)"; fi
+  if mock log | grep '^pipe' | head -1 | grep -qxF "pipe wipefs -af /dev/sda1"; then ok; else fail "$(mock log)"; fi
   mock file /sys/block/sda/sda1/partition ""
   mock file /sys/block/sda/sda2/partition ""
   run 0 node msd stop 1
-  run 2 node erase dev mmcblk0 1
-  expect "erase: /dev/node1/mmcblk0 does not exist"
+  # off: put into msd, -k (before the object too, --keep-msd): kept in msd
+  run 0 -k node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0 (put into msd, kept)"
+  run 0 node msd
+  expect "node1 on"
+  run 0 node flash --keep-msd image RK1/armbian.img.xz dev mmcblk0 1
+  expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0 (kept in msd)"
+  # in msd before: off after as well
+  run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0 (node off again)"
+  run 0 node 1
+  expect "node1 off"
+  # refused before anything was switched: the node as it was
+  run 0 node power on 1
+  run 1 node erase dev ../x 1
+  run 0 node 1
+  expect "node1 on"
+  run 0 node power off 1
+  # an empty slot: msd fails, nothing written
+  mock clear
+  run 2 node erase dev mmcblk0 2
+  expect "erase: node2 into msd: node2: no USB boot device"
+  if mock log | grep -q "^pipe"; then current="erase: empty slot"; fail "$(mock log)"; else ok; fi
+  run 0 node msd stop 2
   for f in /mmc/RK1/armbian.img.xz /mmc/RK1/sub/raw.img /mmc/CM4/armbian.img.xz; do mock file "$f" ""; done
 
   #--- node status: USB and msd view; -v adds rail, en (v2.5: latch)

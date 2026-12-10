@@ -78,18 +78,26 @@ local USAGE_NODE = [[
                               v2.4: its USB released, the disks go). v2.4:
                               one node at a time, fails if another node is
                               in msd; a node in msd is switched off first
-  @@@@ flash image IMAGE dev DEV NODES
-                              write IMAGE to the disk DEV of a node in msd,
-                              through /dev/nodeN/DEV (DEV: the node's name of
+  @@@@ flash [-k] image IMAGE dev DEV NODES
+                              write IMAGE to the disk DEV of a node in msd
+                              (a node not in msd is put into it first, as
+                              msd start does), through /dev/nodeN/DEV; then
+                              the node is off again (msd stop), with -k
+                              (--keep-msd) it stays in msd (DEV: the node's name of
                               the disk, eg. mmcblk0, nvme0n1, sda, as msd and
                               inventory show it). IMAGE: SBC/NAME or NAME of
                               bmcli image list kind img (exact, a NAME of the
                               node's type first); .gz, .xz, .zst, .bz2, .lz4,
                               .lzma are unpacked while written. Fails if the
-                              image or /dev/nodeN/DEV does not exist, the
+                              image or, with the node in msd,
+                              /dev/nodeN/DEV does not exist, the
                               image is of another type than the node, a
-                              partition of the disk is mounted on the BMC
-  @@@@ erase dev DEV NODES    wipe the disk DEV of a node in msd, through
+                              partition of the disk is mounted on the BMC.
+                              On a terminal (BMCLI_PROGRESS) a progress bar
+                              of the image read, bytes written, throughput
+                              now and on average, the time left
+  @@@@ erase dev DEV NODES    wipe the disk DEV of a node in msd (put into
+                              it first, as flash), through
                               /dev/nodeN/DEV: wipefs -af on each partition,
                               then on the disk, then 16 KiB of zeroes at its
                               start and its end; fails as flash does
@@ -210,7 +218,7 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              (default local0.notice); in the config file: log_level=,
              syslog=, syslog_socket=, syslog_facility=]]
 
-local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing] [-L|--local]"
+local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing] [-L|--local] [-k|--keep-msd]"
 
 -- multicall: called by this name, bmcli works on that subtree only
 M.MULTICALL = { Node = "node" }
@@ -680,15 +688,21 @@ end
 -- nodes; returns { image =, dev = } | nil, err
 local DISK_WORDS = { flash = { "image", "dev" }, erase = { "dev" } }
 local function disk_args(argv, i, ctx, action)
-  local words, v = DISK_WORDS[action], {}
+  local words, v = DISK_WORDS[action], { keep = ctx.keep_msd }
   while argv[i] do
-    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
-    if e then return nil, e end
+    local ok, e
+    if argv[i] == "-k" or argv[i] == "--keep-msd" then
+      v.keep, ok = true, true
+    else
+      ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
+      if e then return nil, e end
+    end
     if not ok then
       local w, me = CLI.match(words, argv[i])
       if me then return nil, me end
       if not w then
-        return err(string.format("%s: unexpected '%s', expected %s or nodes", action, argv[i], table.concat(words, ", ")))
+        return err(string.format("%s: unexpected '%s', expected %s, -k or nodes", action, argv[i],
+          table.concat(words, ", ")))
       end
       if argv[i + 1] == nil then return err(string.format("%s: %s needs a value", action, w)) end
       if v[w] and v[w] ~= argv[i + 1] then return err(string.format("%s: %s given twice", action, w)) end
@@ -700,20 +714,72 @@ local function disk_args(argv, i, ctx, action)
   for _, w in ipairs(words) do
     if not v[w] then
       return err(string.format("%s: give %s (%s)", action, w,
-        action == "flash" and "flash image IMAGE dev DEV NODES" or "erase dev DEV NODES"))
+        action == "flash" and "flash [-k] image IMAGE dev DEV NODES" or "erase dev DEV NODES"))
     end
   end
   return v
 end
 
+-- bytes as MB below 1 GB, else GB (decimal, as the disk sizes)
+local function mb_gb(b)
+  if not b then return "?" end
+  if b < 1e9 then return string.format("%.1f MB", b / 1e6) end
+  return string.format("%.2f GB", b / 1e9)
+end
+
+local function rate(b)
+  if not b then return "-" end
+  return string.format("%.1f MB/s", b / 1e6)
+end
+
+local function mmss(s)
+  if not s then return "-" end
+  if s >= 3600 then return string.format("%d:%02d:%02d", s // 3600, s % 3600 // 60, s % 60) end
+  return string.format("%d:%02d", s // 60, s % 60)
+end
+
+-- flash progress on a terminal (as the other progress: stdout a tty, or
+-- BMCLI_PROGRESS=1; 0 never): one line, rewritten every second, a bar of
+-- the image read, the bytes written to the disk, the throughput now (the
+-- last seconds) and on average, the time left; nil if not shown
+local function flash_progress()
+  local want = os.getenv("BMCLI_PROGRESS")
+  if want == "0" or (want ~= "1" and not os.execute("test -t 1")) then return nil end
+  local W = 24
+  return function(p)
+    local bar
+    if p.percent then
+      local full = math.floor(p.percent * W / 100 + 0.5)
+      bar = string.format("[%s%s] %3d%%", string.rep("#", full), string.rep("-", W - full), math.floor(p.percent))
+    else
+      bar = string.format("[%s]  ?%%", string.rep("?", W))
+    end
+    local line = string.format("node%d %s %s written, %s now, %s avg, %s %s", p.node, bar,
+      mb_gb(p.written or p.pos), rate(p.rate), rate(p.avg), p.done and "took" or "ETA",
+      p.done and mmss(p.elapsed_ms // 1000) or mmss(p.eta_s))
+    io.stdout:write("\r", line, "\27[K", p.done and "\n" or "")
+    io.stdout:flush()
+  end
+end
+
+-- what happened to the node around flash/erase
+local function msd_note(r)
+  if r.msd_stopped then return " (node off again)" end
+  if r.msd_started then return " (put into msd, kept)" end
+  return " (kept in msd)"
+end
+
 local function flash(argv, i, ctx)
   local v, e = disk_args(argv, i, ctx, "flash")
   if not v then return nil, e end
-  return done(ctx.actions.flash(ctx, request(ctx, { image = v.image, dev = v.dev }), function(r)
-    local line = string.format("node%d: %s written to %s%s", r.node, r.image, r.link, r.dry and " (dry run)" or "")
+  if not ctx.dry then ctx.progress = flash_progress() end
+  return done(ctx.actions.flash(ctx, request(ctx, { image = v.image, dev = v.dev, keep_msd = v.keep }), function(r)
+    local line = string.format("node%d: %s written to %s%s%s", r.node, r.image, r.link, msd_note(r),
+      r.dry and " (dry run)" or "")
     if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
     out("%s", line)
     info(ctx, "node%d: %s (%s)", r.node, r.path, r.comp ~= "" and r.comp or "uncompressed")
+    if r.warning then ctx.log:warning("node%d: %s", r.node, r.warning) end
   end))
 end
 
@@ -727,6 +793,7 @@ local function erase(argv, i, ctx)
       r.bytes // 1024, r.dry and " (dry run)" or "")
     if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
     out("%s", line)
+    if r.warning then ctx.log:warning("node%d: %s", r.node, r.warning) end
   end))
 end
 
@@ -1549,6 +1616,7 @@ function M.main(argv, prog)
     elseif #rest == 0 and (a == "-v" or a == "--verbose") then ctx.verbose = true
     elseif #rest == 0 and (a == "-t" or a == "--timing") then ctx.timing = true
     elseif #rest == 0 and (a == "-L" or a == "--local") then ctx.local_only = true
+    elseif #rest == 0 and (a == "-k" or a == "--keep-msd") then ctx.keep_msd = true
     elseif #rest == 0 and (a == "-h" or a == "--help" or a == "-") then rest[#rest + 1] = "help"
     elseif #rest == 0 and a:find("^%-") then return nil, { errmsg = "unknown option '" .. a .. "'", exitcode = 1 }
     else rest[#rest + 1] = a end

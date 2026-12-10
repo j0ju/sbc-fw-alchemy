@@ -218,20 +218,33 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   (`ops:wait_links`). `gone` errors of msd forget the stale keys.
 - `node flash image IMAGE dev DEV NODES`, `node erase dev DEV NODES` (user,
   12/2026; not tested on hardware): `ops:flash`, `ops:erase`,
-  `ops:node_disk` (`/dev/nodeN/DEV` must exist and resolve to a disk of
-  node N in `msd_status`), `ops:flash_image` (kind img, `SBC/NAME` or NAME,
+  `ops:node_disk` (a node not in msd is put into it by `ops:msd`, user
+  12/2026: refuse only if the link is missing then; after it the node is
+  off again by `ops:disk_done` (msd stop; failures too, but not errors
+  marked `untouched`: refused before switching), `-k`/`--keep-msd` keeps
+  it in msd (user, 12/2026); then
+  `/dev/nodeN/DEV` must exist and resolve to a disk of node N in
+  `msd_status`; the image is checked before msd), `ops:flash_image` (kind img, `SBC/NAME` or NAME,
   exact). Writes go through `hal.pipe` (linux: `set -o pipefail; a | b`;
   dryrun prints; mock logs `pipe ...`, `/mock/pipe_fail` makes one fail).
   Erase per the user: `wipefs -af` partitions, then the disk, then
   `ops.ERASE_BYTES` (16 KiB) zeroes at start and end. Mock: `mockctl.lua
   mdev 1` simulates the hook's links. Completion: `node.VALUES.image|dev`
   are functions (M.complete calls them). Not in the API (long running,
-  synchronous). Open: progress while writing (dd's output only at the end),
-  `wipefs`/`blockdev` from util-linux (in the image via 110_add_packages).
-  Shell fragments of hal.pipe: `set -exu -o pipefail` in a subshell
-  (user, 12/2026; -e would end the shell before run's `@rc`); not hal's
-  internal `run` of readers (gpioget, readlink, find): the -x trace would
-  mix into the output they parse.
+  synchronous). Progress (user, 12/2026): `hal.spawn` (the pipeline as a
+  child of io.popen, not an `&` job, so Ctrl-C reaches it; the first command
+  writes its pid, its stdin is the image) + `hal.spawn_status` (stdin
+  position from `/proc/PID/fdinfo/0`, written bytes from the disk's sysfs
+  stat, rc file); `ops:flash_wait` polls every second, `ctx.progress` (cli:
+  only on a tty / BMCLI_PROGRESS) draws the bar. Mock: `/mock/spawn_ms`.
+  Open:
+  `wipefs`/`partx` from util-linux (in the image via 110_add_packages).
+  After the write `partx -u /dev/sdX`, failing that `partx -d` + `partx
+  -a` (erase: -d only); a warning if that fails (user, 12/2026). Shell
+  fragments of hal.pipe/hal.spawn: `set -exu -o pipefail` in a subshell
+  (user, 12/2026; -e would end the shell before run's `@rc` / the rc
+  file); not hal's internal `run` of readers (gpioget, readlink, find):
+  the -x trace would mix into the output they parse.
   Decompressors: busybox `zcat`, `xzcat`, `bzcat`, `lzcat` (Alpine's
   busybox has no `xz` applet), `zstdcat` (package zstd, added in 150),
   `lz4cat` not in the image.

@@ -291,20 +291,28 @@ end
 
 -- one node after the other through fn(n), stops at the first error:
 -- { nodes = { r } }
+-- a node not in msd is put into it (ops:node_disk): LEDs and en lines
+-- synced after
 local function disk_switch(ctx, list, fn, each)
   local res = { nodes = {} }
+  local function synced(e)
+    if not ctx.dry then ctx.ops:sync() end
+    return res, e
+  end
   for _, n in ipairs(list) do
     local r, e = fn(n)
-    if not r then return res, e end
+    if not r then return synced(e) end
     r.dry = ctx.dry or nil
     res.nodes[#res.nodes + 1] = r
     if each then each(r) end
   end
-  return res
+  return synced(nil)
 end
 
 -- req.image (image list name: SBC/NAME or NAME), req.dev (the disk as the
--- node names it, /dev/nodeN/DEV): writes the image to it
+-- node names it, /dev/nodeN/DEV): writes the image to it; ctx.progress(p):
+-- called about every second while writing (ops:flash_wait); then the node
+-- is off again (msd stop) unless req.keep_msd
 -- { nodes = { { node, dev, link, image, path, sbc, comp, size, ms } } }
 function A.flash(ctx, req, each)
   if type(req.image) ~= "string" or req.image == "" then return err("flash: give the image: image IMAGE") end
@@ -312,7 +320,9 @@ function A.flash(ctx, req, each)
   local list, le = nodes_given(ctx, req, "flash")
   if not list then return nil, le end
   return locked(ctx, "node flash image " .. req.image .. " dev " .. req.dev .. " " .. ids(list), function()
-    return disk_switch(ctx, list, function(n) return ctx.ops:flash(n, req.image, req.dev) end, each)
+    return disk_switch(ctx, list, function(n)
+      return ctx.ops:flash(n, req.image, req.dev, { progress = ctx.progress, keep_msd = req.keep_msd })
+    end, each)
   end)
 end
 

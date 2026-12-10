@@ -168,10 +168,10 @@ function hal.exec(argv)
   return run(table.concat(q, " "))
 end
 
--- the shell options of the fragments hal.pipe runs (user, 12/2026): exit
--- on an error, trace (to stderr, part of the output), unset variables are
--- errors, a pipeline fails with any of its commands (busybox ash has
--- pipefail too)
+-- the shell options of the fragments hal.pipe and hal.spawn run (user,
+-- 12/2026): exit on an error, trace (to stderr, part of the output),
+-- unset variables are errors, a pipeline fails with any of its commands
+-- (busybox ash has pipefail too)
 local SET = "set -exu -o pipefail; "
 
 -- runs a pipeline: cmds a list of argv tables, the first one's stdout
@@ -186,6 +186,70 @@ function hal.pipe(cmds)
   end
   -- a subshell: set -e must not end the shell before run's "echo @rc"
   return run("(" .. SET .. table.concat(parts, " | ") .. ")")
+end
+
+-- the sectors written of a block device's sysfs stat file (7th field)
+local function stat_written(path)
+  local f = path and io.open(path, "rb")
+  if not f then return nil end
+  local s = f:read("*a") or ""
+  f:close()
+  local n = 0
+  for v in s:gmatch("%d+") do
+    n = n + 1
+    if n == 7 then return tonumber(v) * 512 end
+  end
+  return nil
+end
+
+-- starts a pipeline (as hal.pipe) without waiting for it; opts.input: the
+-- first command's stdin (a file), opts.dir: a dir for its files (pid, rc,
+-- output), opts.stat: a block device's sysfs stat file. Not an "&" job: a
+-- child of io.popen, so Ctrl-C (the process group) stops it too. Returns a
+-- handle for spawn_status | nil, err
+function hal.spawn(cmds, opts)
+  local d = opts.dir
+  local ok, err = hal.mkdir_p(d)
+  if not ok then return nil, err end
+  for _, f in ipairs({ "pid", "rc", "rc.tmp", "out" }) do os.remove(d .. "/" .. f) end
+  local parts = {}
+  for i, argv in ipairs(cmds) do
+    local q = {}
+    for j, a in ipairs(argv) do q[j] = shquote(a) end
+    parts[i] = table.concat(q, " ")
+  end
+  -- the first command writes its pid (its stdin position is the progress)
+  parts[1] = "sh -c 'set -exu; echo $$ > \"$1\"; shift; exec \"$@\"' sh " .. shquote(d .. "/pid") .. " " .. parts[1]
+    .. (opts.input and (" < " .. shquote(opts.input)) or "")
+  -- the pipeline in a subshell with SET; its rc written outside of it
+  local cmd = "((" .. SET .. table.concat(parts, " | ") .. "); echo $? > " .. shquote(d .. "/rc.tmp")
+    .. "; mv " .. shquote(d .. "/rc.tmp") .. " " .. shquote(d .. "/rc") .. ") > " .. shquote(d .. "/out") .. " 2>&1"
+  local p = io.popen(cmd, "r")
+  if not p then return nil, { errmsg = "cannot start: " .. cmd, exitcode = 2 } end
+  return { p = p, dir = d, stat = opts.stat, pos = 0 }
+end
+
+-- the state of a spawned pipeline: { pos (bytes the first command read of
+-- its input), written (bytes written to the stat's device since boot, nil
+-- without), done, rc, out (when done) }
+function hal.spawn_status(h)
+  local r = {}
+  local pid = (hal.read(h.dir .. "/pid") or ""):match("%d+")
+  if pid then
+    local pos = (hal.read("/proc/" .. pid .. "/fdinfo/0") or ""):match("pos:%s*(%d+)")
+    if pos then h.pos = tonumber(pos) end
+  end
+  r.pos = h.pos
+  r.written = stat_written(h.stat)
+  local rc = hal.read(h.dir .. "/rc")
+  if rc then
+    h.p:read("*a")
+    h.p:close()
+    r.done, r.rc, r.out = true, tonumber(rc:match("%d+")) or 255, hal.read(h.dir .. "/out") or ""
+    for _, f in ipairs({ "pid", "rc", "out" }) do os.remove(h.dir .. "/" .. f) end
+    os.remove(h.dir)
+  end
+  return r
 end
 
 -- canonical path (symlinks resolved), nil if it does not exist

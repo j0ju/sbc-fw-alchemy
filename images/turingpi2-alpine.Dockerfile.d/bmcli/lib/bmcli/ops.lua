@@ -1719,25 +1719,43 @@ local DECOMPRESS = { gzip = "zcat", xz = "xzcat", zstd = "zstdcat", bzip2 = "bzc
 ops.ERASE_BYTES = 16 * 1024
 
 -- the disk dev (a name as the node calls it: mmcblk0, nvme0n1, sda) of
--- node n: /dev/nodeN/DEV must exist and be a disk of node n in msd;
--- returns { link, dev (/dev/sdX), name (sdX), size (bytes), node_name },
--- m (msd_status) | nil, err
+-- node n: a node not in msd is put into it first (as msd start: a node
+-- that is on is switched off for that; it stays in msd after), then
+-- /dev/nodeN/DEV must exist and be a disk of node n in msd; returns
+-- { link, dev (/dev/sdX), name (sdX), size (bytes), node_name,
+-- msd_started }, m (msd_status) | nil, err. Dry run, node not in msd: what
+-- msd would do, a disk with the link only (dry = true), m nil
 function ops:node_disk(n, dev, what)
   if type(dev) ~= "string" or not dev:find("^[%w][%w_.-]*$") then
     return nil, { errmsg = string.format("%s: invalid disk name '%s'", what, tostring(dev)), exitcode = 1,
-      kind = "usage" }
+      kind = "usage", untouched = true }
   end
   local link = string.format("/dev/node%d/%s", n, dev)
+  local started
+  if not self:msd_status(n) then
+    self:note("node%d: not in msd, starting it for %s", n, what)
+    local r, e = self:msd(n)
+    if not r then
+      e.errmsg = string.format("%s: node%d into msd: %s", what, n, e.errmsg or "?")
+      -- refused before anything was switched (another node in msd, no USB)
+      if e.kind == "busy" or e.kind == "unsupported" then e.untouched = true end
+      return nil, e
+    end
+    started = true
+    if self.hal.name:find("dryrun") then return { link = link, dev = link, dry = true, msd_started = true } end
+  end
   if not self.hal.exists(link) then
-    local inv = self:inventory_list()[n]
-    return nil, { errmsg = string.format("%s: %s does not exist (node%d in msd? bmcli node msd start %d; "
-      .. "its disks: %s)", what, link, n, n, inv and inv.disks or "no inventory"), exitcode = 2, kind = "notfound" }
+    local m, there = self:msd_status(n), {}
+    for _, d in ipairs(m and m.disks or {}) do there[#there + 1] = d.node_name or d.name end
+    return nil, { errmsg = string.format("%s: %s does not exist, node%d in msd has: %s", what, link, n,
+      #there > 0 and table.concat(there, ", ") or "no disk"), exitcode = 2, kind = "notfound" }
   end
   local real = self.hal.realpath(link)
   local m = self:msd_status(n)
   for _, d in ipairs(m and m.disks or {}) do
     if real and d.dev == real then
-      return { link = link, dev = d.dev, name = d.name, size = d.size, node_name = d.node_name, model = d.model }, m
+      return { link = link, dev = d.dev, name = d.name, size = d.size, node_name = d.node_name, model = d.model,
+        msd_started = started }, m
     end
   end
   return nil, { errmsg = string.format("%s: %s -> %s is no disk of node%d in msd", what, link, tostring(real), n),
@@ -1773,10 +1791,16 @@ local function run_pipe(self, cmds, what)
   end
 end
 
--- the kernel reads the new partition table (best effort: the mdev hook
--- then links the new partitions)
-local function reread(self, disk)
-  self.hal.pipe({ { "blockdev", "--rereadpt", disk.link } })
+-- the kernel's partitions of the disk (its BMC device, /dev/sdX) follow
+-- the new table, so the mdev hook links them: partx -u, failing that
+-- partx -d and (add: after flash, a table to add) partx -a. Returns a
+-- warning (the disk is written anyway) or nil
+local function reread(self, disk, add)
+  if not run_pipe(self, { { "partx", "-u", disk.dev } }, "partx -u " .. disk.dev) then return nil end
+  self:note("%s: partx -u failed, partitions removed%s", disk.dev, add and " and added again" or "")
+  local e = run_pipe(self, { { "partx", "-d", disk.dev } }, "partx -d " .. disk.dev)
+  if not e and add then e = run_pipe(self, { { "partx", "-a", disk.dev } }, "partx -a " .. disk.dev) end
+  return e and e.errmsg or nil
 end
 
 -- an image of kind img for node n: "SBC/NAME" or NAME (relative to the
@@ -1818,13 +1842,47 @@ end
 -- node n in msd, through /dev/nodeN/DEV; compressed images are unpacked on
 -- the fly. Refused: no such image or link, an image of another type than
 -- the node presents, an uncompressed image larger than the disk, a disk
--- mounted on the BMC. Returns { node, dev, link, image, path, sbc, comp,
--- size, ms } | nil, err
-function ops:flash(n, image, dev)
+-- mounted on the BMC. opts.progress(p): called about every second while it
+-- writes (see flash_wait). Returns { node, dev, link, image, path, sbc,
+-- comp, size, written, ms } | nil, err
+function ops:flash(n, image, dev, opts)
+  opts = opts or {}
+  local r, e = self:flash_write(n, image, dev, opts)
+  return self:disk_done(n, opts.keep_msd, r, e)
+end
+
+-- flash and erase end with the node off again (msd stop), unless keep
+-- (-k, --keep-msd): after a failure too, once the node was switched (an
+-- error marked untouched: refused before, the node as it was)
+function ops:disk_done(n, keep, r, e)
+  if keep or (e and e.untouched) then return r, e end
+  local s, se = self:msd_stop(n)
+  if r then
+    r.msd_stopped = s and true or nil
+    if not s then
+      r.warning = (r.warning and (r.warning .. "; ") or "") .. "not switched off: " .. (se and se.errmsg or "?")
+    end
+  elseif e then
+    e.errmsg = (e.errmsg or "?") .. (s and string.format(" (node%d off again)", n)
+      or string.format(" (node%d not switched off: %s)", n, se and se.errmsg or "?"))
+  end
+  return r, e
+end
+
+function ops:flash_write(n, image, dev, opts)
   local t0 = self.hal.now_ms()
+  -- the image there at all, before the node is put into msd (a NAME of
+  -- several SBCs is resolved by the node's type after)
+  local _, pe = self:flash_image(image, nil)
+  if pe and (pe.kind ~= "usage" or not pe.errmsg:find("ambiguous")) then
+    pe.untouched = true
+    return nil, pe
+  end
   local disk, m = self:node_disk(n, dev, "flash")
   if not disk then return nil, m end
-  local ntype = self:usbboot_type(m.drv, m.dev)
+  -- the time of the write, without msd's
+  t0 = self.hal.now_ms()
+  local ntype = m and self:usbboot_type(m.drv, m.dev)
   local x, ie = self:flash_image(image, ntype)
   if not x then return nil, ie end
   if ntype and x.sbc ~= ntype then
@@ -1837,20 +1895,71 @@ function ops:flash(n, image, dev)
   end
   local be = busy(self, "flash", disk)
   if be then return nil, be end
-  local cmds
-  if x.comp == "" then
-    cmds = { { "dd", "if=" .. x.path, "of=" .. disk.link, "bs=1M", "conv=fsync" } }
-  else
-    cmds = { { DECOMPRESS[x.comp] or x.comp, x.path }, { "dd", "of=" .. disk.link, "bs=1M", "conv=fsync" } }
-  end
+  -- the image is the first command's stdin: its read position is the
+  -- progress
+  local dd = { "dd", "of=" .. disk.link, "bs=1M", "conv=fsync" }
+  local cmds = x.comp == "" and { dd } or { { DECOMPRESS[x.comp] or x.comp }, dd }
   self:event("flash: node%d %s (%s) <- %s", n, disk.link, disk.dev, x.path)
-  local fe = run_pipe(self, cmds, "flash " .. disk.link)
-  if fe then return nil, fe end
-  reread(self, disk)
   local r = { node = n, dev = dev, link = disk.link, image = x.sbc .. "/" .. x.name, path = x.path, sbc = x.sbc,
-    comp = x.comp, size = x.size, ms = self.hal.now_ms() - t0 }
-  self:event("flash: node%d %s written, %.1f seconds", n, disk.link, r.ms / 1000)
+    comp = x.comp, size = x.size, msd_started = disk.msd_started }
+  local h, se = self.hal.spawn(cmds, { input = x.path, stat = disk.name and (self.p.block .. "/" .. disk.name .. "/stat"),
+    dir = (os.getenv(self.p.run_env or "") or self.p.run_dir) .. "/flash-node" .. n })
+  if not h then return nil, se end
+  local st = self:flash_wait(h, r, opts.progress)
+  if st.rc ~= 0 then
+    return nil, { errmsg = string.format("flash %s failed (exit %s): %s", disk.link, tostring(st.rc),
+      (st.out or ""):gsub("%s+$", "")), exitcode = 2, kind = "failed" }
+  end
+  r.warning = reread(self, disk, true)
+  r.ms = self.hal.now_ms() - t0
+  self:event("flash: node%d %s written, %.1f seconds%s", n, disk.link, r.ms / 1000,
+    r.written and string.format(", %.1f MB, %.1f MB/s", r.written / 1e6, r.written / 1e6 / math.max(r.ms / 1000, 0.001))
+    or "")
   return r
+end
+
+-- polls a spawned flash every poll ms (default 1000) until it is done;
+-- progress(p), if given, with p = { node, image, link, size (bytes of the
+-- image file), pos (read of it), percent, written (bytes to the disk; nil
+-- if its stat cannot be read), rate (bytes/s, over the last ~3 s), avg
+-- (bytes/s since the start), eta_s, elapsed_ms, done }; rate and avg of
+-- the bytes written, else of the image read. Sets r.written. Returns the
+-- last spawn_status
+function ops:flash_wait(h, r, progress, poll)
+  poll = poll or 1000
+  local t0 = self.hal.now_ms()
+  local base
+  local samples = {}
+  while true do
+    local st = self.hal.spawn_status(h)
+    local now = self.hal.now_ms()
+    if base == nil then base = st.written or false end
+    local written = base and st.written and (st.written - base) or nil
+    local bytes = written or st.pos or 0
+    samples[#samples + 1] = { t = now, b = bytes, pos = st.pos or 0 }
+    if #samples > 4 then table.remove(samples, 1) end
+    if progress then
+      local el = now - t0
+      local first = samples[1]
+      local dt = (now - first.t) / 1000
+      local p = { node = r.node, image = r.image, link = r.link, size = r.size, pos = st.pos, written = written,
+        elapsed_ms = el, done = st.done or nil,
+        rate = dt > 0 and (bytes - first.b) / dt or nil,
+        avg = el > 0 and bytes / (el / 1000) or nil }
+      if r.size and r.size > 0 and st.pos then
+        p.percent = math.min(100, st.pos * 100 / r.size)
+        local in_avg = el > 0 and st.pos / (el / 1000) or 0
+        if in_avg > 0 and not st.done then p.eta_s = math.floor((r.size - st.pos) / in_avg + 0.5) end
+      end
+      if st.done and st.rc == 0 then p.percent = 100 end
+      progress(p)
+    end
+    if st.done then
+      r.written = written
+      return st
+    end
+    self.hal.sleep_ms(poll)
+  end
 end
 
 -- erases the disk dev of node n in msd, through /dev/nodeN/DEV: wipefs -af
@@ -1861,6 +1970,7 @@ function ops:erase(n, dev)
   local t0 = self.hal.now_ms()
   local disk, m = self:node_disk(n, dev, "erase")
   if not disk then return nil, m end
+  t0 = self.hal.now_ms()
   local be = busy(self, "erase", disk)
   if be then return nil, be end
   if not disk.size or disk.size < 2 * ops.ERASE_BYTES then
@@ -1885,9 +1995,10 @@ function ops:erase(n, dev)
   e = run_pipe(self, { { "dd", "if=/dev/zero", "of=" .. disk.link, "bs=" .. bs, "count=" .. count,
     "seek=" .. (blocks - count), "conv=fsync" } }, "zeroing the end of " .. disk.link)
   if e then return nil, e end
-  reread(self, disk)
   local r = { node = n, dev = dev, link = disk.link, partitions = parts, bytes = ops.ERASE_BYTES,
-    ms = self.hal.now_ms() - t0 }
+    msd_started = disk.msd_started }
+  r.warning = reread(self, disk, false)
+  r.ms = self.hal.now_ms() - t0
   self:event("erase: node%d %s erased, %.1f seconds", n, disk.link, r.ms / 1000)
   return r
 end

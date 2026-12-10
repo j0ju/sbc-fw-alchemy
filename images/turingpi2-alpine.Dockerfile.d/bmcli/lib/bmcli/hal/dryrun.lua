@@ -36,6 +36,16 @@ return function(inner, out)
     out("would: " .. table.concat(parts, " | "))
     return 0, ""
   end
+  function hal.spawn(cmds, opts)
+    local parts = {}
+    for i, argv in ipairs(cmds) do parts[i] = table.concat(argv, " ") end
+    if opts and opts.input then parts[1] = parts[1] .. " < " .. opts.input end
+    out("would: " .. table.concat(parts, " | "))
+    return {}
+  end
+  function hal.spawn_status()
+    return { done = true, rc = 0, out = "", pos = 0 }
+  end
   function hal.symlink(target, link)
     out("would: ln -s " .. target .. " " .. link)
     return true

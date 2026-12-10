@@ -352,6 +352,38 @@ function hal.pipe(cmds)
   return 0, ""
 end
 
+-- a pipeline started (flash): logged as hal.pipe does, "CMD < INPUT" for
+-- the first one; it runs /mock/spawn_ms (mockctl file; default 0: done at
+-- once) of the mock clock, reading its input evenly and writing twice
+-- that (as unpacked); /mock/pipe_fail as in hal.pipe
+function hal.spawn(cmds, opts)
+  local w = load()
+  local parts = {}
+  for i, argv in ipairs(cmds) do parts[i] = table.concat(argv, " ") end
+  if opts and opts.input then parts[1] = parts[1] .. " < " .. opts.input end
+  local line = table.concat(parts, " | ")
+  w.log[#w.log + 1] = "pipe " .. line
+  local input = opts and opts.input and w.files[opts.input]
+  w.spawn = { start = w.clock, line = line, size = input and #input or 0,
+    ms = tonumber((w.files["/mock/spawn_ms"] or ""):match("%d+") or "") or 0 }
+  save()
+  return { mock = true }
+end
+
+function hal.spawn_status()
+  local w = load()
+  local s = w.spawn
+  local el = w.clock - s.start
+  local frac = s.ms > 0 and math.min(1, el / s.ms) or 1
+  local r = { pos = math.floor(s.size * frac), written = math.floor(s.size * 2 * frac) }
+  if frac >= 1 then
+    r.done, r.rc, r.out = true, 0, ""
+    local f = (w.files["/mock/pipe_fail"] or ""):gsub("\n$", "")
+    if f ~= "" and s.line:find(f, 1, true) then r.rc, r.out = 1, "simulated failure\n" end
+  end
+  return r
+end
+
 function hal.realpath(path)
   local w = load()
   if w.realpaths and w.realpaths[path] then return w.realpaths[path] end

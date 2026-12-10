@@ -42,8 +42,8 @@ bmcli node power shutdown timeout 90 1
 bmcli node msd                  # = node status
 bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 1)
 bmcli node msd stop 1
-bmcli node flash image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1  # write an image to node 1's eMMC (node in msd)
-bmcli node erase dev nvme0n1 1  # wipefs + zeroes at start and end of node 1's NVMe (node in msd)
+bmcli node flash image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1  # write an image to node 1's eMMC (msd, then off)
+bmcli node erase dev nvme0n1 1  # wipefs + zeroes at start and end of node 1's NVMe
 bmcli node boot netgrub 2       # boot a USB boot image from RAM, here: U-Boot, DHCP, TFTP, netgrub
 bmcli node boot sbc CM4 netgrub 3  # the same, the node has to be a CM4
 bmcli node usb route bmc 3      # node 3's USB to the BMC (node device), power untouched
@@ -515,22 +515,35 @@ RK1  img      xz       492K  uboot.mmcblk0.img.xz  /mmc/RK1/uboot.mmcblk0.img.xz
 
 ### Writing a node's disk: `flash`, `erase`
 
-For a node in msd, through the link of its disk `/dev/nodeN/DEV` (DEV: the
+Through the link of a disk of a node in msd, `/dev/nodeN/DEV` (DEV: the
 name the node gives it, `mmcblk0`, `nvme0n1`, `sda`, as `msd` and
-`inventory` show it):
+`inventory` show it). A node not in msd is put into it first, as `msd
+start` does (a node that is on is switched off for that; it stores the
+inventory too). After the write the node is switched off again (`msd
+stop`), also after a failure once it was switched; with `-k`
+(`--keep-msd`, before the object or among the words) it stays in msd:
 
 * `flash image IMAGE dev DEV NODES` writes IMAGE, an image of kind `img`
   (`bmcli image list kind img`), as `SBC/NAME` (NAME as the list shows it,
   subfolders included) or NAME alone (the node's type first, else the only
   SBC that has it). Exact names only, no abbreviation. A compressed image is
-  unpacked while it is written (`xzcat IMG | dd of=/dev/nodeN/DEV bs=1M
+  unpacked while it is written (`xzcat < IMG | dd of=/dev/nodeN/DEV bs=1M
   conv=fsync`; `zcat`, `bzcat`, `lzcat` of busybox, `zstdcat` of zstd;
   `.lz4` needs the lz4 package), an uncompressed one by
-  `dd` alone; then `blockdev --rereadpt`, the mdev hook links the new
-  partitions.
+  `dd` alone; then `partx -u` on the disk's BMC device (`/dev/sdX`), if
+  that fails `partx -d` and `partx -a`, so the kernel knows the new
+  partitions and the mdev hook links them (a failure there is only a
+  warning, the image is written). On a terminal (stdout a tty, or `BMCLI_PROGRESS=1`; `0`
+  never) a line rewritten every second shows the progress: a bar of the
+  image read (its position in the file, compressed or not), the bytes
+  written to the disk (`/sys/block/sdX/stat`), the throughput of the last
+  seconds and on average, the time left, at the end the time it took:
+  `node1 [########----------------]  33% 1.20 GB written, 35.1 MB/s now,
+  33.8 MB/s avg, ETA 1:12`. Ctrl-C stops the write.
 * `erase dev DEV NODES`: `wipefs -af` on each partition of the disk, then
   on the disk, then 16 KiB of zeroes at its start and its end (MBR, GPT and
-  its backup, the signatures wipefs knows), `blockdev --rereadpt`. Not a
+  its backup, the signatures wipefs knows), `partx -u` (failing that
+  `partx -d`: no table left to add). Not a
   full erase: the storage gadgets cannot discard (see the notes on TRIM).
 
 The commands run as shell fragments with `set -exu -o pipefail`: the
@@ -538,22 +551,23 @@ first failing command stops them, its trace and error are in the message.
 
 `image` and `dev` are mandatory, the words go in any order with the nodes
 and can be abbreviated (`bmcli n f i RK1/x.img d mmcblk0 1`). Refused
-before anything is written: the image is not there (the error lists the
-ones there), `/dev/nodeN/DEV` does not exist (the node is not in msd, or
-has no such disk: the error lists the stored disks) or is not a disk of
-node N in msd, the image is of another SBC than the node presents, an
+before the node is touched: no such image (the error lists the ones
+there). Refused before anything is written: msd fails (eg. an empty slot,
+another node in msd on v2.4), `/dev/nodeN/DEV` does not exist with the
+node in msd (the error lists the disks it has) or is not a disk of node N
+in msd, the image is of another SBC than the node presents, an
 uncompressed image is larger than the disk, the disk or one of its
 partitions is mounted on the BMC. Several nodes one after the other,
-stops at the first error. `-n` prints the commands. The node stays in msd.
+stops at the first error. `-n` prints the commands (msd's too).
 Completion offers `SBC/NAME` of the img images after `image` and the disks
 of the stored inventory (of the nodes given, else of all) after `dev`.
 Local only, not in the REST API yet.
 
 ```
-# bmcli node msd 1
-node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)
 # bmcli node flash image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1
-node1: RK1/uboot.mmcblk0.img.xz written to /dev/node1/mmcblk0
+node1: RK1/uboot.mmcblk0.img.xz written to /dev/node1/mmcblk0 (node off again)
+# bmcli node flash -k image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1
+node1: RK1/uboot.mmcblk0.img.xz written to /dev/node1/mmcblk0 (put into msd, kept)
 # bmcli node erase dev mmcblk0 1
 node1: /dev/node1/mmcblk0 erased (wipefs: 2 partitions and the disk, 16 KiB zeroed at start and end)
 ```
