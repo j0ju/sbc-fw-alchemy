@@ -228,6 +228,10 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   are functions (M.complete calls them). Not in the API (long running,
   synchronous). Open: progress while writing (dd's output only at the end),
   `wipefs`/`blockdev` from util-linux (in the image via 110_add_packages).
+  Shell fragments of hal.pipe: `set -exu -o pipefail` in a subshell
+  (user, 12/2026; -e would end the shell before run's `@rc`); not hal's
+  internal `run` of readers (gpioget, readlink, find): the -x trace would
+  mix into the output they parse.
   Decompressors: busybox `zcat`, `xzcat`, `bzcat`, `lzcat` (Alpine's
   busybox has no `xz` applet), `zstdcat` (package zstd, added in 150),
   `lz4cat` not in the image.

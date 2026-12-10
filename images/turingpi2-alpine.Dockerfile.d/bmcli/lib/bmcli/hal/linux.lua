@@ -168,9 +168,15 @@ function hal.exec(argv)
   return run(table.concat(q, " "))
 end
 
+-- the shell options of the fragments hal.pipe runs (user, 12/2026): exit
+-- on an error, trace (to stderr, part of the output), unset variables are
+-- errors, a pipeline fails with any of its commands (busybox ash has
+-- pipefail too)
+local SET = "set -exu -o pipefail; "
+
 -- runs a pipeline: cmds a list of argv tables, the first one's stdout
 -- into the next; returns rc (the first failing one, pipefail), the
--- combined stderr and last stdout
+-- combined stderr (the set -x trace included) and last stdout
 function hal.pipe(cmds)
   local parts = {}
   for i, argv in ipairs(cmds) do
@@ -178,7 +184,8 @@ function hal.pipe(cmds)
     for j, a in ipairs(argv) do q[j] = shquote(a) end
     parts[i] = table.concat(q, " ")
   end
-  return run("set -o pipefail; " .. table.concat(parts, " | "))
+  -- a subshell: set -e must not end the shell before run's "echo @rc"
+  return run("(" .. SET .. table.concat(parts, " | ") .. ")")
 end
 
 -- canonical path (symlinks resolved), nil if it does not exist

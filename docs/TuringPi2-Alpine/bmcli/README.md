@@ -533,6 +533,9 @@ name the node gives it, `mmcblk0`, `nvme0n1`, `sda`, as `msd` and
   its backup, the signatures wipefs knows), `blockdev --rereadpt`. Not a
   full erase: the storage gadgets cannot discard (see the notes on TRIM).
 
+The commands run as shell fragments with `set -exu -o pipefail`: the
+first failing command stops them, its trace and error are in the message.
+
 `image` and `dev` are mandatory, the words go in any order with the nodes
 and can be abbreviated (`bmcli n f i RK1/x.img d mmcblk0 1`). Refused
 before anything is written: the image is not there (the error lists the
