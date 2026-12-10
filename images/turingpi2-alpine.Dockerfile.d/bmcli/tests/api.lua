@@ -191,13 +191,186 @@ for line in mb:gmatch("[^\n]+") do
   end
 end
 check(not bad, "metrics: every line valid (" .. tostring(bad) .. ")")
-check(mb:find('bmcli_board_info{board="' .. board .. '",', 1, true), "metrics: board info")
-check(mb:find('bmcli_node_power_on{node="3"} 1', 1, true) and mb:find('bmcli_node_power_on{node="1"} 0', 1, true),
+check(mb:find('bmcd_board_info{board="' .. board .. '",', 1, true), "metrics: board info")
+check(mb:find('bmcd_node_power_state{node="node3"} 1', 1, true) and mb:find('bmcd_node_power_state{node="node1"} 0', 1, true),
   "metrics: power of node 3 on, node 1 off")
-check(mb:find('bmcli_node_power_state{node="3",state="on"} 1', 1, true), "metrics: power state")
-check(mb:find("bmcli_scrape_duration_seconds ", 1, true), "metrics: scrape duration")
+check(mb:find('bmcd_node_power_status{node="node3",state="on"} 1', 1, true), "metrics: power status")
+check(mb:find('bmcd_node_usb_boot_armed{node="node1"} 0', 1, true), "metrics: usb boot armed")
+-- v2.4: only with a node in the mux; v2.5: every node on the hub
+check(board ~= "v2_5" or mb:find('bmcd_usb_config{node="node4",mode="', 1, true) and mb:find(',bus_type="Usb hub"} 1', 1, true),
+  "metrics: usb config")
+local bv = mb:match('\nbmcd_build_info{version="([^"]*)"} 1\n')
+check(bv and mb:find('\nbmcli_build_info{version="' .. bv .. '"} 1\n', 1, true), "metrics: build info, bmcd and bmcli the same")
+-- bmcli_ names: only these, the rest is bmcd_
+local bmcli_ok = { bmcli_build_info = true }
+local bmcli_other
+for name in mb:gmatch("[\n ](bmcli_[%w_]+)") do
+  if not bmcli_ok[name] then bmcli_other = name end
+end
+check(not bmcli_other, "metrics: no other bmcli_ names (" .. tostring(bmcli_other) .. ")")
+check(mb:find('bmcd_switch_port_link{port="ge0",kind="uplink"} 1', 1, true)
+  and mb:find('bmcd_switch_port_speed_bits_per_second{port="ge0",kind="uplink"} 1000000000', 1, true)
+  and mb:find('bmcd_switch_port_rx_bytes_total{port="ge0",kind="uplink"} 123456', 1, true)
+  and mb:find('bmcd_switch_port_link{port="ge1",kind="uplink"} 0', 1, true), "metrics: uplink ports")
+-- the BMC itself, the mock as found: v2.4 one zone, no cooling device, one
+-- RTC; v2.5 also the fan and the board's RTC first
+local v25 = board == "v2_5"
+check(mb:find("\nbmcd_uptime_seconds 1979.14\n", 1, true), "metrics: uptime")
+check(mb:find("\nbmcd_load1 0.08\n", 1, true), "metrics: load1")
+check(mb:find("\nbmcd_load5 0.09\n", 1, true), "metrics: load5")
+check(mb:find("\nbmcd_load15 0.04\n", 1, true), "metrics: load15")
+check(mb:find("\nbmcd_memory_total_bytes 122421248\n", 1, true), "metrics: memory total")
+check(mb:find("\nbmcd_memory_free_bytes 30715904\n", 1, true), "metrics: memory free")
+check(mb:find("\nbmcd_memory_available_bytes 83890176\n", 1, true), "metrics: memory available")
+check(mb:find("\nbmcd_process_resident_bytes 757760\n", 1, true), "metrics: process resident")
+check(mb:find("\nbmcd_process_threads 1\n", 1, true), "metrics: process threads")
+check(mb:find('\nbmcd_temperature_celsius{sensor="bmc-thermal"} 36.1\n# ', 1, true), "metrics: temperature")
+if v25 then
+  check(mb:find('\nbmcd_cooling_state{device="system fan"} 3\n# ', 1, true)
+    and mb:find('\nbmcd_cooling_state_max{device="system fan"} 6\n# ', 1, true), "metrics: the fan, as bmcd names it")
+  check(mb:find('\nbmcd_cooling_overridden{device="system fan"} 0\n# ', 1, true), "metrics: the fan's governor on")
+  local mhal0 = ctx0.ops.hal
+  mhal0.ctl_file("/sys/class/thermal/thermal_zone0/mode", "disabled\n")
+  check(select(3, metrics()):find('\nbmcd_cooling_overridden{device="system fan"} 1\n', 1, true),
+    "metrics: the fan held, its zone's governor off")
+  mhal0.ctl_file("/sys/class/thermal/thermal_zone0/mode", "enabled\n")
+else
+  check(not mb:find("bmcd_cooling_state", 1, true), "metrics: no cooling device, no cooling families")
+end
+check(mb:find("\nbmcd_rtc_present 1\n", 1, true), "metrics: rtc present")
+check(mb:find(v25 and '\nbmcd_rtc_info{device="rtc0",name="rtc-pcf8563 0-0051"} 1\n'
+    .. 'bmcd_rtc_info{device="rtc1",name="sun6i-rtc 7090000.rtc"} 1\n# '
+  or '\nbmcd_rtc_info{device="rtc0",name="sun6i-rtc 7090000.rtc"} 1\n# ', 1, true), "metrics: rtc info")
+-- more than the boards have: zones 2 and 10 (by number, a zone without a
+-- type, below 0), a cpufreq cooling device; v2.4 also the fan and a 2nd RTC
+local mhal = ctx0.ops.hal
+local extra = {
+  ["/sys/class/thermal/thermal_zone10/type"] = "\n",
+  ["/sys/class/thermal/thermal_zone10/temp"] = "-1050\n",
+  ["/sys/class/thermal/thermal_zone2/type"] = "ddr-thermal\n",
+  ["/sys/class/thermal/thermal_zone2/temp"] = "40000\n",
+  ["/sys/class/thermal/cooling_device1/type"] = "cpufreq-cpu0\n",
+  ["/sys/class/thermal/cooling_device1/cur_state"] = "0\n",
+  ["/sys/class/thermal/cooling_device1/max_state"] = "3\n",
+}
+if not v25 then
+  extra["/sys/class/thermal/cooling_device0/type"] = "pwm-fan\n"
+  extra["/sys/class/thermal/cooling_device0/cur_state"] = "3\n"
+  extra["/sys/class/thermal/cooling_device0/max_state"] = "6\n"
+  extra["/sys/bus/platform/drivers/pwm-fan/system-fan/uevent"] = "\n"
+  extra["/sys/class/rtc/rtc1/name"] = "rtc-pcf8563 0-0051\n"
+end
+for path, v in pairs(extra) do mhal.ctl_file(path, v) end
+local _, _, mb2 = metrics()
+check(mb2:find('\nbmcd_temperature_celsius{sensor="bmc-thermal"} 36.1\n'
+  .. 'bmcd_temperature_celsius{sensor="ddr-thermal"} 40\n'
+  .. 'bmcd_temperature_celsius{sensor="thermal_zone10"} -1.1\n', 1, true), "metrics: temperature, zones by number")
+check(mb2:find('\nbmcd_cooling_state{device="system fan"} 3\nbmcd_cooling_state{device="cooling_device1"} 0\n', 1, true),
+  "metrics: cooling state, the pwm-fan as bmcd names it")
+check(mb2:find('\nbmcd_cooling_state_max{device="system fan"} 6\nbmcd_cooling_state_max{device="cooling_device1"} 3\n',
+  1, true), "metrics: cooling state max")
+check(mb2:find('\nbmcd_cooling_overridden{device="cooling_device1"} 0\n', 1, true), "metrics: no zone, not overridden")
+check(mb2:find('\nbmcd_rtc_info{device="rtc0",', 1, true) and mb2:find('\nbmcd_rtc_info{device="rtc1",', 1, true),
+  "metrics: rtc info, two")
+for path in pairs(extra) do mhal.ctl_file(path, "") end
+-- the NAND: not attached on the boards (booted from SD), then as bmcd
+-- documents one (2040 LEBs, 5 available, 0 bad, 40 reserved)
+check(not mb:find("bmcd_nand_", 1, true), "metrics: no NAND attached, no NAND families")
+local ubi = {
+  ["/sys/class/ubi/ubi0/total_eraseblocks"] = "2040\n",
+  ["/sys/class/ubi/ubi0/avail_eraseblocks"] = "5\n",
+  ["/sys/class/ubi/ubi0/bad_peb_count"] = "0\n",
+  ["/sys/class/ubi/ubi0/reserved_for_bad"] = "40\n",
+  ["/sys/class/ubi/ubi0/eraseblock_size"] = "126976\n",
+}
+for path, v in pairs(ubi) do mhal.ctl_file(path, v) end
+local mb3 = select(3, metrics())
+check(mb3:find('\nbmcd_nand_eraseblocks{state="total"} 2040\nbmcd_nand_eraseblocks{state="available"} 5\n'
+  .. 'bmcd_nand_eraseblocks{state="bad"} 0\nbmcd_nand_eraseblocks{state="reserved"} 40\n', 1, true),
+  "metrics: nand eraseblocks")
+check(mb3:find("\nbmcd_nand_eraseblock_size_bytes 126976\n", 1, true), "metrics: nand eraseblock size")
+check(mb3:find("\nbmcd_nand_available_bytes 634880\n", 1, true), "metrics: nand available")
+for path in pairs(ubi) do mhal.ctl_file(path, "") end
+-- the systems on the card: as tipi after an update (new one running and
+-- CURRENT, the old one kept); then a newer one staged, one more kept
+local R1 = "ROOTFS.turingpi2-alpine.2026-12-10-18.22-bc604db"
+local R0 = "ROOTFS.turingpi2-alpine.2026-12-10-16.39-c05a921+dirty"
+check(mb:find('\nbmcd_firmware_slot_info{slot="running",volume="' .. R1 .. '",version="'
+  .. R1:sub(8) .. '"} 1\nbmcd_firmware_slot_info{slot="rollback",volume="' .. R0 .. '",version="'
+  .. R0:sub(8) .. '"} 1\n', 1, true), "metrics: firmware slots, running and rollback")
+-- sizes: the root.sqfs of each
+check(mb:find('\nbmcd_firmware_slot_size_bytes{slot="running",volume="' .. R1 .. '"} 4000'
+  .. '\nbmcd_firmware_slot_size_bytes{slot="rollback",volume="' .. R0 .. '"} 3000\n', 1, true),
+  "metrics: firmware slot sizes")
+check(mb:find("\nbmcd_firmware_update_staged 0\n", 1, true), "metrics: no update staged")
+local R2 = "ROOTFS.turingpi2-alpine.2026-12-11-09.00-0000000"
+local Rm = "ROOTFS.turingpi2-alpine.2026-12-09-10.13-7f0551d+dirty"
+mhal.ctl_file("/rom/mnt/" .. R2 .. "/root.sqfs", string.rep("s", 5000))
+mhal.ctl_file("/rom/mnt/" .. Rm .. "/root.sqfs", string.rep("s", 2000))
+mhal.ctl_realpath("/rom/mnt/CURRENT", "/rom/mnt/" .. R2)
+local mb4 = select(3, metrics())
+check(mb4:find('{slot="running",volume="' .. R1 .. '"', 1, true) and mb4:find('{slot="rollback",volume="' .. R0 .. '"', 1, true)
+  and not mb4:find(R2, 1, true), "metrics: firmware slots, the next boot is no rollback, the newest other is")
+check(mb4:find("\nbmcd_firmware_update_staged 1\n", 1, true), "metrics: update staged")
+mhal.ctl_file("/rom/mnt/" .. R2 .. "/root.sqfs", "")
+mhal.ctl_file("/rom/mnt/" .. Rm .. "/root.sqfs", "")
+mhal.ctl_realpath("/rom/mnt/CURRENT", "/rom/mnt/" .. R1)
+-- the clock, the kernel's NTP state: synchronised (as on the boards),
+-- STA_UNSYNC set, TIME_ERROR
+check(mb:find("\nbmcd_clock_synchronised 1\n", 1, true), "metrics: clock synchronised")
+check(mb:find("\nbmcd_clock_max_error_seconds 0.01682\n", 1, true), "metrics: clock max error")
+check(mb:find("\nbmcd_clock_estimated_error_seconds 0.003107\n", 1, true), "metrics: clock estimated error")
+mhal.ctl_adjtimex({ status = 0x40 + 0x2000, state = 0 })
+check(select(3, metrics()):find("\nbmcd_clock_synchronised 0\n", 1, true), "metrics: clock STA_UNSYNC -> 0")
+mhal.ctl_adjtimex({ status = 0, state = 5 })
+check(select(3, metrics()):find("\nbmcd_clock_synchronised 0\n", 1, true), "metrics: clock TIME_ERROR -> 0")
+mhal.ctl_adjtimex(nil)
+-- chrony: stratum as chronyc says; without chronyd running nothing of it
+check(mb:find("\nbmcd_clock_stratum 2\n", 1, true), "metrics: clock stratum")
+check(mb:find("\nbmcd_clock_offset_seconds -2.6645e-05\n", 1, true), "metrics: clock offset, slow is negative")
+mhal.ctl_chrony({ stratum = 3, system = "0.001500000 seconds fast of NTP time" })
+check(select(3, metrics()):find("\nbmcd_clock_offset_seconds 0.0015\n", 1, true), "metrics: clock offset, fast is positive")
+mhal.ctl_chrony({ stratum = 0, system = "0.000000000 seconds fast of NTP time", leap = "Not synchronised" })
+check(select(3, metrics()):find("\nbmcd_clock_stratum 0\n", 1, true), "metrics: clock stratum 0, unsynchronised")
+mhal.ctl_chrony(nil)
+mhal.ctl_file("/run/chrony/chronyd.pid", "")
+local mb5 = select(3, metrics())
+check(not mb5:find("bmcd_clock_stratum", 1, true) and not mb5:find("bmcd_clock_offset", 1, true),
+  "metrics: no chronyd, no stratum, no offset")
+mhal.ctl_file("/run/chrony/chronyd.pid", "1234\n")
+check(mb:find("bmcd_scrape_duration_seconds ", 1, true), "metrics: scrape duration")
+-- the text format: a family's samples together, after its HELP and TYPE
+local seen, cur, grouped = {}, nil, true
+for line in mb:gmatch("[^\n]+") do
+  local tn = line:match("^# TYPE ([%w_]+) ")
+  if tn then
+    if seen[tn] then grouped = false end
+    seen[tn], cur = true, tn
+  elseif not line:find("^#") then
+    if line:match("^[%w_]+") ~= cur then grouped = false end
+  end
+end
+check(grouped, "metrics: families grouped, HELP/TYPE once")
+check(not mb:find("# TYPE [%w_]+ %a+\n# HELP"), "metrics: no family without samples")
+-- power-on seconds: node 3 switched on above (stamped), node 1 off; the
+-- boot clock within this boot, the wall clock after a reboot; gone at off
+do
+  local ph = ctx0.ops.hal
+  check(mb:find('\nbmcd_node_power_on_seconds{node="node3"} 0\n', 1, true)
+    and not mb:find('bmcd_node_power_on_seconds{node="node1"}', 1, true), "metrics: power on seconds, node 3 just on")
+  ph.ctl_file("/proc/uptime", "2079.14 3862.03\n")
+  check(select(3, metrics()):find('\nbmcd_node_power_on_seconds{node="node3"} 100\n', 1, true),
+    "metrics: power on seconds, the boot clock")
+  ph.ctl_file("/proc/sys/kernel/random/boot_id", "00000000-1111-2222-3333-444444444444\n")
+  local v = tonumber(select(3, metrics()):match('\nbmcd_node_power_on_seconds{node="node3"} (%d+)\n') or "")
+  check(v and v >= 0 and v < 60, "metrics: power on seconds, the wall clock after a reboot (" .. tostring(v) .. ")")
+  ph.ctl_file("/proc/uptime", "1979.14 3762.03\n")
+  ph.ctl_file("/proc/sys/kernel/random/boot_id", "3f2a6c1e-8b4d-4e2f-9a7c-0d1e2f3a4b5c\n")
+end
 call("POST", "/v1/node/power/off", '{"nodes":[3]}')
 local preq = { method = "POST", target = "/metrics", path = "/metrics", query = {}, headers = {}, body = "" }
+check(not ctx0.ops:power_on_list()[3] and not select(3, metrics()):find("bmcd_node_power_on_seconds", 1, true),
+  "metrics: power off removes the stamp")
 local pst, ph = api.handle(preq, env)
 check(pst == 405 and ph.allow == "GET", "POST /metrics: 405")
 

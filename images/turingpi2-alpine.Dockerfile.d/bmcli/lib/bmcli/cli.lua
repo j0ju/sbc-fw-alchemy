@@ -154,6 +154,9 @@ local USAGE_BOARD = [[
                               default 1000)
   board sync                  drive the en lines to match the rails, set the
                               front panel LEDs from the actual node state
+  board metrics [-y]          what GET /metrics reports (bmcd's names): a
+                              table on a terminal, else JSON; -y, --yaml
+                              (before or after the command): YAML
   help                        this text]]
 
 local USAGE_IMAGE = [[
@@ -220,7 +223,7 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              (default local0.notice); in the config file: log_level=,
              syslog=, syslog_socket=, syslog_facility=]]
 
-local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing] [-L|--local] [-k|--keep-msd]"
+local OPTIONS = "[-n|--dry-run] [-v|--verbose] [-t|--timing] [-L|--local] [-k|--keep-msd] [-y|--yaml]"
 
 -- multicall: called by this name, bmcli works on that subtree only
 M.MULTICALL = { Node = "node" }
@@ -1001,6 +1004,114 @@ function boardcmd.status(argv, i, ctx)
 end
 boardcmd.DEFAULT = boardcmd.status
 
+-- stdout a terminal: BMCLI_ISATTY=1|0 (tests), else luaposix isatty
+local function stdout_tty()
+  local e = os.getenv("BMCLI_ISATTY")
+  if e == "1" or e == "0" then return e == "1" end
+  local ok, unistd = pcall(require, "posix.unistd")
+  return ok and unistd.isatty and unistd.isatty(1) == 1 or false
+end
+
+-- plain data as YAML: maps by KEY_ORDER then sorted, lists as "- ",
+-- strings always double quoted (JSON escapes are YAML's too), numbers as
+-- in the metrics text, an empty table []
+local KEY_ORDER = { name = 1, type = 2, help = 3, labels = 4, value = 5, samples = 6 }
+local function yaml(v, indent, out)
+  local function scalar(x)
+    if type(x) == "number" then return require("bmcli.metrics").num(x) end
+    if type(x) == "boolean" then return tostring(x) end
+    return require("bmcli.api").encode(tostring(x))
+  end
+  if type(v) ~= "table" then
+    out[#out + 1] = scalar(v)
+    return
+  end
+  local pad = string.rep("  ", indent)
+  if next(v) == nil then
+    out[#out] = out[#out] .. " []"
+    return
+  end
+  if #v > 0 then
+    for _, x in ipairs(v) do
+      if type(x) == "table" and next(x) ~= nil then
+        local sub = {}
+        yaml(x, indent + 1, sub)
+        sub[1] = pad .. "- " .. sub[1]:sub(#pad + 3)
+        for _, l in ipairs(sub) do out[#out + 1] = l end
+      else
+        out[#out + 1] = pad .. "- " .. (type(x) == "table" and "[]" or scalar(x))
+      end
+    end
+    return
+  end
+  local keys = {}
+  for k in pairs(v) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b)
+    local oa, ob = KEY_ORDER[a] or 99, KEY_ORDER[b] or 99
+    if oa ~= ob then return oa < ob end
+    return a < b
+  end)
+  for _, k in ipairs(keys) do
+    local x = v[k]
+    if type(x) == "table" then
+      out[#out + 1] = pad .. k .. ":"
+      yaml(x, indent + 1, out)
+    else
+      out[#out + 1] = pad .. k .. ": " .. scalar(x)
+    end
+  end
+end
+
+-- the labels of a sample as a map (JSON, YAML)
+local function label_map(s)
+  local t = {}
+  for _, kv in ipairs(s.labels) do t[kv[1]] = kv[2] end
+  return t
+end
+
+-- bmcli board metrics: a table on a terminal, else JSON, -y: YAML
+function boardcmd.metrics(argv, i, ctx)
+  -- -y also after the command: "bmcli board metrics -y"
+  while argv[i] == "-y" or argv[i] == "--yaml" do ctx.yaml, i = true, i + 1 end
+  if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
+  local res, e = ctx.actions.board_metrics(ctx, request(ctx))
+  if not res then return nil, e end
+  local num = require("bmcli.metrics").num
+  if ctx.yaml or not stdout_tty() then
+    local fams = {}
+    for _, f in ipairs(res.families) do
+      local samples = {}
+      for _, s in ipairs(f.samples) do
+        samples[#samples + 1] = { labels = #s.labels > 0 and label_map(s) or nil, value = s.value }
+      end
+      fams[#fams + 1] = { name = f.name, type = f.type, help = f.help, samples = samples }
+    end
+    if ctx.yaml then
+      local o = { "families:" }
+      yaml(fams, 1, o)
+      io.stdout:write(table.concat(o, "\n"), "\n")
+    else
+      io.stdout:write(require("bmcli.api").encode({ families = fams }), "\n")
+    end
+    return true
+  end
+  -- the table: METRIC VALUE LABELS, one line per sample
+  local rows, wm, wv = {}, #"METRIC", #"VALUE"
+  for _, f in ipairs(res.families) do
+    for _, s in ipairs(f.samples) do
+      local l = {}
+      for _, kv in ipairs(s.labels) do l[#l + 1] = kv[1] .. "=" .. kv[2] end
+      local r = { f.name, num(s.value), table.concat(l, " ") }
+      wm, wv = math.max(wm, #r[1]), math.max(wv, #r[2])
+      rows[#rows + 1] = r
+    end
+  end
+  local fmtr = "%-" .. wm .. "s  %" .. wv .. "s  %s"
+  out("%s", (string.format(fmtr, "METRIC", "VALUE", "LABELS")))
+  for _, r in ipairs(rows) do out("%s", (string.format(fmtr, r[1], r[2], r[3]):gsub("%s+$", ""))) end
+  return true
+end
+
 function boardcmd.save(argv, i, ctx)
   if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
   local res, e = ctx.actions.board_save(ctx)
@@ -1126,7 +1237,7 @@ image.DEFAULT = image.list
 -- fields (req), DATA words in seconds (seconds: <word>_ms in the request),
 -- fields passed on as they are (fields). "status" also answers on the
 -- table's own path (/v1/node/power). Not listed, CLI only: board save,
--- flush, restore, sync; inventory up (= refresh); aliases of a table
+-- flush, restore, sync, metrics (GET /metrics is the API's); inventory up (= refresh); aliases of a table
 -- (M.commands.ALIASES: img); image ls (= list); image alone (= list,
 -- the CLI's DEFAULT: the API has /v1/image/list only).
 local GET_STATUS = { method = "GET", call = "status" }
@@ -1629,6 +1740,7 @@ function M.main(argv, prog)
     elseif #rest == 0 and (a == "-t" or a == "--timing") then ctx.timing = true
     elseif #rest == 0 and (a == "-L" or a == "--local") then ctx.local_only = true
     elseif #rest == 0 and (a == "-k" or a == "--keep-msd") then ctx.keep_msd = true
+    elseif #rest == 0 and (a == "-y" or a == "--yaml") then ctx.yaml = true
     elseif #rest == 0 and (a == "-h" or a == "--help" or a == "-") then rest[#rest + 1] = "help"
     elseif #rest == 0 and a:find("^%-") then return nil, { errmsg = "unknown option '" .. a .. "'", exitcode = 1 }
     else rest[#rest + 1] = a end

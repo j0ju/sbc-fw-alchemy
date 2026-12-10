@@ -32,6 +32,16 @@ function hal.read(path)
   return s
 end
 
+-- the size of a file in bytes (open and seek, no fork), nil if it cannot
+-- be opened
+function hal.size(path)
+  local f = io.open(path, "rb")
+  if not f then return nil end
+  local n = f:seek("end")
+  f:close()
+  return n
+end
+
 function hal.exists(path)
   local f = io.open(path, "rb")
   if f then f:close() return true end
@@ -250,6 +260,17 @@ function hal.spawn_status(h)
     os.remove(h.dir)
   end
   return r
+end
+
+-- the target of a symlink as it is written, nil if path is none; by
+-- luaposix (no fork), else readlink
+function hal.readlink(path)
+  local ok, unistd = pcall(require, "posix.unistd")
+  if ok and unistd.readlink then return (unistd.readlink(path)) end
+  local rc, out = run("readlink " .. shquote(path))
+  out = out:gsub("%s+$", "")
+  if rc ~= 0 or out == "" then return nil end
+  return out
 end
 
 -- canonical path (symlinks resolved), nil if it does not exist

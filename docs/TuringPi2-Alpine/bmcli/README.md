@@ -56,6 +56,8 @@ bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
 bmcli board restore             # apply saved state, see below
 bmcli board sync                # en lines and power LED from the actual state, state saved
+bmcli board metrics             # what GET /metrics reports: a table on a terminal, else JSON
+bmcli board metrics -y          # the same as YAML (-y, --yaml; also before "board")
 bmcli image                     # the images below /mmc/<SBC>, see Images (alias: img)
 bmcli image list sbc RK1 kind img
 bmcli img list -v               # with the full path
@@ -704,6 +706,12 @@ key, an empty value (`key=`) removes the key:
 | `/var/lib/bmcli/state` | `BMCLI_STATE` | persistent, on the SD card |
 | `/run/cache/bmcli/state` | `BMCLI_STATE_CACHE` | cache (tmpfs): every change goes here (the whole merged state), no flash wear |
 
+A node switched on by bmcli also gets `nodeN_power_on` (the wall clock,
+epoch seconds) and `nodeN_power_on_boot` (`boot_id:seconds since boot`),
+removed when it is off: `/metrics` reports how long it is on from them
+(`bmcd_node_power_on_seconds`). They are written with the power change,
+no write of their own.
+
 A key that goes away (eg. the inventory of an emptied slot) is written as
 `key=` while an earlier file still has it. `board sync` (the bmc service
 on every start) saves the merged state with the node power as the hardware
@@ -846,10 +854,16 @@ answers on (a killed server): a warning, then local. Without the rights to
 open it (not root): local, quietly. `BMCLI_LOCK_WAIT` applies to local
 runs only: through the API a busy board answers at once.
 
-`GET /metrics`: the board in the Prometheus text format (power, rail,
-en, USB mode and boot pin, msd, USB route, the stored inventory with RAM
-and disk bytes, the node switch ports: link, speed, rx/tx counters; scrape
-duration). Read only, no lock. Over TCP with a static token of scope
+`GET /metrics`: the board in the Prometheus text format, names and
+labels as bmcd of the turingpi.xyz firmware (`bmcd_*`, `node="node1"`):
+power (and since when), rail, en, USB mode, boot pin and config, msd, the
+stored inventory with RAM and disk bytes, the switch ports (present,
+link, speed, rx/tx counters), the BMC (uptime, load, memory, process,
+temperature, fan, RTC, clock from the kernel and chrony, NAND, the systems
+on the card), scrape duration; the full list in `API.md`. Read only, no
+lock. The same on the command line: `bmcli board metrics` (a table on a
+terminal, else JSON, `-y` YAML: `{"families": [{"name", "type", "help",
+"samples": [{"labels", "value"}]}]}`). Over TCP with a static token of scope
 `metrics` (eg. `prometheus:TOKEN:metrics` in `/etc/bmcli/static.token.db`,
 `authorization: { credentials: TOKEN }` in the scrape config).
 

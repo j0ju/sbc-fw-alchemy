@@ -408,23 +408,55 @@ case and abbreviations, the API not).
 
 Prometheus text format (`text/plain; version=0.0.4`), read only, no lock,
 never an inventory refresh. Over TCP a static token with scope `metrics`.
+The same as data on the command line: `bmcli board metrics` (a table on a
+terminal, else JSON, `-y` YAML).
 
-| metric | labels |
-|---|---|
-| `bmcli_board_info` | board, model |
-| `bmcli_boot_info` | kind |
-| `bmcli_power_led_on` | |
-| `bmcli_usb_route_info` | to, node (v2.4) |
-| `bmcli_node_power_on`, `bmcli_node_rail_on`, `bmcli_node_en`, `bmcli_node_en_driven` | node |
-| `bmcli_node_power_state` | node, state (`on`, `off`, `partial`, `unknown`) |
-| `bmcli_node_usb_device`, `bmcli_node_usb_boot`, `bmcli_node_msd` | node |
-| `bmcli_node_info` | node, type, model, chip, serial (inventory) |
-| `bmcli_node_ram_bytes` | node |
-| `bmcli_node_disk_bytes` | node, disk (GB as 1e9 bytes, 0.1 GB steps) |
-| `bmcli_node_inventory_timestamp_seconds` | node |
-| `bmcli_node_link_up`, `bmcli_node_link_speed_bits` | node (switch port `nodeN`) |
-| `bmcli_node_network_{receive,transmit}_{bytes,packets,errs,drop}_total` | node |
-| `bmcli_scrape_duration_seconds` | |
+Names and labels as bmcd of the turingpi.xyz firmware (`bmcd/src/api/metrics.rs`,
+v2.52.0), so dashboards and rules fit both: `node="node1"`..`"node4"`, switch
+ports `port="nodeN",kind="node"`. A family without samples is left out.
+
+| metric | labels | as bmcd |
+|---|---|---|
+| `bmcd_build_info` (always 1; version: first line of `/boot/build.meta`, else `unknown`) | version | yes |
+| `bmcli_build_info` (the same as `bmcd_build_info`: bmcli, the `bmcd_` names are compatibility glue) | version | bmcli only |
+| `bmcd_node_power_state` (0/1, unknown left out) | node | yes |
+| `bmcd_node_usb_boot_armed` (every node, from its boot pin) | node | yes |
+| `bmcd_node_power_on_seconds` (a node on, since bmcli switched its rail on: the boot clock within that boot, else the wall clock; no stamp: left out) | node | yes |
+| `bmcd_usb_config` | node, mode (`host`, `device`, `flash`, `unknown`), route (`bmc`, `alternative-port`), bus_type (`Single bus`, `Usb hub`); v2.4 the node in the mux, v2.5 every node | yes |
+| `bmcd_switch_port_present`, `bmcd_switch_port_link`, `bmcd_switch_port_speed_bits_per_second` | port, kind (`node1`..`node4` `node`, `ge0`, `ge1` `uplink`) | yes |
+| `bmcd_switch_port_{rx,tx}_{bytes,errors}_total` | port, kind | yes |
+| `bmcd_uptime_seconds` (`/proc/uptime`) | | yes |
+| `bmcd_load1`, `bmcd_load5`, `bmcd_load15` (`/proc/loadavg`) | | yes |
+| `bmcd_memory_total_bytes`, `bmcd_memory_free_bytes`, `bmcd_memory_available_bytes` (`/proc/meminfo`) | | yes |
+| `bmcd_temperature_celsius` (`/sys/class/thermal/thermal_zoneN`, 0.1 C) | sensor (zone type, else `thermal_zoneN`) | yes |
+| `bmcd_cooling_state`, `bmcd_cooling_state_max` (`/sys/class/thermal/cooling_deviceN`) | device (`cooling_deviceN`, a pwm-fan by its platform device, `-` as space, eg. `system fan`) | yes |
+| `bmcd_cooling_overridden` (0/1: its thermal zone's `mode` is `disabled`, the governor paused; no zone: 0) | device | yes |
+| `bmcd_rtc_present` (0/1, `/sys/class/rtc/rtcN`) | | yes |
+| `bmcd_rtc_info` | device (`rtcN`), name (its `name` attribute) | yes |
+| `bmcd_clock_synchronised` (0/1: the kernel's NTP state by busybox `adjtimex`, read only: not `TIME_ERROR` and `STA_UNSYNC` clear; any NTP client) | | yes |
+| `bmcd_clock_stratum` (`chronyc -n tracking`, only with chronyd running) | | yes |
+| `bmcd_clock_offset_seconds` (chrony's "System time", slow as negative: system clock minus true time) | | yes |
+| `bmcd_clock_max_error_seconds` (adjtimex `maxerror`, us as s) | | bmcli only |
+| `bmcd_clock_estimated_error_seconds` (adjtimex `esterror`, us as s) | | bmcli only |
+| `bmcd_nand_eraseblocks` (`/sys/class/ubi/ubi0`, only with the NAND attached) | state (`total`, `available`, `bad`, `reserved`) | yes |
+| `bmcd_nand_eraseblock_size_bytes` (LEB) | | yes |
+| `bmcd_nand_available_bytes` (available LEBs * LEB size) | | yes |
+| `bmcd_firmware_slot_info` (the systems in `/rom/mnt`: `running` the one booted, `rollback` the newest other `ROOTFS.*` not booted next) | slot, volume (`ROOTFS.<version>`), version | yes |
+| `bmcd_firmware_slot_size_bytes` (its `root.sqfs`) | slot, volume | yes |
+| `bmcd_firmware_update_staged` (0/1: `CURRENT`, the next boot, is not the running system) | | yes |
+| `bmcd_process_resident_bytes`, `bmcd_process_threads` (`/proc/self/status`: the process serving the request) | | yes |
+| `bmcd_switch_port_{rx,tx}_{packets,dropped}_total` | port, kind | bmcli only |
+| `bmcd_board_info` | board, model | bmcli only |
+| `bmcd_boot_info` | kind | bmcli only |
+| `bmcd_power_led_on` | | bmcli only |
+| `bmcd_node_power_status` | node, state (`on`, `off`, `partial`, `unknown`) | bmcli only |
+| `bmcd_node_rail_on`, `bmcd_node_en`, `bmcd_node_en_driven` | node | bmcli only |
+| `bmcd_node_usb_device`, `bmcd_node_msd` | node | bmcli only |
+| `bmcd_node_info` | node, type, model, chip, serial, mac, revision (inventory) | bmcli only |
+| `bmcd_node_ram_bytes` | node | bmcli only |
+| `bmcd_node_disk_bytes` | node, disk, kind (GB as 1e9 bytes, 0.1 GB steps) | bmcli only |
+| `bmcd_node_inventory_timestamp_seconds` | node | bmcli only |
+| `bmcd_scrape_duration_seconds` | | bmcli only |
 
 ## Examples
 

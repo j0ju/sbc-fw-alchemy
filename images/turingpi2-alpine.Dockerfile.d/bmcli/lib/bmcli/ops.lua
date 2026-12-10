@@ -218,6 +218,9 @@ function ops:power_set(n, want)
   if r.changed then
     self:event("power: node%d %s -> %s (%s)", n, before.power, want, table.concat(r.actions, ", "))
   end
+  if want == "on" and before.rail ~= "on" and r.changed and not self.hal.name:find("dryrun") then
+    self:power_on_mark(n)
+  end
   if self.hal.name:find("dryrun") then
     r.after = r.changed and want or before.power
   else
@@ -233,6 +236,63 @@ function ops:power_set(n, want)
   end
   r.ms = self.hal.now_ms() - t0
   return r
+end
+
+-- power-on stamps (metrics: bmcd_node_power_on_seconds), as bmcd: the wall
+-- clock and the boot (boot_id:seconds since boot) at the moment a rail is
+-- switched on; kept in the state by the next save (no write of their own:
+-- the cache, flushed as the rest), removed there when the node is off
+local function power_on_keys(n)
+  return string.format("node%d_power_on", n), string.format("node%d_power_on_boot", n)
+end
+
+-- this boot: boot_id, whole seconds since boot | nil
+function ops:boot_clock()
+  local id = trim(self.hal.read("/proc/sys/kernel/random/boot_id"))
+  local up = tonumber((self.hal.read("/proc/uptime") or ""):match("^%s*([%d.]+)") or "")
+  if not (id and id ~= "" and up) then return nil end
+  return id, math.floor(up)
+end
+
+function ops:power_on_mark(n)
+  self.power_on = self.power_on or {}
+  local id, up = self:boot_clock()
+  self.power_on[n] = { wall = os.time(), boot = id and (id .. ":" .. up) or nil }
+end
+
+-- the stamps of node n into the state table t, its power now cur
+function ops:power_on_apply(t, n, cur)
+  local kw, kb = power_on_keys(n)
+  local mark = self.power_on and self.power_on[n]
+  if cur == "off" then
+    t[kw], t[kb] = nil, nil
+  elseif cur == "on" and mark then
+    t[kw], t[kb] = tostring(mark.wall), mark.boot
+  end
+end
+
+-- the stored stamps: { [n] = { wall =, boot_id =, boot_s = } }
+function ops:power_on_list()
+  local t = state.load_saved(self.hal) or {}
+  local list = {}
+  for n = 1, self.p.nodes do
+    local kw, kb = power_on_keys(n)
+    local wall = tonumber(t[kw] or "")
+    if wall then
+      local id, s = (t[kb] or ""):match("^([%x-]+):(%d+)$")
+      list[n] = { wall = wall, boot_id = id, boot_s = tonumber(s or "") }
+    end
+  end
+  return list
+end
+
+-- seconds node n is on, from its stamp: the boot clock within the boot it
+-- was stamped in, else the wall clock (not below 0) | nil
+function ops:power_on_seconds(stamp)
+  if not stamp then return nil end
+  local id, up = self:boot_clock()
+  if id and stamp.boot_id == id and stamp.boot_s and up >= stamp.boot_s then return up - stamp.boot_s end
+  return math.max(0, os.time() - stamp.wall)
 end
 
 -- en lines in line with the rails, then the power LED on if any node is
@@ -1409,6 +1469,7 @@ function ops:save(nodes, opts)
     for _, n in ipairs(nodes) do
       local k = string.format("node%d_power", n)
       merged[k] = t[k] or merged[k]
+      self:power_on_apply(merged, n, t[k])
     end
     t = merged
   else
@@ -1418,6 +1479,7 @@ function ops:save(nodes, opts)
     for k, v in pairs(old or {}) do
       if k ~= "board" and (not k:find("^node%d+_power$") or t[k] == nil) then t[k] = v end
     end
+    for n = 1, self.p.nodes do self:power_on_apply(t, n, t[string.format("node%d_power", n)]) end
   end
   local r, err = state.save(self.hal, t, nil, opts)
   if not r then return nil, err end

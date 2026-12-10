@@ -464,6 +464,13 @@ function A.board_status(ctx, req)
   return res
 end
 
+-- the metrics of /metrics as data, read only, no lock (as the endpoint):
+-- { families = { { name, type, help, samples = { { labels = { { key,
+-- value } }, value } } } } }
+function A.board_metrics(ctx)
+  return { families = require("bmcli.metrics").data(ctx) }
+end
+
 -- { skipped, path, flushed } | res, flush_err
 function A.board_save(ctx)
   return locked(ctx, "board save", function()

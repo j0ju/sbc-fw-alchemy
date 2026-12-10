@@ -288,6 +288,45 @@ node power off all'
   expect "boot: u-boot"
   # the reboots left the USB boot lines undriven, as the BMC boot does
   run 0 board sync
+  # board metrics: JSON when stdout is no terminal, -y YAML, a table on a
+  # terminal (BMCLI_ISATTY: the tests have none)
+  run 0 board metrics
+  expect '{"families":[{"help":"Version of the daemon that produced these metrics.","name":"bmcd_build_info"'
+  expect '{"labels":{"node":"node1"},"value":0}'
+  expect '"name":"bmcd_scrape_duration_seconds"'
+  expect_not 'bmcd_node_power_state{'
+  run 0 -y board metrics
+  expect 'families:'
+  expect '  - name: "bmcd_node_power_state"'
+  expect '    type: "gauge"'
+  expect '    help: "Whether a compute module is powered on."'
+  expect '    samples:'
+  expect '      - labels:'
+  expect '          node: "node1"'
+  expect '        value: 0'
+  expect '      - value: 1'
+  run 0 --yaml board metrics
+  expect 'families:'
+  export BMCLI_ISATTY=1
+  run 0 board metrics
+  expect 'METRIC'
+  expect 'bmcd_node_power_state'
+  expect '0  node=node1'
+  expect 'bmcd_board_info'
+  expect "1  board=$BMCLI_BOARD model="
+  expect_not '{"families"'
+  run 0 -y board metrics
+  expect 'families:'
+  run 0 board metrics -y
+  expect 'families:'
+  expect_not 'METRIC'
+  run 0 board metrics --yaml
+  expect '  - name: "bmcd_build_info"'
+  unset BMCLI_ISATTY
+  run 1 board metrics -y foo
+  expect "unexpected 'foo'"
+  run 1 board metrics foo
+  expect "unexpected 'foo'"
   run 0 help
   expect "Usage: bmcli"
   # bmcli alone: the board status; help only on request
@@ -1981,7 +2020,7 @@ complete "1 2 3 4 all " bmcli node msd start
 complete "1 2 3 4 all " bmcli node msd 3
 complete "list refresh show status up 1 2 3 4 all " bmcli node inventory
 complete "1 2 3 4 all " bmcli node msd stop
-complete "flush restore save status sync " bmcli board
+complete "flush metrics restore save status sync " bmcli board
 complete "stagger " bmcli board restore
 complete "" bmcli help
 complete "" bmcli frob

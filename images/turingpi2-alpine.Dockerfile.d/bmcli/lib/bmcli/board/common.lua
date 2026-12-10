@@ -17,6 +17,8 @@ local common = {
   settle_ms = 100,
   -- link of the node's switch port, "1" = up; drops once a module is off
   link = "/sys/class/net/node%d/carrier",
+  -- the switch's uplink ports, bridged with node1..4 in sw0 (metrics)
+  uplinks = { "ge0", "ge1" },
   -- power shutdown: en is the RK1's power button, a falling edge starts a
   -- clean shutdown (measured on an RK1: poweroff after 2.7 s, link down after
   -- 4.2 s); then wait for the link to drop, settle, switch the rail off

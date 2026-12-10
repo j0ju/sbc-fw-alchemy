@@ -53,6 +53,51 @@ local function new_world(board)
     w.lines[string.format("node%d-en", n)] = 0
     w.files[string.format("/sys/class/net/node%d/carrier", n)] = "0\n"
   end
+  -- the BMC itself, as found (12/2026): one thermal zone; v2.4 (tipi): the
+  -- pwm-fan driver without a device (no cooling device), the SoC's RTC
+  -- only; v2.5 (tp25, v2.5.1): the fan as cooling_device0 (bmcd: "system
+  -- fan"), the board's pcf8563 as rtc0 before the SoC's. tests/api.lua adds
+  -- more for its checks
+  w.files["/proc/uptime"] = "1979.14 3762.03\n"
+  w.files["/proc/sys/kernel/random/boot_id"] = "3f2a6c1e-8b4d-4e2f-9a7c-0d1e2f3a4b5c\n"
+  w.files["/proc/loadavg"] = "0.08 0.09 0.04 1/82 4069\n"
+  w.files["/proc/meminfo"] = "MemTotal:         119552 kB\nMemFree:           29996 kB\n"
+    .. "MemAvailable:      81924 kB\nBuffers:            2048 kB\n"
+  w.files["/run/chrony/chronyd.pid"] = "1234\n"
+  w.files["/proc/self/status"] = "Name:\tlua5.4\nVmRSS:\t     740 kB\nThreads:\t1\n"
+  w.files["/sys/class/thermal/thermal_zone0/type"] = "bmc-thermal\n"
+  w.files["/sys/class/thermal/thermal_zone0/temp"] = "36118\n"
+  w.files["/sys/bus/platform/drivers/pwm-fan/bind"] = ""
+  w.files["/sys/bus/platform/drivers/pwm-fan/uevent"] = ""
+  w.files["/sys/bus/platform/drivers/pwm-fan/unbind"] = ""
+  if board == "v2_5" then
+    w.files["/sys/class/thermal/cooling_device0/type"] = "pwm-fan\n"
+    w.files["/sys/class/thermal/cooling_device0/cur_state"] = "3\n"
+    w.files["/sys/class/thermal/cooling_device0/max_state"] = "6\n"
+    w.files["/sys/bus/platform/drivers/pwm-fan/system-fan/uevent"] = ""
+    -- the zone bound to the fan four times (its trip points), governor on
+    w.files["/sys/class/thermal/thermal_zone0/mode"] = "enabled\n"
+    w.files["/sys/class/rtc/rtc0/name"] = "rtc-pcf8563 0-0051\n"
+    w.files["/sys/class/rtc/rtc1/name"] = "sun6i-rtc 7090000.rtc\n"
+  else
+    w.files["/sys/class/rtc/rtc0/name"] = "sun6i-rtc 7090000.rtc\n"
+  end
+  -- the systems on the card, as tipi after an update and reboot: the new one
+  -- running (the loop device of /rom) and CURRENT, the old one kept
+  local rootfs = "/rom/mnt/ROOTFS.turingpi2-alpine.2026-12-10-18.22-bc604db"
+  w.files["/proc/mounts"] = "/dev/loop0 /rom squashfs ro,relatime,errors=continue 0 0\n"
+  w.files["/sys/block/loop0/loop/backing_file"] = rootfs .. "/root.sqfs\n"
+  w.files[rootfs .. "/root.sqfs"] = string.rep("s", 4000)
+  w.files[rootfs .. "/boot/build.meta"] = "turingpi2-alpine.2026-12-10-18.22-bc604db\n"
+  w.files["/rom/mnt/ROOTFS.turingpi2-alpine.2026-12-10-16.39-c05a921+dirty/root.sqfs"] = string.rep("s", 3000)
+  w.files["/rom/mnt/ROOTFS.turingpi2-alpine.2026-12-10-16.39-c05a921+dirty/boot/build.meta"] =
+    "turingpi2-alpine.2026-12-10-16.39-c05a921+dirty\n"
+  w.realpaths = { ["/rom/mnt/CURRENT"] = rootfs }
+  -- the switch's uplinks: ge0 up at 1 Gbit/s, ge1 down
+  w.files["/sys/class/net/ge0/carrier"] = "1\n"
+  w.files["/sys/class/net/ge0/speed"] = "1000\n"
+  w.files["/sys/class/net/ge0/statistics/rx_bytes"] = "123456\n"
+  w.files["/sys/class/net/ge1/carrier"] = "0\n"
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"
   w.files["/sys/class/leds/fp::status/brightness"] = "0\n"
   -- node USB (msd), an RK1 on node 1, a CM4 on node 3
@@ -75,8 +120,14 @@ local function new_world(board)
     w.usbboot = {}
     w.usb = {}
     w.links = {}
+    if board == "v2_5" then -- the fan's zone links (its four trip points)
+      for i = 0, 3 do w.links["/sys/class/thermal/thermal_zone0/cdev" .. i] = "../cooling_device0" end
+    end
     w.dirs = {}
-    for _, d in ipairs({ "/sys/bus/usb/devices", "/sys/block", "/sys/bus/usb/drivers/rockusb" }) do w.dirs[d] = true end
+    for _, d in ipairs({ "/sys/bus/usb/devices", "/sys/block", "/sys/bus/usb/drivers/rockusb",
+      "/sys/class/thermal", "/sys/bus/platform/drivers/pwm-fan", "/sys/class/rtc", "/rom/mnt" }) do
+      w.dirs[d] = true
+    end
     w.files["/opt/rockchip/share/rk3588_spl_loader_v1.08.111.bin"] = "loader\n"
     w.files["/sys/module/usb_storage/parameters/delay_use"] = "1\n"
     w.dirs["/opt/rpiboot/share/rpiboot/msd"] = true
@@ -384,6 +435,12 @@ function hal.spawn_status()
   return r
 end
 
+function hal.readlink(path)
+  local w = load()
+  if w.links and w.links[path] then return w.links[path] end
+  return real.readlink(path)
+end
+
 function hal.realpath(path)
   local w = load()
   if w.realpaths and w.realpaths[path] then return w.realpaths[path] end
@@ -481,6 +538,27 @@ function hal.exec(argv)
     local a = {}
     for i = 3, #argv do a[#a + 1] = argv[i] end
     argv = a
+  end
+  -- chronyc -n tracking, as on tipi (w.chrony: stratum, system = the
+  -- "System time" text)
+  if argv[1] == "chronyc" and argv[2] == "-n" and argv[3] == "tracking" then
+    local c = w.chrony or {}
+    return 0, string.format("Reference ID    : CD2EB2A9 (2001:638:610:be01::103)\nStratum         : %d\n"
+      .. "Ref time (UTC)  : Thu Dec 10 22:46:30 2026\nSystem time     : %s\n"
+      .. "Last offset     : -0.000099266 seconds\nRMS offset      : 0.001068775 seconds\n"
+      .. "Frequency       : 24.239 ppm fast\nLeap status     : %s\n", c.stratum or 2,
+      c.system or "0.000026645 seconds slow of NTP time", c.leap or "Normal")
+  end
+  -- busybox adjtimex, read only: the kernel's NTP state (w.adjtimex: status,
+  -- state; synchronised as found on the boards)
+  if argv[1] == "adjtimex" and not argv[2] then
+    local a = w.adjtimex or {}
+    local state = a.state or 0
+    return 0, string.format("    mode:         0\n-o  offset:       0 us\n-f  freq.adjust:  -1562912 (65536 = 1ppm)\n"
+      .. "    maxerror:     %d\n    esterror:     %d\n    status:       %d ()\n-p  timeconstant: 2\n"
+      .. "    precision:    1 us\n    tolerance:    32768000\n-t  tick:         10000 us\n"
+      .. "    return value: %d (%s)\n", a.maxerror or 16820, a.esterror or 3107, a.status or 8192, state,
+      state == 5 and "error" or "clock synchronized")
   end
   if argv[1] == "rpiboot" then
     w.log[#w.log + 1] = "rpiboot " .. table.concat(argv, " ", 2)
@@ -601,6 +679,12 @@ function hal.read(path)
   if l then return l end
   if w.files[path] ~= nil then return w.files[path] end
   return real.read(path)
+end
+
+function hal.size(path)
+  local w = load()
+  if w.files[path] ~= nil then return #w.files[path] end
+  return real.size(path)
 end
 
 function hal.exists(path)
@@ -729,6 +813,30 @@ hal.mtime = real.mtime
 -- a line read as VALUE but not driven by the BMC (input)
 -- a SATA disk on node n (exported as a second LUN by the CM4 gadget)
 -- any file of the simulated world (eg. /proc/mounts), "" removes it
+-- chronyc tracking: { stratum =, system = "<s> seconds slow|fast of NTP
+-- time", leap = }, nil = as on tipi
+function hal.ctl_chrony(c)
+  local w = load()
+  w.chrony = c
+  save()
+end
+
+-- the kernel's NTP state for adjtimex: { status =, state =, maxerror =,
+-- esterror = }, nil = synchronised
+function hal.ctl_adjtimex(a)
+  local w = load()
+  w.adjtimex = a
+  save()
+end
+
+-- what readlink -f gives for path (eg. /rom/mnt/CURRENT), nil: removed
+function hal.ctl_realpath(path, target)
+  local w = load()
+  w.realpaths = w.realpaths or {}
+  w.realpaths[path] = target
+  save()
+end
+
 function hal.ctl_file(path, content)
   local w = load()
   w.files[path] = content ~= "" and content or nil

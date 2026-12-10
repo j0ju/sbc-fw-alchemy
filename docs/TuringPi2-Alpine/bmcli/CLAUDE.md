@@ -68,6 +68,79 @@ marks in cli.lua and the results of actions.lua). Code:
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 
+## Metrics plan (12/2026, bmcd families still missing)
+
+Smallest first. Each: hardware behaviour into `hal/mock.lua` first, every
+read through `hal.read`/`hal.files` (mockable), a check in `tests/api.lua`,
+the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
+
+1. Small, plain reads of /proc and /sys:
+   - DONE uplink ports `ge0`, `ge1` (`sw0` bridges them with node1..4):
+     `bmcd_switch_port_*{port="ge0",kind="uplink"}`; `uplinks` in
+     `board/common.lua`, same reads as the node ports.
+   - DONE `bmcd_uptime_seconds` (`/proc/uptime`), `bmcd_load1`,
+     `bmcd_load5`, `bmcd_load15` (`/proc/loadavg`).
+   - DONE `bmcd_memory_total_bytes`, `bmcd_memory_free_bytes`,
+     `bmcd_memory_available_bytes` (`/proc/meminfo`, kB * 1024).
+   - DONE `bmcd_process_resident_bytes`, `bmcd_process_threads`
+     (`/proc/self/status` VmRSS, Threads: the API server forks one
+     process per connection, so these are of that one, near the server's).
+   - DONE `bmcd_temperature_celsius{sensor}` (`thermal_zone*/type`, `temp`
+     / 1000, 0.1 C as bmcd), `bmcd_cooling_state`,
+     `bmcd_cooling_state_max{device}` (`cooling_device*/type`, `cur_state`,
+     `max_state`; a pwm-fan named as bmcd). v2.4 (tipi, 12/2026): one
+     zone `bmc-thermal`, the pwm-fan driver loaded without a device (no
+     cooling device: both cooling families left out), only `rtc0`
+     `sun6i-rtc 7090000.rtc`; the mock has these, tests/api.lua adds
+     zones, a fan and a second RTC. v2.5 (tp25, v2.5.1): the same zone,
+     the fan `cooling_device0` (pwm-fan, bound as `system-fan`: bmcd's
+     `system fan`, 3 of 6 seen), `rtc0` = the board's `rtc-pcf8563
+     0-0051`, `rtc1` = the SoC's; in the mock for v2_5.
+   - DONE `bmcd_rtc_present`, `bmcd_rtc_info{device,name}` (`/sys/class/rtc`).
+2. Medium, kernel interfaces:
+   - DONE `bmcd_clock_synchronised` from the kernel, not the NTP client: the
+     adjtimex(2) state, read by busybox `adjtimex` without options (read
+     only): return value 0 "clock synchronized" (TIME_OK) and STA_UNSYNC
+     (0x40) clear -> 1, TIME_ERROR (5) or STA_UNSYNC set -> 0, no answer
+     -> left out. DONE: the same call gives `maxerror` and `esterror` (us):
+     `bmcd_clock_{max,estimated}_error_seconds`, bmcli only (user:
+     `bmcd_` as the other ones bmcd lacks; only `bmcli_build_info` is
+     `bmcli_`).
+     `bmcd_clock_offset_seconds` is not the kernel's `offset` (the PLL's
+     pending correction, 0 with chrony) and `bmcd_clock_stratum` exists
+     only in the NTP client: both from chrony (user, 12/2026), as bmcd:
+     `chronyc -n tracking` (text: "System time" says slow/fast, the CSV
+     form gives slow as positive), only with chronyd running (its pid
+     file; the socket cannot be opened as a file), `timeout 2`. DONE
+     stratum, offset.
+   - NAND: DONE `bmcd_nand_eraseblocks{state}` (total, available, bad,
+     reserved), `bmcd_nand_eraseblock_size_bytes`, `bmcd_nand_available_bytes` from
+     `/sys/class/ubi/ubi0/` (`total_eraseblocks`, `avail_eraseblocks`,
+     `bad_peb_count`, `reserved_for_bad`, `eraseblock_size`); only with the
+     NAND attached.
+   - firmware slots from `/rom/mnt`: DONE `bmcd_firmware_slot_info{slot,
+     volume,version}` (`running` = the one booted: the loop device of
+     `/rom`, its backing file; `CURRENT` is the next boot; `rollback` = the
+     newest other ROOTFS kept, by name, not the next boot; `OS` has no
+     rollback command: one boots it by pointing `CURRENT` at it),
+     `_size_bytes` (its `root.sqfs`, by seek: no fork), DONE
+     `bmcd_firmware_update_staged` (`CURRENT`, the next boot, is not the
+     running one: after an update, before the reboot).
+3. New state in bmcli:
+   - DONE `bmcd_node_power_on_seconds{node}`: `power_set` marks a rail
+     switched on (wall clock, `boot_id:uptime`, as bmcd), the next
+     `ops:save` stores it as `nodeN_power_on`, `nodeN_power_on_boot`, a
+     node off loses them; no write of their own (user, 12/2026: with the
+     state, cache + the usual flush; extra flushes only by power changes,
+     eg. a reset). The metric: the boot clock within the stamped boot, else
+     the wall clock, not below 0; a node on without a stamp: left out.
+   - DONE `bmcd_cooling_overridden`: read only, as bmcd: the zone bound to
+     the device (its `cdevN` links, by luaposix readlink, no fork) has
+     `mode` `disabled` (governor paused; set by bmcd's fan hold or by hand).
+4. Not applicable: `bmcd_tls_certificate_*` (plain HTTP; only if TLS
+   comes), `bmcd_firmware_promotion_total`,
+   `bmcd_firmware_last_promotion_timestamp_seconds` (no boot health gate).
+
 ## In the image
 
 - turingpi2-alpine: `RECIPE alpine/SBC+kexec` in `Dockerfile.seed`, bmcli
@@ -590,11 +663,20 @@ marks in cli.lua and the results of actions.lua). Code:
     `board`, `images`, ... A user in `/etc/passwd`: its tokens (scoped) or
     PAM (full access); a user only in the db: only its tokens, scoped.
 - `/metrics` (Prometheus text, static token with scope `metrics`):
-  power, rail, en driven, msd, USB route, inventory info (type, model,
-  chip, serial), RAM and disk bytes, port link and speed, rx/tx counters
-  of `/sys/class/net/nodeN`, board info, scrape duration. Read only, no
-  lock, never an inventory refresh. Not yet: BMC health, own counters,
-  `bmcli board metrics`.
+  names and labels as bmcd of the turingpi.xyz firmware (excavador-turing/
+  bmcd, `bmcd/src/api/metrics.rs`, v2.52.0; user decision 12/2026), the
+  ones bmcd lacks in the same `bmcd_` scheme. Power, rail, en driven, msd,
+  USB config and boot pin, inventory info, RAM and disk bytes, port
+  present, link, speed, rx/tx counters of `/sys/class/net/nodeN`, board
+  info, scrape duration. Read only, no lock, never an inventory refresh.
+  `bmcd_build_info` and `bmcli_build_info` (same version, first line of
+  `/boot/build.meta`, else `unknown`): this is bmcli, the `bmcd_` names are
+  compatibility glue. See "Metrics plan" above. `bmcli board metrics`
+  (12/2026): `metrics.data` (the writer keeps each sample as data too),
+  `A.board_metrics` (no lock, not routed: runs locally, as the endpoint
+  reads only); a table (METRIC VALUE LABELS) if stdout is a terminal
+  (luaposix isatty, `BMCLI_ISATTY=1|0` for the tests), else JSON
+  (api.encode), `-y`/`--yaml` YAML (own emitter, strings quoted).
 - Web UI (after the client works): static plain JS or Preact+htm, no build
   step, generated from `GET /v1/`, served from `/opt/bmcli/www`, session
   login. Node serial consoles in the browser later (SSH + picocom for now).
