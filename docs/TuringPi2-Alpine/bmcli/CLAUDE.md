@@ -209,6 +209,29 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   Armbian sees none either), `msd 1` 20 s with bmcd's waits, 15–17 s since
   the shorter waits (below).
 
+- `msd start` stores the inventory (user, 12/2026): `ops:inventory_read(n,
+  m, opts)` (the reading part of `ops:inventory`) and `inventory_store`
+  at the end of `ops:msd`; `inventory refresh` of a node that is off takes
+  msd's result (no second read). Already in msd: `no_unbind` (no
+  rkdeveloptool, chip/flash kept, `inv.kept`); a usbplug read unbinds the
+  disk, so msd takes the disks again and waits for the links
+  (`ops:wait_links`). `gone` errors of msd forget the stale keys.
+- `node flash image IMAGE dev DEV NODES`, `node erase dev DEV NODES` (user,
+  12/2026; not tested on hardware): `ops:flash`, `ops:erase`,
+  `ops:node_disk` (`/dev/nodeN/DEV` must exist and resolve to a disk of
+  node N in `msd_status`), `ops:flash_image` (kind img, `SBC/NAME` or NAME,
+  exact). Writes go through `hal.pipe` (linux: `set -o pipefail; a | b`;
+  dryrun prints; mock logs `pipe ...`, `/mock/pipe_fail` makes one fail).
+  Erase per the user: `wipefs -af` partitions, then the disk, then
+  `ops.ERASE_BYTES` (16 KiB) zeroes at start and end. Mock: `mockctl.lua
+  mdev 1` simulates the hook's links. Completion: `node.VALUES.image|dev`
+  are functions (M.complete calls them). Not in the API (long running,
+  synchronous). Open: progress while writing (dd's output only at the end),
+  `wipefs`/`blockdev` from util-linux (in the image via 110_add_packages).
+  Decompressors: busybox `zcat`, `xzcat`, `bzcat`, `lzcat` (Alpine's
+  busybox has no `xz` applet), `zstdcat` (package zstd, added in 150),
+  `lz4cat` not in the image.
+
 ## Layers: hal, board, config (12/2026)
 
 - hal = how bmcli reaches the hardware (`hal/linux.lua` local sysfs and

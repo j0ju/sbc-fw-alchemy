@@ -30,6 +30,12 @@ return function(inner, out)
     out("would: " .. table.concat(argv, " "))
     return 0, ""
   end
+  function hal.pipe(cmds)
+    local parts = {}
+    for i, argv in ipairs(cmds) do parts[i] = table.concat(argv, " ") end
+    out("would: " .. table.concat(parts, " | "))
+    return 0, ""
+  end
   function hal.symlink(target, link)
     out("would: ln -s " .. target .. " " .. link)
     return true

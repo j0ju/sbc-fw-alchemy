@@ -178,8 +178,9 @@ node power off all'
         # shellcheck disable=SC2086
         "$LUA" "$bmcli" $c > "$tmp/client.out" 2> "$tmp/client.err"
         echo "\$ bmcli $c [exit $?]"
-        # the uptime of the host goes on
-        sed 's/, up [0-9]*s$/, up Ns/' "$tmp/client.out"
+        # the uptime of the host goes on; msd stores the inventory with
+        # its time
+        sed 's/, up [0-9]*s$/, up Ns/; s/[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9:]*Z/TIME/g' "$tmp/client.out"
         # what the server reported is marked "api: "
         sed 's/^\([A-Z]\): api: /\1: /; s/^/stderr: /' "$tmp/client.err"
       done >> "$tmp/client.$1"
@@ -1216,9 +1217,26 @@ node power off all'
   #--- msd NODE: start; inventory
   if [ "$BMCLI_BOARD" = v2_4 ]; then
     fresh "$BMCLI_BOARD"
-    run 0 node msd 1
+    run 0 -v node msd 1
     expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+    # msd start stores the inventory as inventory refresh does
+    expect "I: inventory node1: RK1 RK3588, disks mmcblk0:31.3GB"
+    expect_file "$BMCLI_STATE_CACHE" "node1_type=RK1"
+    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
+    expect_file "$BMCLI_STATE_CACHE" "node1_disks=mmcblk0:31.3GB"
+    # already in msd: no rkdeveloptool again (it unbinds the disk), chip
+    # and flash kept
+    mock clear
+    run 0 node msd 1
+    expect "node1: msd already"
+    expect_changes 0
+    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
     run 0 node msd stop 1
+    # the CM4 with the legacy msd firmware: type only, its warning shown
+    run 0 node msd 3
+    expect "W: node3: legacy msd firmware: no type, RAM and serial"
+    expect_file "$BMCLI_STATE_CACHE" "node3_type=CM4"
+    run 0 node msd stop 3
     # inventory: refused while on, booted into msd and off again
     run 0 node power on 1
     run 2 node inventory refresh 1
@@ -1546,6 +1564,92 @@ node power off all'
   run 1 node msd start foo 1
   expect "unexpected 'foo', expected nodes"
 
+  #--- node flash / erase: a disk of a node in msd, through /dev/nodeN/DEV
+  fresh "$BMCLI_BOARD"
+  mock mdev 1
+  mock file /mmc/RK1/armbian.img.xz xxxx
+  mock file /mmc/RK1/sub/raw.img yyyy
+  mock file /mmc/CM4/armbian.img.xz zzzz
+  run 1 node flash dev mmcblk0 1
+  expect "flash: give image (flash image IMAGE dev DEV NODES)"
+  run 1 node flash image RK1/armbian.img.xz 1
+  expect "flash: give dev"
+  run 1 node flash image RK1/armbian.img.xz dev mmcblk0
+  expect "flash: give the nodes"
+  run 1 node flash image RK1/armbian.img.xz dev mmcblk0 bogus 1
+  expect "flash: unexpected 'bogus', expected image, dev or nodes"
+  run 1 node erase dev mmcblk0 image x 1
+  expect "erase: unexpected 'image', expected dev or nodes"
+  run 1 node erase 1 dev
+  expect "erase: dev needs a value"
+  # not in msd: no /dev/node1/mmcblk0
+  run 2 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "flash: /dev/node1/mmcblk0 does not exist (node1 in msd? bmcli node msd start 1"
+  run 2 node erase dev mmcblk0 1
+  expect "erase: /dev/node1/mmcblk0 does not exist"
+  run 0 node msd 1
+  run 0 node
+  expect "/dev/node1/mmcblk0"
+  run 2 node flash image RK1/nosuch.img dev mmcblk0 1
+  expect "flash: no image 'RK1/nosuch.img' (there: RK1/armbian.img.xz, RK1/sub/raw.img, CM4/armbian.img.xz)"
+  run 2 node flash image CM4/armbian.img.xz dev mmcblk0 1
+  expect "flash: CM4/armbian.img.xz is a CM4 image, node1 is a RK1"
+  run 2 node flash image RK1/armbian.img.xz dev nvme0n1 1
+  expect "flash: /dev/node1/nvme0n1 does not exist"
+  run 1 node erase dev ../x 1
+  expect "erase: invalid disk name '../x'"
+  # no abbreviation of the image: it overwrites a disk
+  run 2 node flash image RK1/armb dev mmcblk0 1
+  expect "flash: no image 'RK1/armb'"
+  mock clear
+  # a NAME both SBCs have: the node's type
+  run 0 node flash image armbian.img.xz dev mmcblk0 1
+  expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0"
+  if mock log | grep -qxF "pipe xzcat /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"; then ok; else
+    current="flash: xz into dd"; fail "$(mock log)"; fi
+  if mock log | grep -qxF "pipe blockdev --rereadpt /dev/node1/mmcblk0"; then ok; else
+    current="flash: partitions read again"; fail "$(mock log)"; fi
+  mock clear
+  run 0 node fl im RK1/sub/raw.img d mmcblk0 1
+  expect "node1: RK1/sub/raw.img written to /dev/node1/mmcblk0"
+  if mock log | grep -qxF "pipe dd if=/mmc/RK1/sub/raw.img of=/dev/node1/mmcblk0 bs=1M conv=fsync"; then ok; else
+    current="flash: uncompressed by dd"; fail "$(mock log)"; fi
+  mock clear
+  run 0 -n node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "would: xzcat /mmc/RK1/armbian.img.xz | dd of=/dev/node1/mmcblk0 bs=1M conv=fsync"
+  expect "(dry run)"
+  expect_changes 0
+  mock file /mock/pipe_fail "dd of="
+  run 2 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "flash /dev/node1/mmcblk0 failed (exit 1): simulated failure"
+  mock file /mock/pipe_fail ""
+  mock file /proc/mounts "/dev/sda1 /mnt ext4 rw 0 0"
+  run 2 node flash image RK1/armbian.img.xz dev mmcblk0 1
+  expect "flash: /dev/sda1 on /mnt mounted on the BMC, unmount first"
+  run 2 node erase dev mmcblk0 1
+  expect "erase: /dev/sda1 on /mnt mounted on the BMC, unmount first"
+  mock file /proc/mounts ""
+  # erase: wipefs on the partitions, the disk, zeroes at start and end
+  mock file /sys/block/sda/sda1/partition 1
+  mock file /sys/block/sda/sda2/partition 2
+  mock clear
+  run 0 node erase dev mmcblk0 1
+  expect "node1: /dev/node1/mmcblk0 erased (wipefs: 2 partitions and the disk, 16 KiB zeroed at start and end)"
+  mock log > "$tmp/out"
+  expect "pipe wipefs -af /dev/sda1"
+  expect "pipe wipefs -af /dev/sda2"
+  expect "pipe wipefs -af /dev/node1/mmcblk0"
+  expect "pipe dd if=/dev/zero of=/dev/node1/mmcblk0 bs=512 count=32 conv=fsync"
+  expect "pipe dd if=/dev/zero of=/dev/node1/mmcblk0 bs=512 count=32 seek=61071328 conv=fsync"
+  current="erase: partitions first"
+  if mock log | head -1 | grep -qxF "pipe wipefs -af /dev/sda1"; then ok; else fail "$(mock log)"; fi
+  mock file /sys/block/sda/sda1/partition ""
+  mock file /sys/block/sda/sda2/partition ""
+  run 0 node msd stop 1
+  run 2 node erase dev mmcblk0 1
+  expect "erase: /dev/node1/mmcblk0 does not exist"
+  for f in /mmc/RK1/armbian.img.xz /mmc/RK1/sub/raw.img /mmc/CM4/armbian.img.xz; do mock file "$f" ""; done
+
   #--- node status: USB and msd view; -v adds rail, en (v2.5: latch)
   fresh "$BMCLI_BOARD"
   for c in "node" "node status" "node power status" "node msd status" "node msd" "board"; do
@@ -1773,8 +1877,8 @@ complete "listen log loglevel nosync " bmcli api start
 complete "" bmcli api start listen
 # options before the object are left out
 complete "api board help image img node " bmcli -v
-complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli node
-complete "boot help inventory msd power status usb 1 2 3 4 all " bmcli -v node
+complete "boot erase flash help inventory msd power status usb 1 2 3 4 all " bmcli node
+complete "boot erase flash help inventory msd power status usb 1 2 3 4 all " bmcli -v node
 complete "off on reset shutdown status " bmcli node power
 complete "off on reset shutdown status " bmcli n p
 complete "delay 1 2 3 4 all " bmcli node power reset
@@ -1791,10 +1895,34 @@ complete "flush restore save status sync " bmcli board
 complete "stagger " bmcli board restore
 complete "" bmcli help
 complete "" bmcli frob
-complete "boot help inventory msd power status usb 1 2 3 4 all " Node
+complete "boot erase flash help inventory msd power status usb 1 2 3 4 all " Node
 complete "off on reset shutdown status " Node power
 complete "start status stop 1 2 3 4 all " Node msd
 complete "sbc 1 2 3 4 all " bmcli node boot
+# flash, erase: image and dev, their values from the image list and the
+# stored inventory
+complete "image dev 1 2 3 4 all " bmcli node flash
+complete "dev 1 2 3 4 all " bmcli node erase
+complete "image 1 2 3 4 all " bmcli node flash dev mmcblk0
+complete "" bmcli node flash image
+mock file /mmc/RK1/armbian.img.xz x
+mock file /mmc/RK1/sub/raw.img x
+mock file /mmc/CM4/armbian.img.xz x
+mock file /mmc/CM4/netgrub.usbboot.bin x
+complete "RK1/armbian.img.xz RK1/sub/raw.img CM4/armbian.img.xz " bmcli node flash image
+complete "RK1/armbian.img.xz RK1/sub/raw.img CM4/armbian.img.xz " bmcli n f 1 i
+for f in /mmc/RK1/armbian.img.xz /mmc/RK1/sub/raw.img /mmc/CM4/armbian.img.xz /mmc/CM4/netgrub.usbboot.bin; do
+  mock file "$f" ""
+done
+mkdir -p "$(dirname "$BMCLI_STATE_CACHE")"
+printf 'node1_disks=mmcblk0:31.3GB:mmc,nvme0n1:1000.2GB:nvme\nnode3_disks=mmcblk0:63.9GB:mmc,sda:500.1GB:sata\n' \
+  > "$BMCLI_STATE_CACHE"
+complete "mmcblk0 nvme0n1 sda " bmcli node erase dev
+complete "mmcblk0 nvme0n1 sda " bmcli node flash image RK1/x.img dev
+complete "mmcblk0 sda " bmcli node erase 3 dev
+complete "mmcblk0 nvme0n1 " bmcli node flash 1 image RK1/x.img dev
+complete "" bmcli node erase 2 dev
+rm -f "$BMCLI_STATE_CACHE"
 mock file /mmc/RK1/netgrub.usbboot.bin x
 mock file /mmc/RK1/storage-gadget.usbboot.bin x
 mock file /opt/bmcli/lib/CM4/rescue.usbboot.bin x

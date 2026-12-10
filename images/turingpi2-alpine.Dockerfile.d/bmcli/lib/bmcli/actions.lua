@@ -287,6 +287,46 @@ function A.msd_stop(ctx, req, each)
   end)
 end
 
+--- flash, erase: a disk of a node in msd ---
+
+-- one node after the other through fn(n), stops at the first error:
+-- { nodes = { r } }
+local function disk_switch(ctx, list, fn, each)
+  local res = { nodes = {} }
+  for _, n in ipairs(list) do
+    local r, e = fn(n)
+    if not r then return res, e end
+    r.dry = ctx.dry or nil
+    res.nodes[#res.nodes + 1] = r
+    if each then each(r) end
+  end
+  return res
+end
+
+-- req.image (image list name: SBC/NAME or NAME), req.dev (the disk as the
+-- node names it, /dev/nodeN/DEV): writes the image to it
+-- { nodes = { { node, dev, link, image, path, sbc, comp, size, ms } } }
+function A.flash(ctx, req, each)
+  if type(req.image) ~= "string" or req.image == "" then return err("flash: give the image: image IMAGE") end
+  if type(req.dev) ~= "string" or req.dev == "" then return err("flash: give the disk: dev DEV") end
+  local list, le = nodes_given(ctx, req, "flash")
+  if not list then return nil, le end
+  return locked(ctx, "node flash image " .. req.image .. " dev " .. req.dev .. " " .. ids(list), function()
+    return disk_switch(ctx, list, function(n) return ctx.ops:flash(n, req.image, req.dev) end, each)
+  end)
+end
+
+-- req.dev: wipefs on its partitions and itself, zeroes at its start and end
+-- { nodes = { { node, dev, link, partitions, bytes, ms } } }
+function A.erase(ctx, req, each)
+  if type(req.dev) ~= "string" or req.dev == "" then return err("erase: give the disk: dev DEV") end
+  local list, le = nodes_given(ctx, req, "erase")
+  if not list then return nil, le end
+  return locked(ctx, "node erase dev " .. req.dev .. " " .. ids(list), function()
+    return disk_switch(ctx, list, function(n) return ctx.ops:erase(n, req.dev) end, each)
+  end)
+end
+
 --- usb ---
 
 -- one node after the other, stops at the first error

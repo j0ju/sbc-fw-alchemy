@@ -42,6 +42,8 @@ bmcli node power shutdown timeout 90 1
 bmcli node msd                  # = node status
 bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 1)
 bmcli node msd stop 1
+bmcli node flash image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1  # write an image to node 1's eMMC (node in msd)
+bmcli node erase dev nvme0n1 1  # wipefs + zeroes at start and end of node 1's NVMe (node in msd)
 bmcli node boot netgrub 2       # boot a USB boot image from RAM, here: U-Boot, DHCP, TFTP, netgrub
 bmcli node boot sbc CM4 netgrub 3  # the same, the node has to be a CM4
 bmcli node usb route bmc 3      # node 3's USB to the BMC (node device), power untouched
@@ -145,7 +147,7 @@ syslogd) it warns once and goes on. Without a terminal only warnings and
 errors are printed, the changes go to syslog.
 
 One switching command at a time: power, msd, usb route/release,
-inventory refresh and the board commands hold a lock (`/run/bmcli/lock`)
+flash, erase, inventory refresh and the board commands hold a lock (`/run/bmcli/lock`)
 while they run. Another one is refused at once, exit code 2:
 `E: busy: 'node msd start 3' (pid 1234) is switching the board, try
 again`; status, inventory show and dry runs are never refused.
@@ -424,6 +426,12 @@ node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  /dev/node3/sda       sda
   those rows; the disks only if the
   node in msd is among them.
 
+`msd start` reads the module and stores it as `inventory refresh` does
+(see Inventory; `-v` prints it as `I: inventory nodeN: ...`); a node that
+was in msd already is not asked over `rkdeveloptool` again (with the usbplug
+loader that unbinds its disk), its `chip` and `flash` stay as stored. When
+no module or no disk shows up, its stale keys are removed as there.
+
 `msd stop NODES` switches the nodes off and releases the boot pin;
 `power on` then boots it from its eMMC again. A
 module that does not show up as a USB boot device within 15 s is left on in
@@ -503,6 +511,48 @@ RK1  img      xz       492K  uboot.mmcblk0.img.xz
 # bmcli img list sbc RK1 kind img -v
 SBC  KIND     COMP     SIZE  NAME  PATH
 RK1  img      xz       492K  uboot.mmcblk0.img.xz  /mmc/RK1/uboot.mmcblk0.img.xz
+```
+
+### Writing a node's disk: `flash`, `erase`
+
+For a node in msd, through the link of its disk `/dev/nodeN/DEV` (DEV: the
+name the node gives it, `mmcblk0`, `nvme0n1`, `sda`, as `msd` and
+`inventory` show it):
+
+* `flash image IMAGE dev DEV NODES` writes IMAGE, an image of kind `img`
+  (`bmcli image list kind img`), as `SBC/NAME` (NAME as the list shows it,
+  subfolders included) or NAME alone (the node's type first, else the only
+  SBC that has it). Exact names only, no abbreviation. A compressed image is
+  unpacked while it is written (`xzcat IMG | dd of=/dev/nodeN/DEV bs=1M
+  conv=fsync`; `zcat`, `bzcat`, `lzcat` of busybox, `zstdcat` of zstd;
+  `.lz4` needs the lz4 package), an uncompressed one by
+  `dd` alone; then `blockdev --rereadpt`, the mdev hook links the new
+  partitions.
+* `erase dev DEV NODES`: `wipefs -af` on each partition of the disk, then
+  on the disk, then 16 KiB of zeroes at its start and its end (MBR, GPT and
+  its backup, the signatures wipefs knows), `blockdev --rereadpt`. Not a
+  full erase: the storage gadgets cannot discard (see the notes on TRIM).
+
+`image` and `dev` are mandatory, the words go in any order with the nodes
+and can be abbreviated (`bmcli n f i RK1/x.img d mmcblk0 1`). Refused
+before anything is written: the image is not there (the error lists the
+ones there), `/dev/nodeN/DEV` does not exist (the node is not in msd, or
+has no such disk: the error lists the stored disks) or is not a disk of
+node N in msd, the image is of another SBC than the node presents, an
+uncompressed image is larger than the disk, the disk or one of its
+partitions is mounted on the BMC. Several nodes one after the other,
+stops at the first error. `-n` prints the commands. The node stays in msd.
+Completion offers `SBC/NAME` of the img images after `image` and the disks
+of the stored inventory (of the nodes given, else of all) after `dev`.
+Local only, not in the REST API yet.
+
+```
+# bmcli node msd 1
+node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)
+# bmcli node flash image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1
+node1: RK1/uboot.mmcblk0.img.xz written to /dev/node1/mmcblk0
+# bmcli node erase dev mmcblk0 1
+node1: /dev/node1/mmcblk0 erased (wipefs: 2 partitions and the disk, 16 KiB zeroed at start and end)
 ```
 
 ### What is in a slot: `inventory`

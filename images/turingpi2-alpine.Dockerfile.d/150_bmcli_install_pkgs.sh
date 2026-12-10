@@ -16,6 +16,10 @@ chroot-apk /target add lua5.4 lua5.4-posix lua5.4-cjson libgpiod
 chroot /target sh -c 'command -v gpioset > /dev/null' || \
   chroot-apk /target add libgpiod-tools
 
+# node flash: zstdcat for .zst images (zcat, xzcat, bzcat, lzcat are busybox;
+# wipefs and blockdev of node erase come with util-linux, 110_add_packages.sh)
+chroot-apk /target add zstd
+
 # kexec hooks in /etc/conf.d/kexec-load (dtc, fdtget, fdtput, dumpimage);
 # kexec-tools come with recipes/alpine/SBC+kexec
 chroot-apk /target add dtc u-boot-tools

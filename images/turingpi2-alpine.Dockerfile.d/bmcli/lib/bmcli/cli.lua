@@ -13,6 +13,7 @@ local config = require("bmcli.config")
 local ops_mod = require("bmcli.ops")
 local log = require("bmcli.log")
 local syslog = require("bmcli.syslog")
+local state = require("bmcli.state")
 
 local M = {}
 
@@ -57,7 +58,9 @@ local USAGE_NODE = [[
                               (USB mux), fails if another node is in msd or
                               starting it; v2.5: several nodes (USB hub), one
                               after the other, RK1s without their gadget
-                              (usbplug) one at a time (rkdeveloptool)
+                              (usbplug) one at a time (rkdeveloptool); reads
+                              and stores the inventory as inventory refresh
+                              does (-v shows it)
   @@@@ msd stop NODES         nodes off, USB boot released
   @@@@ boot [sbc SBC] IMG NODES
                               boot a USB boot image from RAM: the node boots
@@ -75,6 +78,21 @@ local USAGE_NODE = [[
                               v2.4: its USB released, the disks go). v2.4:
                               one node at a time, fails if another node is
                               in msd; a node in msd is switched off first
+  @@@@ flash image IMAGE dev DEV NODES
+                              write IMAGE to the disk DEV of a node in msd,
+                              through /dev/nodeN/DEV (DEV: the node's name of
+                              the disk, eg. mmcblk0, nvme0n1, sda, as msd and
+                              inventory show it). IMAGE: SBC/NAME or NAME of
+                              bmcli image list kind img (exact, a NAME of the
+                              node's type first); .gz, .xz, .zst, .bz2, .lz4,
+                              .lzma are unpacked while written. Fails if the
+                              image or /dev/nodeN/DEV does not exist, the
+                              image is of another type than the node, a
+                              partition of the disk is mounted on the BMC
+  @@@@ erase dev DEV NODES    wipe the disk DEV of a node in msd, through
+                              /dev/nodeN/DEV: wipefs -af on each partition,
+                              then on the disk, then 16 KiB of zeroes at its
+                              start and its end; fails as flash does
   @@@@ usb [status] [NODES]   same as status
   @@@@ usb route bmc NODES    the node's USB to the BMC as USB device (its
                               running OS may offer a gadget), the BMC host;
@@ -513,6 +531,14 @@ local function disk_list(disks)
   return #t > 0 and table.concat(t, ", ") or "no disk"
 end
 
+-- an inventory in one line: type, chip, RAM, serial, MAC, disks
+local function inv_line(n, inv)
+  return string.format("node%d: %s%s%s%s%s, disks %s", n, inv.type or "unknown",
+    inv.chip and (" " .. inv.chip) or "", inv.ram and (", RAM " .. inv.ram) or "",
+    inv.serial and (", serial " .. inv.serial) or "", inv.mac and (", MAC " .. inv.mac) or "",
+    inv.disks ~= "" and inv.disks or "-")
+end
+
 local function msd_start(ctx)
   return done(ctx.actions.msd_start(ctx, request(ctx), function(r)
     if r.dry then
@@ -523,6 +549,15 @@ local function msd_start(ctx)
       out("%s", line)
     end
     info(ctx, "node%d: %s", r.node, table.concat(r.actions, ", "))
+    -- the inventory it stored
+    local inv = r.inventory
+    if inv then
+      info(ctx, "inventory %s", inv_line(r.node, inv))
+      if inv.warning then ctx.log:warning("%snode%s: %s", srv(ctx), r.node, inv.warning) end
+    end
+    if r.inventory_flush_error then
+      ctx.log:warning("%sstate not flushed: %s", srv(ctx), r.inventory_flush_error.errmsg or "?")
+    end
   end))
 end
 
@@ -638,6 +673,61 @@ local function boot(argv, i, ctx)
     if not synced then return nil, se end
   end
   return true
+end
+
+-- flash image IMAGE dev DEV NODES, erase dev DEV NODES: the DATA words
+-- (abbreviations allowed) each with its value, in any order with the
+-- nodes; returns { image =, dev = } | nil, err
+local DISK_WORDS = { flash = { "image", "dev" }, erase = { "dev" } }
+local function disk_args(argv, i, ctx, action)
+  local words, v = DISK_WORDS[action], {}
+  while argv[i] do
+    local ok, e = parse_ids(argv[i], ctx, ctx.ops.p.nodes)
+    if e then return nil, e end
+    if not ok then
+      local w, me = CLI.match(words, argv[i])
+      if me then return nil, me end
+      if not w then
+        return err(string.format("%s: unexpected '%s', expected %s or nodes", action, argv[i], table.concat(words, ", ")))
+      end
+      if argv[i + 1] == nil then return err(string.format("%s: %s needs a value", action, w)) end
+      if v[w] and v[w] ~= argv[i + 1] then return err(string.format("%s: %s given twice", action, w)) end
+      v[w] = argv[i + 1]
+      i = i + 1
+    end
+    i = i + 1
+  end
+  for _, w in ipairs(words) do
+    if not v[w] then
+      return err(string.format("%s: give %s (%s)", action, w,
+        action == "flash" and "flash image IMAGE dev DEV NODES" or "erase dev DEV NODES"))
+    end
+  end
+  return v
+end
+
+local function flash(argv, i, ctx)
+  local v, e = disk_args(argv, i, ctx, "flash")
+  if not v then return nil, e end
+  return done(ctx.actions.flash(ctx, request(ctx, { image = v.image, dev = v.dev }), function(r)
+    local line = string.format("node%d: %s written to %s%s", r.node, r.image, r.link, r.dry and " (dry run)" or "")
+    if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+    out("%s", line)
+    info(ctx, "node%d: %s (%s)", r.node, r.path, r.comp ~= "" and r.comp or "uncompressed")
+  end))
+end
+
+local function erase(argv, i, ctx)
+  local v, e = disk_args(argv, i, ctx, "erase")
+  if not v then return nil, e end
+  return done(ctx.actions.erase(ctx, request(ctx, { dev = v.dev }), function(r)
+    local np = #(r.partitions or {})
+    local line = string.format("node%d: %s erased (wipefs: %s%s, %d KiB zeroed at start and end)%s", r.node,
+      r.link, np > 0 and string.format("%d partition%s and ", np, np == 1 and "" or "s") or "", "the disk",
+      r.bytes // 1024, r.dry and " (dry run)" or "")
+    if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
+    out("%s", line)
+  end))
 end
 
 local usb = {
@@ -763,10 +853,7 @@ function inventory.refresh(argv, i, ctx)
   return done(ctx.actions.inventory_refresh(ctx, request(ctx), function(item)
     local n, inv = item.node, item.inventory
     if inv then
-      out("node%d: %s%s%s%s%s, disks %s", n, inv.type or "unknown",
-        inv.chip and (" " .. inv.chip) or "", inv.ram and (", RAM " .. inv.ram) or "",
-        inv.serial and (", serial " .. inv.serial) or "", inv.mac and (", MAC " .. inv.mac) or "",
-        inv.disks ~= "" and inv.disks or "-")
+      out("%s", inv_line(n, inv))
       if inv.model or inv.flash then info(ctx, "node%d: %s", n, inv.model or inv.flash) end
       if inv.warning then ctx.log:warning("%snode%s: %s", srv(ctx), n, inv.warning) end
       if item.flush_error then
@@ -789,10 +876,13 @@ local node = {
   power = power,
   msd = msd,
   boot = boot,
+  flash = flash,
+  erase = erase,
   inventory = inventory,
   -- completion: boot's DATA word sbc and its values; the image names
-  -- (COMPLETE, from the files)
-  ARGS = { boot = BOOT_SBC },
+  -- (COMPLETE, from the files); flash/erase: image and dev, their values
+  -- found by a function (VALUES)
+  ARGS = { boot = BOOT_SBC, flash = DISK_WORDS.flash, erase = DISK_WORDS.erase },
   VALUES = { sbc = board_common.image_types },
   usb = usb,
 }
@@ -814,7 +904,7 @@ function node.DEFAULT(argv, i, ctx)
         return err(string.format("the nodes go last now: '%s %s %s'",
           ctx.prog_node or "node", table.concat(rest, " "), table.concat(ids, " ")))
       end
-      return err(string.format("unknown class '%s', expected status, power, msd, boot, inventory or nodes", argv[j]))
+      return err(string.format("unknown class '%s', expected status, power, msd, boot, flash, erase, inventory, usb or nodes", argv[j]))
     end
     j = j + 1
   end
@@ -1216,6 +1306,43 @@ node.COMPLETE = {
   end,
 }
 
+-- the node ids among the words from i on (nil: none given)
+local function complete_nodes(ws, i)
+  local ctx = {}
+  for j = i, #ws do
+    if not (j > i and CLI.match({ "image", "dev" }, ws[j - 1])) then parse_ids(ws[j], ctx, 4) end
+  end
+  return ctx.nodes
+end
+
+-- flash image: SBC/NAME of the images of kind img
+node.VALUES.image = function()
+  local hal = complete_hal()
+  if not hal then return {} end
+  local c = {}
+  for _, x in ipairs(ops_mod.image_list(hal, board_common, { kind = "img" })) do c[#c + 1] = x.sbc .. "/" .. x.name end
+  return c
+end
+
+-- flash/erase dev: the disks of the stored inventory (of the nodes given,
+-- else of all), each once
+node.VALUES.dev = function(ws, i)
+  local hal = complete_hal()
+  if not hal then return {} end
+  local ok, t = pcall(state.load_saved, hal)
+  if not ok then return {} end
+  t = t or {}
+  local nodes = complete_nodes(ws, i) or { 1, 2, 3, 4 }
+  local seen, c = {}, {}
+  for _, n in ipairs(nodes) do
+    for _, d in ipairs(inv_disks({ disks = t[string.format("node%d_disks", n)] })) do
+      if d[1] ~= "" and not seen[d[1]] then seen[d[1]] = true; c[#c + 1] = d[1] end
+    end
+  end
+  table.sort(c)
+  return c
+end
+
 -- node ids offered (both board profiles have 4 nodes; no hardware access here)
 local COMPLETE_IDS = { "1", "2", "3", "4", "all" }
 
@@ -1270,6 +1397,7 @@ function M.complete(words)
       -- a value follows: its choices, if the table lists them
       local c = {}
       if type(values[w]) == "table" then for _, v in ipairs(values[w]) do c[#c + 1] = v end end
+      if type(values[w]) == "function" then c = values[w](ws, i) end
       return c
     end
   end

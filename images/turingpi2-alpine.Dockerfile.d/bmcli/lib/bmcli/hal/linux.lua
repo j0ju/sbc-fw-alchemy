@@ -168,6 +168,19 @@ function hal.exec(argv)
   return run(table.concat(q, " "))
 end
 
+-- runs a pipeline: cmds a list of argv tables, the first one's stdout
+-- into the next; returns rc (the first failing one, pipefail), the
+-- combined stderr and last stdout
+function hal.pipe(cmds)
+  local parts = {}
+  for i, argv in ipairs(cmds) do
+    local q = {}
+    for j, a in ipairs(argv) do q[j] = shquote(a) end
+    parts[i] = table.concat(q, " ")
+  end
+  return run("set -o pipefail; " .. table.concat(parts, " | "))
+end
+
 -- canonical path (symlinks resolved), nil if it does not exist
 function hal.realpath(path)
   local rc, out = run("readlink -f " .. shquote(path))

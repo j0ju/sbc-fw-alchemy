@@ -170,7 +170,22 @@ local function usb_strings(w, n, kind)
 end
 local MUX = { { 0, 0, 1, 1 }, { 1, 0, 1, 1 }, { 1, 1, 0, 0 }, { 1, 1, 1, 0 } }
 
+-- the mdev hook's links of node n's disks (/dev/nodeN/<name>), simulated
+-- with "mockctl.lua mdev 1": gone with the disk
+local function unlink_disks(w, n, lun)
+  for l = lun or 0, lun or 1 do
+    local dev = "/dev/" .. disk_path(w, n, l):match("[^/]+$")
+    for link, target in pairs(w.links) do
+      if target == dev and link:find("^/dev/node%d+/") then
+        w.links[link] = nil
+        if w.realpaths then w.realpaths[link] = nil end
+      end
+    end
+  end
+end
+
 local function usb_remove(w, n)
+  unlink_disks(w, n)
   local d = devdir(w, n)
   w.dirs[d] = nil
   w.files[d .. "/idVendor"] = nil
@@ -323,6 +338,20 @@ function hal.gpio_set_lines(chip, list)
   return true
 end
 
+-- a pipeline (flash, erase): logged as "pipe CMD | CMD"; fails (exit 1)
+-- if the file /mock/pipe_fail (mockctl file) is a part of the line
+function hal.pipe(cmds)
+  local w = load()
+  local parts = {}
+  for i, argv in ipairs(cmds) do parts[i] = table.concat(argv, " ") end
+  local line = table.concat(parts, " | ")
+  w.log[#w.log + 1] = "pipe " .. line
+  save()
+  local f = (w.files["/mock/pipe_fail"] or ""):gsub("\n$", "")
+  if f ~= "" and line:find(f, 1, true) then return 1, "simulated failure\n" end
+  return 0, ""
+end
+
 function hal.realpath(path)
   local w = load()
   if w.realpaths and w.realpaths[path] then return w.realpaths[path] end
@@ -392,6 +421,15 @@ local function add_disk(w, n, vendor, model, sectors, lun, rev)
   w.files[disk .. "/device/vendor"] = vendor .. "\n"
   w.files[disk .. "/device/model"] = model .. "\n"
   w.files[disk .. "/device/rev"] = (rev or "msd ") .. "\n"
+  if w.mdev then
+    -- the name as the hook gives it: the gadget's inquiry name, the
+    -- loaders' disk is the eMMC
+    local name = (vendor .. model):gsub("%s+$", ""):gsub("[^%w_.-]", "_")
+    if vendor == "Rockchip" or vendor == "RPi-MSD-" then name = "mmcblk0" end
+    local link = string.format("/dev/node%d/%s", n, name)
+    w.links[link] = "/dev/" .. disk:match("[^/]+$")
+    w.realpaths[link] = w.links[link]
+  end
 end
 
 -- the nodes whose USB boot device is a Rockusb one (maskrom, usbplug)
@@ -551,6 +589,7 @@ function hal.write(path, value)
     end
     if not n then save() return nil, { errmsg = "write " .. path .. ": No such device", exitcode = 2 } end
     if path:find("unbind$") then
+      unlink_disks(w, n, 0)
       w.dirs[RKDRV .. "/" .. intf] = nil
       for _, k in ipairs({ "", "/device" }) do w.dirs[disk_path(w, n, 0) .. k] = nil end
     else
@@ -677,6 +716,13 @@ function hal.ctl_emmc(n, on)
   local w = load()
   w.noemmc = w.noemmc or {}
   w.noemmc[n] = not on or nil
+  save()
+end
+
+-- the mdev hook's /dev/nodeN/<name> links of the disks added from now on
+function hal.ctl_mdev(on)
+  local w = load()
+  w.mdev = on or nil
   save()
 end
 
