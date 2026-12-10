@@ -1964,15 +1964,33 @@ end
 
 -- erases the disk dev of node n in msd, through /dev/nodeN/DEV: wipefs -af
 -- on each partition, then on the disk, then zeroes ERASE_BYTES at its
--- start and its end. Returns { node, dev, link, partitions, bytes, ms }
--- | nil, err
-function ops:erase(n, dev)
+-- start and its end; then the node off again unless opts.keep_msd (see
+-- disk_done). Returns { node, dev, link, partitions, bytes, ms,
+-- msd_started, msd_stopped, warning } | nil, err
+function ops:erase(n, dev, opts)
+  opts = opts or {}
+  local r, e = self:erase_write(n, dev)
+  return self:disk_done(n, opts.keep_msd, r, e)
+end
+
+function ops:erase_write(n, dev)
   local t0 = self.hal.now_ms()
   local disk, m = self:node_disk(n, dev, "erase")
   if not disk then return nil, m end
   t0 = self.hal.now_ms()
   local be = busy(self, "erase", disk)
   if be then return nil, be end
+  if disk.dry then
+    -- dry run of a node not in msd yet: size and partitions not known
+    for _, c in ipairs({ { "wipefs", "-af", "<partitions>" }, { "wipefs", "-af", disk.link },
+      { "dd", "if=/dev/zero", "of=" .. disk.link, "bs=512", "count=" .. ops.ERASE_BYTES // 512, "conv=fsync" },
+      { "dd", "if=/dev/zero", "of=" .. disk.link, "bs=512", "count=" .. ops.ERASE_BYTES // 512, "seek=<end>",
+        "conv=fsync" } }) do
+      self.hal.pipe({ c })
+    end
+    return { node = n, dev = dev, link = disk.link, partitions = {}, bytes = ops.ERASE_BYTES, ms = 0,
+      msd_started = true }
+  end
   if not disk.size or disk.size < 2 * ops.ERASE_BYTES then
     return nil, { errmsg = string.format("erase: %s: size %s unknown or too small", disk.link, tostring(disk.size)),
       exitcode = 2, kind = "state" }

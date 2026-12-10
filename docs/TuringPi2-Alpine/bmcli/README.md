@@ -43,7 +43,7 @@ bmcli node msd                  # = node status
 bmcli node msd 1                # RK1 disks as /dev/sdX on the BMC (= msd start 1)
 bmcli node msd stop 1
 bmcli node flash image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1  # write an image to node 1's eMMC (msd, then off)
-bmcli node erase dev nvme0n1 1  # wipefs + zeroes at start and end of node 1's NVMe
+bmcli node erase -k dev nvme0n1 1  # wipefs + zeroes at start and end of node 1's NVMe, kept in msd
 bmcli node boot netgrub 2       # boot a USB boot image from RAM, here: U-Boot, DHCP, TFTP, netgrub
 bmcli node boot sbc CM4 netgrub 3  # the same, the node has to be a CM4
 bmcli node usb route bmc 3      # node 3's USB to the BMC (node device), power untouched
@@ -568,8 +568,8 @@ Local only, not in the REST API yet.
 node1: RK1/uboot.mmcblk0.img.xz written to /dev/node1/mmcblk0 (node off again)
 # bmcli node flash -k image RK1/uboot.mmcblk0.img.xz dev mmcblk0 1
 node1: RK1/uboot.mmcblk0.img.xz written to /dev/node1/mmcblk0 (put into msd, kept)
-# bmcli node erase dev mmcblk0 1
-node1: /dev/node1/mmcblk0 erased (wipefs: 2 partitions and the disk, 16 KiB zeroed at start and end)
+# bmcli node erase -k dev mmcblk0 1
+node1: /dev/node1/mmcblk0 erased (wipefs: 2 partitions and the disk, 16 KiB zeroed at start and end) (kept in msd)
 ```
 
 ### What is in a slot: `inventory`

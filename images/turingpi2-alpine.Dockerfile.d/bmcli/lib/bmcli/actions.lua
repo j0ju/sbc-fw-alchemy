@@ -333,7 +333,7 @@ function A.erase(ctx, req, each)
   local list, le = nodes_given(ctx, req, "erase")
   if not list then return nil, le end
   return locked(ctx, "node erase dev " .. req.dev .. " " .. ids(list), function()
-    return disk_switch(ctx, list, function(n) return ctx.ops:erase(n, req.dev) end, each)
+    return disk_switch(ctx, list, function(n) return ctx.ops:erase(n, req.dev, { keep_msd = req.keep_msd }) end, each)
   end)
 end
 

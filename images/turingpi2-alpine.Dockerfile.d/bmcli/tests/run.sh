@@ -1595,6 +1595,8 @@ node power off all'
   expect "(node off again) (dry run)"
   run 0 -n -k node flash image RK1/armbian.img.xz dev mmcblk0 1
   expect "(put into msd, kept) (dry run)"
+  run 0 -n node erase dev mmcblk0 1
+  expect "would: wipefs -af /dev/node1/mmcblk0"
   expect_changes 0
   # not in msd: put into msd first; the disk not there then: refused, the
   # node off again; -k: it stays in msd
@@ -1694,9 +1696,14 @@ node power off all'
   mock file /sys/block/sda/sda1/partition ""
   mock file /sys/block/sda/sda2/partition ""
   run 0 node msd stop 1
-  # off: put into msd, -k (before the object too, --keep-msd): kept in msd
-  run 0 -k node flash image RK1/armbian.img.xz dev mmcblk0 1
-  expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0 (put into msd, kept)"
+  # off: put into msd, off again after; -k (before the object too,
+  # --keep-msd): kept in msd
+  run 0 node erase dev mmcblk0 1
+  expect "node1: /dev/node1/mmcblk0 erased (wipefs: the disk, 16 KiB zeroed at start and end) (node off again)"
+  run 0 node 1
+  expect "node1 off"
+  run 0 -k node erase dev mmcblk0 1
+  expect "node1: /dev/node1/mmcblk0 erased (wipefs: the disk, 16 KiB zeroed at start and end) (put into msd, kept)"
   run 0 node msd
   expect "node1 on"
   run 0 node flash --keep-msd image RK1/armbian.img.xz dev mmcblk0 1

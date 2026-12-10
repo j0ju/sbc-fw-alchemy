@@ -96,8 +96,10 @@ local USAGE_NODE = [[
                               On a terminal (BMCLI_PROGRESS) a progress bar
                               of the image read, bytes written, throughput
                               now and on average, the time left
-  @@@@ erase dev DEV NODES    wipe the disk DEV of a node in msd (put into
-                              it first, as flash), through
+  @@@@ erase [-k] dev DEV NODES
+                              wipe the disk DEV of a node in msd (put into
+                              it first, off again after, -k: kept in msd,
+                              as flash), through
                               /dev/nodeN/DEV: wipefs -af on each partition,
                               then on the disk, then 16 KiB of zeroes at its
                               start and its end; fails as flash does
@@ -714,7 +716,7 @@ local function disk_args(argv, i, ctx, action)
   for _, w in ipairs(words) do
     if not v[w] then
       return err(string.format("%s: give %s (%s)", action, w,
-        action == "flash" and "flash [-k] image IMAGE dev DEV NODES" or "erase dev DEV NODES"))
+        action == "flash" and "flash [-k] image IMAGE dev DEV NODES" or "erase [-k] dev DEV NODES"))
     end
   end
   return v
@@ -786,11 +788,11 @@ end
 local function erase(argv, i, ctx)
   local v, e = disk_args(argv, i, ctx, "erase")
   if not v then return nil, e end
-  return done(ctx.actions.erase(ctx, request(ctx, { dev = v.dev }), function(r)
+  return done(ctx.actions.erase(ctx, request(ctx, { dev = v.dev, keep_msd = v.keep }), function(r)
     local np = #(r.partitions or {})
-    local line = string.format("node%d: %s erased (wipefs: %s%s, %d KiB zeroed at start and end)%s", r.node,
+    local line = string.format("node%d: %s erased (wipefs: %s%s, %d KiB zeroed at start and end)%s%s", r.node,
       r.link, np > 0 and string.format("%d partition%s and ", np, np == 1 and "" or "s") or "", "the disk",
-      r.bytes // 1024, r.dry and " (dry run)" or "")
+      r.bytes // 1024, msd_note(r), r.dry and " (dry run)" or "")
     if ctx.timing then line = line .. string.format(" %dms", r.ms or 0) end
     out("%s", line)
     if r.warning then ctx.log:warning("node%d: %s", r.node, r.warning) end
