@@ -433,6 +433,30 @@ end
 --- board ---
 
 -- { board, model, boot = ops:boot_info(), + A.status }
+--- images ---
+
+-- the images below the image dirs, as ops:images finds them; req.sbc,
+-- req.kind: only these (exact values, as the CLI passes them after its
+-- matching; nil: all). { images = { { sbc, kind, comp, size, name, path,
+-- shadowed } }, dir (where to put them), sbc, kind } | nil, err (usage)
+function A.image_list(ctx, req)
+  local p = ctx.ops.p
+  local f = {}
+  for _, k in ipairs({ "sbc", "kind" }) do
+    local v = req[k]
+    if v ~= nil then
+      local choices = k == "sbc" and (p.image_types or {}) or require("bmcli.ops").IMAGE_KINDS
+      local ok = false
+      for _, c in ipairs(choices) do if v == c then ok = true end end
+      if not ok then
+        return err(string.format("%s: expected %s, got '%s'", k, table.concat(choices, ", "), tostring(v)))
+      end
+      f[k] = v
+    end
+  end
+  return { images = ctx.ops:images(f), dir = (p.gadget_dirs or { "/mmc" })[1], sbc = f.sbc, kind = f.kind }
+end
+
 function A.board_status(ctx, req)
   local res = A.status(ctx, req)
   res.board, res.model = ctx.ops.p.name, ctx.ops.p.model

@@ -1,0 +1,462 @@
+# bmcli REST API, v1
+
+The REST API that `bmcli api start` serves (the bmc service with
+`BMC_API=yes`, the default). Setup, listeners, logging and the service:
+`README.md`, section REST API. This file is the reference for clients: the
+routes, what they take, what they answer.
+
+The examples are answers of the simulated board (`BMCLI_HAL=mock`), JSON
+reformatted, long lists cut (`...`).
+
+## Basics
+
+- HTTP/1.1, one request per connection (`Connection: close`). The body
+  needs `Content-Length` (no chunked transfer: 501). Limits: request head
+  16 KiB (431), body 64 KiB (413), 10 s to send the request (408).
+- Base: `/v1`. Trailing slashes are ignored (`/v1/` = `/v1`). Names are
+  exact, no abbreviations or aliases as on the command line (`image`, not
+  `img`; `list`, not `ls`).
+- Reads are `GET`, the fields in the query: `?nodes=1,3`.
+- Switches are `POST` with `Content-Type: application/json` (else 415) and
+  a JSON object as body (else 400); an empty body is an empty object.
+  Query fields work there too, the body wins.
+- Unknown fields: 400. A route takes `nodes`, `dry` and the fields listed
+  for it.
+- Answers are JSON (`/metrics` excepted), objects with sorted keys. Node
+  maps (keyed by node number) are objects with string keys (`"3"`), empty
+  tables are `[]`.
+- Switches run one at a time (the board lock, shared with the local CLI).
+  A busy board answers 409 at once, there is no queue. Reads never wait.
+- The request is synchronous: the answer comes when the action is done (an
+  `msd start` of an RK1 takes ~10 s, a `shutdown` up to its `timeout`).
+
+### Fields
+
+| field | where | value |
+|---|---|---|
+| `nodes` | all node routes | `3`, `[1,3]`, `"1,3"`, `"2-4"`, `"all"`, `"1 3"`, `["1-2", 4]`; 1..N (N = `nodes` of `GET /v1`). Reads: none = all. Switches: required (400 without) |
+| `dry` | all routes | `true`, `1`, `"1"`, `"true"`, `"yes"`: a dry run, nothing switched; the steps it would take come in `log` with `dry: true` |
+| `delay` | `power/reset` | seconds off between off and on, 0..3600 |
+| `timeout` | `power/shutdown` | seconds to wait for the node to go down before cutting the power, 0..3600 |
+| `target` | `usb/route` | `"bmc"` (the only one so far) |
+| `sbc` | `image` | `RK1`, `CM4`, `CM5` (exact case); none = all |
+| `kind` | `image` | `img`, `tar`, `usbboot`; none = all |
+
+`delay` and `timeout` are numbers or numeric strings, fractions allowed
+(milliseconds). The board lock is held that long.
+
+### Answer
+
+```json
+{
+  "ok": true,
+  "result": { ... },
+  "log": [ { "level": "notice", "message": "power: node3 off -> on (rail on, en=1)" } ]
+}
+```
+
+| key | |
+|---|---|
+| `ok` | `true` on success (HTTP 200), `false` otherwise |
+| `result` | the action's result, see the routes. On a failure too, when the action got that far (what was done before it failed) |
+| `log` | what the action reported, level `info` and above, in order: `notice` the changes (also in the server's syslog), `info` waits and steps, `warning`, `err`. `dry: true` marks the steps of a dry run. Not on login, logout, `GET /v1` and refusals before the action |
+| `error` | on a failure: `kind`, `message`; from an action also `exitcode` (the CLI's exit code), and where it applies `limit` (422) or `holder` (409, who holds the board lock) |
+
+### Errors
+
+| HTTP | `kind` | when |
+|---|---|---|
+| 400 | `usage` | unknown field, bad node, bad seconds, malformed JSON, nodes missing on a switch, a bad `target`, `sbc` or `kind` |
+| 401 | `unauthorized` | TCP without credentials, wrong ones, expired session (with `WWW-Authenticate: Basic realm=...`) |
+| 403 | `forbidden` | a static token whose scopes do not cover the path |
+| 404 | `notfound` | no such route (CLI only commands too: `board save`, ...) |
+| 405 | `usage` | wrong method (`Allow:` names the right one) |
+| 409 | `busy` | another switch runs (board lock), another node is in msd (v2.4) |
+| 409 | `state` | the board state does not allow it |
+| 413, 431, 408 | `usage` | request too large or too slow |
+| 415 | `usage` | POST without `Content-Type: application/json` |
+| 422 | `unsupported` | the board cannot do it: msd of several nodes on v2.4 (`limit.msd_max`), `usb release` on v2.5 |
+| 429 | `busy` | TCP: too many failed logins from this address (`Retry-After: 60`) |
+| 500 | `failed` | the action failed (eg. no USB boot device), internal error |
+| 501 | `usage` | `Transfer-Encoding` sent |
+| 503 | `busy` / `failed` | TCP: too many requests at once (`Retry-After: 60`); PAM helper not available |
+
+```json
+HTTP/1.1 422 Unprocessable Content
+{"ok": false, "log": [],
+ "error": {"kind": "unsupported", "exitcode": 1, "limit": {"msd_max": 1},
+  "message": "msd start: Turing Pi 2 (v2.4) routes one node at a time to the BMC (USB mux), give one node"}}
+```
+
+```json
+HTTP/1.1 409 Conflict
+{"ok": false, "log": [], "result": {"nodes": []},
+ "error": {"kind": "busy", "exitcode": 2,
+  "message": "node3 is in msd; Turing Pi 2 (v2.4) routes one node at a time to the BMC (USB mux): bmcli node msd stop 3"}}
+```
+
+## Authentication
+
+The unix socket (`/run/bmcli/api.sock`, mode 0600) needs none: its file
+mode is the access control, the user is `unix`. Over TCP every request but
+`POST /v1/login` needs one of these (setup: `README.md`):
+
+| | send | access |
+|---|---|---|
+| Basic | `Authorization: Basic ...` (`curl -u user`), checked by PAM on each request | all |
+| session | cookie `bmcli_session=TOKEN` or `Authorization: Bearer TOKEN`, from `POST /v1/login` | all |
+| static token | `Authorization: Bearer TOKEN` from `/etc/bmcli/static.token.db` | its scopes |
+
+Scopes are path prefixes: `node` = `/v1/node` and below, `board` =
+`/v1/board...`, `image` = `/v1/image...`, `metrics` = `/metrics`, `*` = all. `GET /v1` is allowed for
+every valid token. A failed login costs ~1 s (Basic with PAM ~3 s); 10
+failed logins from an address within 60 s (`api_max_fail=`): 429 for the
+rest of that minute.
+
+### `POST /v1/login`
+
+Body `{"user": "...", "password": "..."}`, checked by PAM.
+
+```json
+HTTP/1.1 200 OK
+Set-Cookie: bmcli_session=TOKEN; Path=/; HttpOnly; SameSite=Strict
+{"ok": true, "result": {"user": "admin", "token": "TOKEN", "idle_s": 1800, "max_s": 43200}}
+```
+
+`token`: 64 hex digits. The session ends after `idle_s` without a request,
+after `max_s` at most, on logout, and when the user's `/etc/shadow` entry
+changes. `Secure` is added to the cookie with `api_cookie_secure=yes`.
+Errors: 400 (user or password missing), 401 (wrong), 503 (PAM helper
+failed).
+
+### `POST /v1/logout`
+
+Ends the session the request came with, clears the cookie (`Max-Age=0`).
+Empty body, `Content-Type: application/json`.
+
+```json
+{"ok": true, "result": {"user": "admin", "session": "ended"}}
+```
+
+`session` is `"none"` when the request was authenticated otherwise (Basic,
+static token).
+
+## Routes
+
+| method | path | CLI | fields |
+|---|---|---|---|
+| GET | `/v1` | | |
+| GET | `/v1/node`, `/v1/node/status` | `node` | nodes |
+| GET | `/v1/node/power`, `.../power/status` | `node power` | nodes |
+| POST | `/v1/node/power/on` | `node power on` | nodes |
+| POST | `/v1/node/power/off` | `node power off` | nodes |
+| POST | `/v1/node/power/reset` | `node power reset` | nodes, delay |
+| POST | `/v1/node/power/shutdown` | `node power shutdown` | nodes, timeout |
+| GET | `/v1/node/usb`, `.../usb/status` | `node usb` | nodes |
+| POST | `/v1/node/usb/route` | `node usb route bmc` | nodes, target |
+| POST | `/v1/node/usb/release` | `node usb release` | nodes |
+| GET | `/v1/node/msd`, `.../msd/status` | `node msd` | nodes |
+| POST | `/v1/node/msd/start` | `node msd start` | nodes |
+| POST | `/v1/node/msd/stop` | `node msd stop` | nodes |
+| GET | `/v1/node/inventory`, `.../status`, `.../list` | `node inventory` | nodes |
+| GET | `/v1/node/inventory/show` | `node inventory show` | nodes (required) |
+| POST | `/v1/node/inventory/refresh` | `node inventory refresh` | nodes |
+| GET | `/v1/board`, `/v1/board/status` | `board` | |
+| GET | `/v1/image/list` | `image list` (`image`) | sbc, kind |
+| GET | `/metrics` | | |
+
+Not in the API (local CLI only): `board save|flush|restore|sync`, `node
+boot`, `node flash`, `node erase`, `api start`. TODO: `image add|upload`,
+`image del|rm` (see the end).
+
+### `GET /v1`
+
+The board and the routes, generated from the command tables: a client
+builds its UI from it.
+
+```json
+{"ok": true, "result": {
+  "board": "v2_4", "model": "Turing Pi 2 (v2.4)", "nodes": 4,
+  "limits": {"msd_max": 1, "mux": true, "hub": false},
+  "routes": [
+    {"method": "GET", "path": "/v1/board"},
+    ...
+    {"method": "POST", "path": "/v1/node/power/reset", "seconds": ["delay"]},
+    {"method": "POST", "path": "/v1/node/usb/route", "fields": ["target"]},
+    ...
+  ]}}
+```
+
+| key | |
+|---|---|
+| `board` | `v2_4`, `v2_5` |
+| `nodes` | number of node slots |
+| `limits.msd_max` | nodes in msd at once: 1 on v2.4 (USB mux), 4 on v2.5 (USB hub) |
+| `limits.mux`, `limits.hub` | how the node USB reaches the BMC: one at a time through the mux (v2.4), all through a hub (v2.5) |
+| `routes[]` | `method`, `path`; `seconds`: fields in seconds; `fields`: other fields. `nodes` and `dry` are not listed |
+
+### Status: `GET /v1/node` and `.../power`, `.../usb`, `.../msd`
+
+The same answer on all four: the whole board status (all nodes, whatever
+`nodes` says) plus the stored inventory of the selected nodes. `result.nodes`
+is the selection, the CLI renders only those.
+
+```json
+{"ok": true, "log": [], "result": {
+  "nodes": [1, 3],
+  "inventory": {"3": {"type": "CM4", "disks": "mmcblk0:63.9GB", "inventory": "2026-12-10T16:24:46Z"}},
+  "status": {
+    "board": "v2_4",
+    "power_led": "0",
+    "nodes": [
+      {"node": 1, "power": "off", "rail": "off", "en": 0, "en_driven": true},
+      ...
+    ],
+    "usb": {"to": "usb-a", "port_power": "disabled",
+            "nodes": [{"boot": 0, "device": 0}, ...]},
+    "msd": []
+  }}}
+```
+
+`status`:
+
+| key | |
+|---|---|
+| `nodes[]` | per slot, in order: `node`; `power` `on`, `off`, `partial` (rail on, en held low), `unknown`; `rail` `on`/`off`; `en` level 0/1; `en_driven` (the BMC drives the line); v2.5: `latch` `on`/`off`; `msd` (the node's msd entry when in msd) |
+| `power_led` | `"0"`, `"1"` |
+| `usb.to` | where the node USB goes: `usb-a` (v2.4 front port), `usb-c` (v2.5), `bmc` |
+| `usb.node` | v2.4: the node on the mux, when one is routed |
+| `usb.nodes[]` | per slot: `boot` (USB boot pin asserted), v2.4: `device` (1 device mode, 0 host) |
+| `usb.port_power` | v2.4: the USB-A port power |
+| `usb.node1`, `usb.hub` | v2.5: node 1's USB source (`hub`, ...), the hub's USB path |
+| `latch` | v2.5: the power latch: per node `"1"`..`"4"`, `rail[]`, `shadow` (register value), `valid` |
+| `msd[]` | the nodes in msd: `node`, `driver` (`rpiboot`, `rockusb`), `id` (USB id), `disk`, `disks[]` (`dev`, `name`, `node_name`, `model`, `size` bytes, `link` = `/dev/nodeN/NAME` when present), `usb` (manufacturer, product, serial), `routing`, `drv` (driver details) |
+
+`inventory`: see `GET /v1/node/inventory`.
+
+### `POST /v1/node/power/on`, `off`, `reset`, `shutdown`
+
+`{"nodes": [1, 3]}`; `reset` takes `delay` (off time), `shutdown` takes
+`timeout` (it presses the node's button, waits for its link to go down or
+`timeout`, then cuts the rail).
+
+```json
+{"ok": true,
+ "log": [{"level": "notice", "message": "power: node1 off -> on (rail on, en=1)"},
+         {"level": "notice", "message": "power: node3 off -> on (rail on, en=1)"}],
+ "result": {
+   "action": "on",
+   "nodes": [
+     {"node": 1, "want": "on", "before": "off", "after": "on", "changed": true,
+      "actions": ["rail on", "en=1"], "ms": 100},
+     {"node": 3, ...}
+   ],
+   "saved": {"changed": true, "flushed": false, "cache": "/run/cache/bmcli/state",
+             "path": "/var/lib/bmcli/state", "why": "not due, flushed 0s before the change"}}}
+```
+
+| key | |
+|---|---|
+| `action` | as asked |
+| `nodes[]` | `node`, `want` (the action), `before`, `after` (power state), `changed` (something was switched; a reset changes, though on stays on), `actions` (the steps; `[]` when nothing to do), `ms` |
+| `saved` | the board state after the change: `changed`, `cache`, `path`, `flushed` (written to `path`), `why` (not flushed), `flush_error`, `error`. `[]` in a dry run. Problems saving go to the server's log, not to the answer's `log` |
+
+Already in the wanted state: 200, `changed: false`, no `saved`.
+
+Dry run, `{"nodes": "3", "dry": true}`:
+
+```json
+{"ok": true,
+ "log": [{"dry": true, "level": "info", "message": "would: echo disabled > /sys/bus/platform/devices/node3-power/state"},
+         {"dry": true, "level": "info", "message": "would: sleep 100ms"},
+         {"dry": true, "level": "info", "message": "would: gpioset -t0 node3-en=0"},
+         {"level": "info", "message": "power: node3 on -> off (rail off, en=0)"}],
+ "result": {"action": "off", "nodes": [{"node": 3, "before": "on", "after": "off", "changed": true, ...}],
+            "saved": []}}
+```
+
+### `POST /v1/node/usb/route`, `release`
+
+`{"nodes": [2], "target": "bmc"}`: the node's USB to the BMC. `release`
+(v2.4 only, 422 on v2.5): the mux off.
+
+```json
+{"ok": true,
+ "log": [{"level": "notice", "message": "usb: node2 to the BMC (usb to bmc, usb mux node2, role device)"}],
+ "result": {"nodes": [{"node": 2, "changed": true, "actions": ["usb to bmc", "usb mux node2", "role device"]}]}}
+```
+
+v2.5 adds `hub: true` per node.
+
+### `POST /v1/node/msd/start`, `stop`
+
+`start`: the node's storage on the BMC as a block device (power off, USB
+boot, the USB loader, the storage firmware). v2.4: one node, and none other
+in msd (422, 409). v2.5: several, one after the other.
+
+```json
+{"ok": true,
+ "log": [{"level": "notice", "message": "power: node3 on -> off (rail off, en=0)"},
+         {"level": "notice", "message": "usb: node3 to the BMC, boot pin set"},
+         ...
+         {"level": "notice", "message": "usbboot: node3 msd firmware up, 0.0 seconds, 1 disk"}],
+ "result": {"nodes": [{
+   "node": 3, "ms": 700, "driver": "rpiboot",
+   "actions": ["power off", "usb to bmc", "usb mux node3", "usb boot", "power on", "msd firmware loaded"],
+   "disk": {"dev": "/dev/sda", "name": "sda", "node_name": "mmcblk0", "id": "0a5c:0001",
+            "model": "0001", "size": 63864569856},
+   "disks": [ ...the same... ],
+   "inventory": {"node": 3, "type": "CM4", "disks": "mmcblk0:63.9GB", "driver": "rpiboot",
+                 "id": "0a5c:0001", "inventory": "2026-12-10T16:24:46Z",
+                 "usb": {"manufacturer": "Broadcom", "product": "Compute Module"},
+                 "warning": "legacy msd firmware: no type, RAM and serial (...)"}}]}}
+```
+
+Per node: `driver` (`rpiboot` CM4 and alike, `rockusb` RK1), `disk` (the
+first), `disks[]` (`dev` on the BMC, `node_name` the node's name for it,
+`size` bytes), `inventory` (as read now, see below), `actions`, `ms`;
+`already: true` when it was in msd already. In a dry run `dry: true`.
+
+`stop`: power off, USB back.
+
+```json
+{"ok": true,
+ "log": [{"level": "notice", "message": "power: node3 on -> off (rail off, en=0)"},
+         {"level": "notice", "message": "usb: node3 out of msd, boot pin released"}],
+ "result": {"nodes": [{"node": 3, "actions": ["power off"]}]}}
+```
+
+### Inventory: `GET /v1/node/inventory`, `.../show`, `POST .../refresh`
+
+`GET /v1/node/inventory` (and `/status`, `/list`): the stored inventory of
+the selected nodes (all without `nodes`), never refreshed.
+
+```json
+{"ok": true, "log": [], "result": {
+  "nodes": [1, 2, 3, 4],
+  "inventory": {"3": {"type": "CM4", "disks": "mmcblk0:63.9GB", "inventory": "2026-12-10T16:24:46Z"}}}}
+```
+
+Per node (what the module told): `type` (`CM4`, `RK1`, ...), `chip`
+(`RK3588`), `ram`, `serial`, `flash`, `disks` (`NAME:SIZE`, comma
+separated), `inventory` (when, UTC). Nodes never read are left out.
+
+`GET /v1/node/inventory/show?nodes=3`: the same, `nodes` required, plus
+`missing` (the asked nodes without an inventory).
+
+`POST /v1/node/inventory/refresh` `{"nodes": [3]}`: reads the module (a node
+that is off is started into msd and switched off again: that takes the
+board lock and seconds per node).
+
+```json
+{"ok": true, "log": [ ... ],
+ "result": {"nodes": [{"node": 3, "inventory": {"node": 3, "type": "CM4", "driver": "rpiboot",
+   "id": "0a5c:0001", "disks": "mmcblk0:63.9GB", "inventory": "2026-12-10T16:24:46Z",
+   "usb": {...}, "warning": "..."}}]}}
+```
+
+A node that could not be read: `error` in its item, the answer 500 with
+`message: "inventory incomplete"`.
+
+### `GET /v1/board`, `/v1/board/status`
+
+The node status of all nodes (as `GET /v1/node`), the stored inventory, and
+the board:
+
+```json
+{"ok": true, "log": [], "result": {
+  "board": "v2_4", "model": "Turing Pi 2 (v2.4)",
+  "boot": {"kind": "u-boot", "uptime_s": 10978},
+  "nodes": [1, 2, 3, 4],
+  "inventory": { ... },
+  "status": { ... }}}
+```
+
+`boot.kind`: how the BMC was started, `kexec` (node power kept) or
+`u-boot`; `uptime_s` of the BMC.
+
+### `GET /v1/image/list`
+
+The image files below `/mmc/<SBC>/`, then the image's
+`/opt/bmcli/lib/<SBC>/` (`README.md`, Images). Read only, no lock.
+`?sbc=RK1&kind=img` filters; without them, all. Only this path: `bmcli
+image` alone is `image list` on the CLI, `GET /v1/image` is 404.
+
+```json
+{"ok": true, "log": [], "result": {
+  "dir": "/mmc",
+  "images": [
+    {"sbc": "RK1", "kind": "usbboot", "comp": "", "size": 1,
+     "name": "storage-gadget.usbboot.bin", "path": "/mmc/RK1/storage-gadget.usbboot.bin"},
+    {"sbc": "RK1", "kind": "img", "comp": "xz", "size": 10,
+     "name": "uboot.mmcblk0.img.xz", "path": "/mmc/RK1/uboot.mmcblk0.img.xz"},
+    {"sbc": "RK1", "kind": "usbboot", "comp": "", "size": 1, "shadowed": true,
+     "name": "storage-gadget.usbboot.bin", "path": "/opt/bmcli/lib/RK1/storage-gadget.usbboot.bin"}
+  ]}}
+```
+
+| key | |
+|---|---|
+| `images[]` | by SBC, then dir, then name: `sbc`; `kind` (`img`, `tar`, `usbboot`, by the file name); `comp` the compressor (`gzip`, `xz`, `zstd`, `bzip2`, `lz4`, `lzma`; `""` none); `size` bytes; `name` the path below the SBC dir (`test/try.usbboot.bin`); `path`; `shadowed: true` a `usbboot` image a former dir has too (not used) |
+| `dir` | where images go (`/mmc`), for a "none found" hint |
+| `sbc`, `kind` | the filters, when given |
+
+`?sbc=rk1`: 400, `sbc: expected RK1, CM4, CM5, got 'rk1'` (the CLI matches
+case and abbreviations, the API not).
+
+### `GET /metrics`
+
+Prometheus text format (`text/plain; version=0.0.4`), read only, no lock,
+never an inventory refresh. Over TCP a static token with scope `metrics`.
+
+| metric | labels |
+|---|---|
+| `bmcli_board_info` | board, model |
+| `bmcli_boot_info` | kind |
+| `bmcli_power_led_on` | |
+| `bmcli_usb_route_info` | to, node (v2.4) |
+| `bmcli_node_power_on`, `bmcli_node_rail_on`, `bmcli_node_en`, `bmcli_node_en_driven` | node |
+| `bmcli_node_power_state` | node, state (`on`, `off`, `partial`, `unknown`) |
+| `bmcli_node_usb_device`, `bmcli_node_usb_boot`, `bmcli_node_msd` | node |
+| `bmcli_node_info` | node, type, model, chip, serial (inventory) |
+| `bmcli_node_ram_bytes` | node |
+| `bmcli_node_disk_bytes` | node, disk (GB as 1e9 bytes, 0.1 GB steps) |
+| `bmcli_node_inventory_timestamp_seconds` | node |
+| `bmcli_node_link_up`, `bmcli_node_link_speed_bits` | node (switch port `nodeN`) |
+| `bmcli_node_network_{receive,transmit}_{bytes,packets,errs,drop}_total` | node |
+| `bmcli_scrape_duration_seconds` | |
+
+## Examples
+
+```sh
+S="--unix-socket /run/bmcli/api.sock"
+J="-H Content-Type:application/json"
+curl -s $S http://bmc/v1                                   # board, limits, routes
+curl -s $S 'http://bmc/v1/node/power?nodes=1,3'
+curl -s $S $J -d '{"nodes":[3]}' http://bmc/v1/node/power/on
+curl -s $S $J -d '{"nodes":"2-4","dry":true}' http://bmc/v1/node/power/off
+curl -s $S $J -d '{"nodes":[1],"delay":5}' http://bmc/v1/node/power/reset
+curl -s $S $J -d '{"nodes":[3]}' http://bmc/v1/node/msd/start
+curl -s $S 'http://bmc/v1/image/list?sbc=RK1&kind=img'
+
+# over TCP
+curl -s -u admin http://bmc:8080/v1/board                  # Basic, PAM
+TOKEN=$(curl -s $J -d '{"user":"admin","password":"..."}' http://bmc:8080/v1/login | jq -r .result.token)
+curl -s -H "Authorization: Bearer $TOKEN" http://bmc:8080/v1/node
+curl -s -H "Authorization: Bearer $TOKEN" $J -d '{}' http://bmc:8080/v1/logout
+curl -s -H "Authorization: Bearer METRICS_TOKEN" http://bmc:8080/metrics
+```
+
+`ok` and the HTTP status say whether it worked; the CLI's exit code is in
+`error.exitcode`.
+
+## TODO
+
+- `image add|upload`: put an image into `/mmc/<SBC>/`. The body limit is
+  64 KiB now: either a streamed upload (`PUT /v1/image/<SBC>/<NAME>`, the
+  body written as it comes, the size checked against the free space first)
+  or copy by scp and only list here.
+- `image del|rm`: remove an image (`DELETE /v1/image/<SBC>/<NAME>` or `POST
+  /v1/image/rm`), under the board lock, never one a flash or boot uses.
+- Both switch, so the scope `image` would allow writes too: a read-only
+  scope is open (see the notes).

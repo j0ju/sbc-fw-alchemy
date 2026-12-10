@@ -2,7 +2,9 @@
 
 Findings from hardware sessions on a Turing Pi 2 v2.4 BMC (Linux 6.18.63,
 U-Boot 2024.01) and ideas not done yet. User docs: `README.md` next to this
-file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
+file, the REST API reference `API.md` (keep it in step with the `API`
+marks in cli.lua and the results of actions.lua). Code:
+`images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 ## Rules
 
@@ -522,8 +524,10 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   read/write/exec and needs hundreds of round trips for one `msd start`).
   The server runs ops; the client sends the command and renders the result
   with the same renderers as the local CLI.
-- Exposed: `/v1/node/{status,power,usb,msd,inventory}`, `/v1/board/status`;
-  later `node vlan`, `node flash`, `images`. CLI only: `board
+- Exposed: `/v1/node/{status,power,usb,msd,inventory}`, `/v1/board/status`,
+  `/v1/image/list` (12/2026, user: `image list` read only, `image` =
+  list on the CLI only, add/upload
+  and del/rm TODO); later `node vlan`, `node flash`. CLI only: `board
   save|flush|restore|sync`. API only: `GET /v1/` (command tree and board
   limits: `msd_max`, `mux`, `hub`), `login`, `logout`, `/metrics`. The
   command tables mark what they expose (eg. `API = { "status", "on", ... }`),
@@ -778,8 +782,12 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   detection by USB id only. Put later runs next to it.
 - Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
   `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
-  ports, never ge*/mgmt/4094), `images` upload (streamed bodies vs scp),
-  read-only vs switching scopes.
+  ports, never ge*/mgmt/4094), read-only vs switching scopes.
+- TODO (user, 12/2026): `image add|upload` (streamed body past http.lua's
+  64 KiB limit, or scp to `/mmc/<SBC>` and only a listing; space on /mmc,
+  name checks as `node boot`), `image del|rm` (a switch: board lock; never
+  an image in use by a running flash or boot). Both CLI and API; scope
+  `image` then covers read and write (see read-only vs switching scopes).
 
 ## Ideas, not done
 
@@ -834,7 +842,9 @@ file. Code: `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
   grammar): `ops:images()` over `gadget_dirs`/`<SBC>`, kind by name only
   (`ops.image_kind`: img `*.img[.COMP]`, tar `*.tar[.COMP]`/`.tgz`...,
   usbboot `*.usbboot.bin`), `hal.files()` (one `find -L ... -exec stat`).
-  CLI only, no API route; completion offers the values (`VALUES` entries
+  `actions.image_list` (sbc, kind exact), API `GET /v1/image/list`
+  only (user: no `/v1/image`; `image` = list is the CLI's DEFAULT;
+  `M.commands.ALIASES` keeps `img` out of the routes); completion offers the values (`VALUES` entries
   that are lists). Not done from the idea: the type by magic (compression
   `1f 8b`, `fd 37 7a 58 5a`, `28 b5 2f fd`, `BZh`, `04 22 4d 18`; tar
   `ustar` at 257, MBR `55 aa` at 510, GPT `EFI PART` at 512). Follow-up:

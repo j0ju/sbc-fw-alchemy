@@ -26,7 +26,8 @@ api.STATUS = { usage = 400, unsupported = 422, busy = 409, state = 409, notfound
 --- routes ---
 
 -- { [path] = { path, method, call, req, seconds, fields } } from the API
--- marks of the command tables, under /v1
+-- marks of the command tables, under /v1; "status" also on the table's
+-- path; tables named in ALIASES skipped
 function api.routes(commands)
   local routes = {}
   local function walk(t, path)
@@ -41,7 +42,9 @@ function api.routes(commands)
       end
     end
     for k, v in pairs(t) do
-      if type(k) == "string" and k:find("^%l") and type(v) == "table" then walk(v, path .. "/" .. k) end
+      if type(k) == "string" and k:find("^%l") and type(v) == "table" and not (t.ALIASES and t.ALIASES[k]) then
+        walk(v, path .. "/" .. k)
+      end
     end
   end
   walk(commands, "/v1")

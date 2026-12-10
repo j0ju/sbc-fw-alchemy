@@ -1100,10 +1100,12 @@ function image.list(argv, i, ctx)
     f[w] = val
     i = i + 2
   end
-  local list = ctx.ops:images(f)
+  local res, le = ctx.actions.image_list(ctx, f)
+  if not res then return nil, le end
+  local list = res.images
   if #list == 0 then
     -- the dir to put them in, not the image's own /opt/bmcli/lib
-    local d = (ctx.ops.p.gadget_dirs or { "/mmc" })[1]
+    local d = res.dir
     out("no %simages found in %s", f.kind and (f.kind .. " ") or "", f.sbc and (d .. "/" .. f.sbc) or d)
     return true
   end
@@ -1124,7 +1126,9 @@ image.DEFAULT = image.list
 -- fields (req), DATA words in seconds (seconds: <word>_ms in the request),
 -- fields passed on as they are (fields). "status" also answers on the
 -- table's own path (/v1/node/power). Not listed, CLI only: board save,
--- flush, restore, sync; inventory up (= refresh).
+-- flush, restore, sync; inventory up (= refresh); aliases of a table
+-- (M.commands.ALIASES: img); image ls (= list); image alone (= list,
+-- the CLI's DEFAULT: the API has /v1/image/list only).
 local GET_STATUS = { method = "GET", call = "status" }
 node.API = { status = GET_STATUS }
 power.API = {
@@ -1151,6 +1155,10 @@ inventory.API = {
   refresh = { method = "POST", call = "inventory_refresh" },
 }
 boardcmd.API = { status = { method = "GET", call = "board_status" } }
+-- TODO: image add|upload (a streamed body: over the 64 KiB body limit of
+-- http.lua; or scp to /mmc/<SBC>), image del|rm (a switch: the board
+-- lock, never an image a node is booting from)
+image.API = { list = { method = "GET", call = "image_list", fields = { "sbc", "kind" } } }
 
 --- the API server ---
 
@@ -1336,6 +1344,8 @@ M.commands = {
   image = image,
   img = image,
   api = apicmd,
+  -- other names of a table: no API routes of their own
+  ALIASES = { img = true },
   help = help,
   DEFAULT = function(argv, i, ctx)
     if argv[i] then return err("unknown object '" .. argv[i] .. "', try 'help'") end

@@ -56,6 +56,9 @@ check(R["/v1/node"] and R["/v1/node"].method == "GET", "route GET /v1/node")
 check(R["/v1/node/power/on"] and R["/v1/node/power/on"].method == "POST", "route POST /v1/node/power/on")
 check(R["/v1/board"] and R["/v1/board/status"], "route /v1/board")
 check(not R["/v1/board/save"] and not R["/v1/board/sync"] and not R["/v1/node/inventory/up"], "CLI only: not routed")
+check(R["/v1/image/list"] and R["/v1/image/list"].call == "image_list", "route GET /v1/image/list")
+check(not R["/v1/image"] and not R["/v1/img"] and not R["/v1/img/list"] and not R["/v1/image/ls"]
+  and not R["/v1/image/status"], "image: list only, no routes for image alone, img, ls")
 
 -- describe
 local st, a = call("GET", "/v1/")
@@ -73,6 +76,23 @@ st, a = call("GET", "/v1/node/power?nodes=1,3")
 check(st == 200 and #a.result.nodes == 2, "GET ?nodes=1,3")
 st, a = call("GET", "/v1/board")
 check(st == 200 and a.result.board == board and a.result.boot, "GET /v1/board")
+
+-- image list
+st, a = call("GET", "/v1/image/list")
+check(st == 200 and a.ok and type(a.result.images) == "table" and a.result.dir == "/mmc", "GET /v1/image/list")
+st, a = call("GET", "/v1/image")
+check(st == 404 and a.error.kind == "notfound", "GET /v1/image: 404 (CLI only: image = image list)")
+st, a = call("GET", "/v1/image/list?sbc=RK1&kind=img")
+check(st == 200 and a.result.sbc == "RK1" and a.result.kind == "img", "GET /v1/image/list?sbc=RK1&kind=img")
+st, a = call("GET", "/v1/image/list?sbc=rk1")
+check(st == 400 and a.error.kind == "usage" and a.error.message:find("sbc: expected RK1", 1, true),
+  "image list: exact sbc, 400")
+st, a = call("GET", "/v1/image/list?kind=iso")
+check(st == 400 and a.error.message:find("kind: expected img", 1, true), "image list: bad kind, 400")
+st, a = call("GET", "/v1/image/list?name=x")
+check(st == 400 and a.error.message == "unknown field 'name'", "image list: unknown field, 400")
+st, a = call("POST", "/v1/image/list", "{}")
+check(st == 405, "image list: POST 405")
 
 -- refusals
 st, a = call("GET", "/v1/nope")

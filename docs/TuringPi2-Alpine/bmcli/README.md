@@ -500,7 +500,9 @@ also `tgz`, `txz`, `tzst`, `tbz`/`tbz2`). Other files are left out. A
 `usbboot` image in `/opt/bmcli/lib` that `/mmc` has too is not used, it is
 marked `(shadowed)`. NAME is the path in the SBC dir (`test/try.usbboot.bin`);
 `-v` (before `image` or after `list`) adds the full path. None there:
-`no images found in /mmc` (`/mmc/SBC` with `sbc`). Local only, not in the REST API.
+`no images found in /mmc` (`/mmc/SBC` with `sbc`). In the REST API as
+`GET /v1/image/list` (`API.md`; `image` alone is CLI only), where SBC and KIND are exact (`RK1`, not `rk1`).
+Not there yet: adding (uploading) and removing images.
 
 ```
 # bmcli image list sbc RK1
@@ -813,7 +815,7 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     `/etc/bmcli/static.token.db` (0600 root, edited by hand, lines
     `user:token:scopes`, `#` comments; scopes comma separated): only the
     paths below its scopes (`node` = `/v1/node` and below, `board`,
-    `metrics` = `/metrics`, `*` all; `/v1`, the route list, always), 403
+    `image`, `metrics` = `/metrics`, `*` all; `/v1`, the route list, always), 403
     for the others.
 - Limits over TCP (the unix socket has none): at most `api_max_conn=`
   (16) requests at once, more get 503 at once; an address with
@@ -855,6 +857,8 @@ Routes: `GET /v1` lists them. Answers: `{"ok", "result", "log", "error":
 {"kind", "message"}}`; error kinds as HTTP status: usage 400, unauthorized
 401, forbidden 403, notfound 404, busy/state 409, unsupported 422 (eg. msd
 of two nodes on v2.4), failed 500. `dry=1` (query or body) is a dry run.
+
+The routes, their fields and answers in detail: `API.md`.
 
 ## Tests
 

@@ -107,6 +107,13 @@ local function build(route, path, ctx, req)
       q[#q + 1] = "nodes=" .. table.concat(ids, ",")
     end
     if p.dry then q[#q + 1] = "dry=1" end
+    for _, f in ipairs(route.fields or {}) do
+      if p[f] ~= nil then
+        q[#q + 1] = f .. "=" .. tostring(p[f]):gsub("[^%w%-._~]", function(c)
+          return string.format("%%%02X", c:byte())
+        end)
+      end
+    end
     return path .. (#q > 0 and ("?" .. table.concat(q, "&")) or ""), {}, ""
   end
   return path, { ["content-type"] = "application/json" }, api.encode(p)

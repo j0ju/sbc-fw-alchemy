@@ -171,9 +171,19 @@ node inventory refresh 2
 node inventory show 2
 board
 board sync
+image
+image list
+image list sbc RK1 kind img
+img ls -v
+image list sbc CM5 kind tar
+image list sbc CM6
 node power off all'
     client_run() { # <tag>: every command, output to $tmp/client.<tag>
       : > "$tmp/client.$1"
+      mock file /mmc/RK1/uboot.mmcblk0.img.xz 0123456789
+      mock file /mmc/RK1/storage-gadget.usbboot.bin x
+      mock file /opt/bmcli/lib/RK1/storage-gadget.usbboot.bin x
+      mock file /mmc/CM4/rootfs.tgz x
       printf '%s\n' "$client_cmds" | while IFS= read -r c; do
         # shellcheck disable=SC2086
         "$LUA" "$bmcli" $c > "$tmp/client.out" 2> "$tmp/client.err"
@@ -200,6 +210,9 @@ node power off all'
     current="client: the commands went through the API"
     grep -c "unix POST /v1/node/power/on" "$tmp/client.server" > "$tmp/out"
     if [ "$(cat "$tmp/out")" -ge 2 ]; then ok; else cat "$tmp/client.server" >> "$tmp/out"; fail "no access lines"; fi
+    current="client: image list went through the API"
+    if grep -q "unix GET /v1/image/list?sbc=RK1&kind=img 200" "$tmp/client.server"; then ok
+    else cat "$tmp/client.server" > "$tmp/out"; fail "no access line"; fi
     current="client: board sync stays local"
     if ! grep -q "board/sync" "$tmp/client.server"; then ok; else fail "board sync through the API"; fi
     current="client: the server synced the board before serving"
