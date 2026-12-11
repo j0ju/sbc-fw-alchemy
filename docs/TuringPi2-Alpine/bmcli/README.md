@@ -763,7 +763,9 @@ enabled, both would fight over the lines. The image enables it unless
 `BMC_ENABLE=no`; `rcbmc` (from `update-rc`) calls it too. Stop runs on reboot
 and poweroff too (default runlevel left before `mount-ro`), so the cached state
 reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
-`RO=yes`) the flush fails with a warning. Stop never fails: errors are
+`RO=yes`) stop makes it writable for that (`/etc/init.d/mmc rw`) and
+read-only again after (`stop_pre`, `stop_post` in `/etc/conf.d/bmc`; a
+writable overlay is left as it is). Stop never fails: errors are
 shown, then ignored. BootToRam stops it before the switch to RAM and does not
 start it there (`/etc/conf.d/BootToRam`).
 

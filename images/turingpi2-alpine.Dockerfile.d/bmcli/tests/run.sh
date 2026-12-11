@@ -2576,11 +2576,35 @@ bmc_stop() {
     BMCLI="$0"
     eval "$1"
     . "$2" > /dev/null
-    stop' "$tmp/stub/bmcli" "$*" "$tests_dir/../etc/init.d/bmc" > "$tmp/out" 2>&1
+    . "$3" > /dev/null
+    stop_pre; stop; stop_post' "$tmp/stub/bmcli" "$*" "$tests_dir/../etc/conf.d/bmc" \
+    "$tests_dir/../etc/init.d/bmc" > "$tmp/out" 2>&1
 }
+# the state on a read-only /overlay: mmc rw before, ro after (the conf.d
+# hooks stop_pre, stop_post); the stubs of the mmc service and /proc/mounts
+# set by default (writable: no mmc call)
+printf '#!/bin/sh\necho "mmc $*" >&2\n' > "$tmp/stub/mmc"
+chmod +x "$tmp/stub/mmc"
+printf '/dev/mmcblk0p2 /overlay ext4 rw,noatime 0 0\n' > "$tmp/stub/mounts.rw"
+printf '/dev/root /rom/mnt ext4 ro,relatime 0 0\n/dev/mmcblk0p2 /overlay ext4 ro,noatime,discard 0 0\n' \
+  > "$tmp/stub/mounts.ro"
+_bmc_stop() { bmc_stop "BMC_MMC_INIT=$tmp/stub/mmc BMC_MOUNTS=$tmp/stub/mounts.rw $*"; }
 bmc_stop ""
 expect "bmcli board flush"
 expect "eend 0"
+_bmc_stop ""
+expect_not "mmc"
+_bmc_stop "BMC_MOUNTS=$tmp/stub/mounts.ro"
+current="init.d/bmc stop: ro overlay: mmc rw, flush, mmc ro"
+if [ "$(grep -v '^eend' "$tmp/out" | tr '\n' '|')" = "mmc rw|bmcli board flush|mmc ro|" ]; then ok
+else fail "got: $(tr '\n' '|' < "$tmp/out")"; fi
+_bmc_stop "BMC_MOUNTS=$tmp/stub/mounts.ro BMC_MMC_INIT=$tmp/stub/none"
+expect_not "mmc"
+expect "bmcli board flush"
+_bmc_stop "BMC_MOUNTS=$tmp/stub/mounts.ro BMC_MODE=restore"
+current="init.d/bmc stop: ro overlay, restore mode: mmc rw, save, mmc ro"
+if [ "$(grep -v '^eend' "$tmp/out" | tr '\n' '|')" = "mmc rw|bmcli board save|mmc ro|" ]; then ok
+else fail "got: $(tr '\n' '|' < "$tmp/out")"; fi
 bmc_stop "BMC_FLUSH_ON_STOP=no"
 expect_not "bmcli"
 bmc_stop "BMC_MODE=restore"

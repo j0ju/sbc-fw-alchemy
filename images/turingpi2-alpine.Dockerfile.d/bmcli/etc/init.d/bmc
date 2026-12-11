@@ -10,7 +10,8 @@
 #   restore  on start: "bmcli board restore" (saved state, else the image
 #            default), then sync; on stop: "bmcli board save"
 # On stop, in both modes: "bmcli board flush" (BMC_FLUSH_ON_STOP=yes), the
-# state cached in /run/cache/bmcli to /var/lib/bmcli, if it differs.
+# state cached in /run/cache/bmcli to /var/lib/bmcli, if it differs (a
+# read-only /overlay: stop_pre/stop_post in /etc/conf.d/bmc).
 # The sync (both modes) sets the node consoles to their stored speed.
 # BMC_API=yes (default, both modes): "bmcli api start" as a daemon in place of the
 # sync step (after a restore): it syncs the board, then serves the REST API

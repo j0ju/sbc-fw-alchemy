@@ -1009,6 +1009,11 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   NODES`, BAUD in the status table and inventory show. Shown with the
   inventory, not one of its own (`ops:inventory_list`: only for nodes with
   an inventory; refresh and forget keep it).
+- bmc stop and a read-only /overlay (user's idea, tipi conf.d 12/2026):
+  `/etc/init.d/mmc rw` around the save/flush, `ro` again after, only if
+  /overlay was ro: stop_pre/stop_post in conf.d/bmc (kept there, the
+  user's wish, not in init.d). The API daemon's own flushes
+  (every 1800 s) still fail on a ro overlay: the cache keeps it until stop.
 - Generic kexec without `regulator-boot-on` edits: `preserve-boot-state` in
   the v2.4 DTS plus a `fixed.c` patch that syncs `ena_gpio_state` with the
   inherited GPIO level.

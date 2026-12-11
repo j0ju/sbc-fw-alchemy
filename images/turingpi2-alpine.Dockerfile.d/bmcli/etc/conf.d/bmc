@@ -36,6 +36,23 @@
 #export BMCLI_STATE=/var/lib/bmcli/state
 #export BMCLI_STATE_FLUSH_S=1800
 
+# on stop: the state goes to /var/lib/bmcli on /overlay; a read-only one
+# (/etc/conf.d/mmc RO=yes) is made writable for that and read-only again
+# after, a writable one is left as it is
+stop_pre() {
+  [ -x "${BMC_MMC_INIT:-/etc/init.d/mmc}" ] || return 0
+  awk '$2 == "/overlay" { split($4, o, ","); r = o[1] } END { exit r != "ro" }' \
+    "${BMC_MOUNTS:-/proc/mounts}" || return 0
+  "${BMC_MMC_INIT:-/etc/init.d/mmc}" rw > /dev/null && bmc_state_rw=1
+  return 0
+}
+stop_post() {
+  [ -n "$bmc_state_rw" ] || return 0
+  "${BMC_MMC_INIT:-/etc/init.d/mmc}" ro > /dev/null || \
+    ewarn "/overlay not read-only again (/etc/init.d/mmc ro)"
+  return 0
+}
+
 #BMCLI=/opt/bmcli/bin/bmcli
 
 # The node consoles (/dev/ttyS1..4) are set by bmcli board sync (on start)
