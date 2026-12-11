@@ -61,6 +61,28 @@ function hal.write(path, value)
   return true
 end
 
+-- the line settings of a tty (busybox stty -F DEV -a): { speed (baud),
+-- raw (no line discipline: -icanon, -isig, -echo, -opost) } | nil, err
+function hal.tty_get(dev)
+  local rc, out = run("stty -F " .. shquote(dev) .. " -a")
+  local speed = rc == 0 and tonumber(out:match("speed (%d+) baud") or "")
+  if not speed then
+    return nil, { errmsg = "stty " .. dev .. ": " .. (out:gsub("%s+$", "")), exitcode = 2 }
+  end
+  local f = {}
+  for w in out:gmatch("[^%s;]+") do f[w] = true end
+  return { speed = speed, raw = (f["-icanon"] and f["-isig"] and f["-echo"] and f["-opost"]) or false }
+end
+
+-- sets a tty to baud, raw, no echo (a node console: the node echoes)
+function hal.tty_set(dev, baud)
+  local rc, out = run("stty -F " .. shquote(dev) .. " " .. shquote(baud) .. " raw -echo")
+  if rc ~= 0 then
+    return nil, { errmsg = "stty " .. dev .. " " .. tostring(baud) .. ": " .. (out:gsub("%s+$", "")), exitcode = 2 }
+  end
+  return true
+end
+
 -- logical value of a line, without changing its direction (--as-is)
 function hal.gpio_get(line)
   local rc, out = run("gpioget --as-is --numeric --strict " .. shquote(line))

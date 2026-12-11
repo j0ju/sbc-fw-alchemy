@@ -129,6 +129,16 @@ local USAGE_NODE = [[
                               rkdeveloptool, no RAM, serial), switches it off
                               again; a node in msd stays there, one on is
                               refused
+  @@@@ serial [speed] [status] [NODES]
+                              the node consoles on the BMC (/dev/ttyS1..4):
+                              the speed stored (default 115200) and the tty
+                              as it is now
+  @@@@ serial speed set SPEED|default NODES
+                              store the console speed of the nodes (state
+                              nodeN_serial_speed, kept as part of the
+                              inventory) and set their ttys to it, raw, no
+                              echo; board sync sets them all (BMC start).
+                              SPEED: 300 .. 3000000, the standard rates
 
   NODES: 1..4, all, lists and ranges like 1,3 or 2-4, several words allowed.
   DATA and NODES go in any order after the action. Names can be abbreviated
@@ -153,7 +163,8 @@ local USAGE_BOARD = [[
                               (stagger: wait before each further node switched on,
                               default 1000)
   board sync                  drive the en lines to match the rails, set the
-                              front panel LEDs from the actual node state
+                              front panel LEDs from the actual node state,
+                              the node consoles to their speed (node serial)
   board metrics [-y]          what GET /metrics reports (bmcd's names): a
                               table on a terminal, else JSON; -y, --yaml
                               (before or after the command): YAML
@@ -388,12 +399,13 @@ local function print_status(ctx, res)
   end
   out("")
   local function usbmode(x) if x == 1 then return "device" elseif x == 0 then return "host" end return "-" end
-  local function row(n, power, rail, en, lt, usb, boot, msd)
+  local function row(n, power, rail, en, lt, usb, boot, baud, msd)
     local mid = v and string.format("%-5s %-3s %s", rail, en, latch and string.format("%-5s ", lt) or "") or ""
-    return string.format("%-5s %-8s %s%-6s %-4s %s", n, power, mid, usb, boot, msd)
+    return string.format("%-5s %-8s %s%-6s %-4s %-7s %s", n, power, mid, usb, boot, baud, msd)
   end
   local all = st.msd or {}
-  out("%s", (row("NODE", "POWER", "RAIL", "EN", "LATCH", "USB", "BOOT", "MSD"):gsub("%s+$", "")))
+  local serial = res.serial or {}
+  out("%s", (row("NODE", "POWER", "RAIL", "EN", "LATCH", "USB", "BOOT", "BAUD", "MSD"):gsub("%s+$", "")))
   for _, n in ipairs(list) do
     local s = st.nodes[n]
     local u = r.nodes[n] or {}
@@ -407,7 +419,8 @@ local function print_status(ctx, res)
     if s.mismatch then note = note .. "  ! " .. s.mismatch end
     local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
     local rail = fmt(s.rail) .. (s.inherited and "*" or "")
-    out("%s", row("node" .. n, s.power, rail, en, fmt(s.latch), usbmode(u.device), fmt(u.boot), note))
+    out("%s", row("node" .. n, s.power, rail, en, fmt(s.latch), usbmode(u.device), fmt(u.boot),
+      fmt(serial[n] and serial[n].baud), note))
     if s.en_err and v then ctx.log:warning("node%s: %s", n, s.en_err) end
   end
   if v then
@@ -863,7 +876,7 @@ inventory.list = inventory_status
 
 -- the order of "inventory show", every disk on a line; the key "inventory"
 -- (the time of collection) goes into the headline
-local SHOW_KEYS = { "type", "chip", "model", "revision", "ram", "serial", "mac", "flash", "disks" }
+local SHOW_KEYS = { "type", "chip", "model", "revision", "ram", "serial", "mac", "flash", "serial_speed", "disks" }
 
 -- all of a node's stored inventory: "nodeN:" and the time of collection,
 -- then one key per line,
@@ -898,6 +911,10 @@ function inventory.show(argv, i, ctx)
           local w = 0
           for _, d in ipairs(disks) do w = math.max(w, #d[3]) end
           for _, d in ipairs(disks) do row("disk", string.format("%-8s %" .. w .. "s %s", d[1], d[3], d[2])) end
+        elseif k == "serial_speed" then
+          -- the console speed (node serial speed set), shown as BAUD
+          local c = ctx.ops.p.console
+          row("baud", x[k] or (c and (c.baud .. " (default)")) or "-")
         else
           row(k, fmt(x[k]))
         end
@@ -941,8 +958,92 @@ function inventory.refresh(argv, i, ctx)
 end
 inventory.up = inventory.refresh
 
+-- "node serial [speed] [NODES]": the console speed of the nodes, stored and
+-- as the tty is now; "node serial speed set SPEED NODES": store and apply
+local speed = {
+  PRIORITY = { "status" },
+  ARGS = {},
+  VALUES = {},
+  NODES = true,
+  DEFAULT_NODES = true,
+}
+
+local function serial_show(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx)
+  if not opts then return nil, e end
+  local res = ctx.actions.serial_speed(ctx, request(ctx))
+  out("%-5s %-10s %-7s %-7s %s", "NODE", "TTY", "BAUD", "SOURCE", "TTY NOW")
+  for _, x in ipairs(res.nodes) do
+    local now
+    if x.missing then
+      now = "missing"
+    elseif x.error then
+      now = "? " .. (x.error.errmsg or "")
+    else
+      now = string.format("%s%s", fmt(x.actual), x.raw and " raw" or " cooked")
+      if x.actual ~= x.baud or not x.raw then now = now .. "  ! not as set ('board sync' sets it)" end
+    end
+    out("%-5s %-10s %-7s %-7s %s", "node" .. x.node, x.tty, fmt(x.baud), x.set and "set" or "default", now)
+  end
+  return true
+end
+speed.status = serial_show
+speed.DEFAULT = serial_show
+
+-- the speed: a word that is a rate of BAUD_RATES or "default" (never a
+-- node id: the lowest rate is 300), anywhere after set
+function speed.set(argv, i, ctx)
+  local rest, value = {}, nil
+  for j = i, #argv do
+    local w = argv[j]
+    if value == nil and (w == "default" or (tonumber(w) and tonumber(w) > ctx.ops.p.nodes)) then
+      value = w
+    else
+      rest[#rest + 1] = w
+    end
+  end
+  local opts, e = parse_args(rest, 1, ctx, { table = speed, action = "set" })
+  if not opts then return nil, e end
+  local res, ae = ctx.actions.serial_speed_set(ctx, request(ctx, { speed = value }), function(x)
+    if x.error then
+      ctx.log:err("%snode%d: %s", srv(ctx), x.node, x.error.errmsg or "?")
+      return
+    end
+    local what = x.set and tostring(x.baud) or (x.baud .. " (default)")
+    local did = {}
+    if x.stored then did[#did + 1] = "was " .. tostring(x.previous) end
+    if x.applied then did[#did + 1] = x.tty .. " set" end
+    if x.missing then did[#did + 1] = "no " .. x.tty end
+    out("node%d: serial speed %s%s%s", x.node, what, #did > 0 and (" (" .. table.concat(did, ", ") .. ")") or "",
+      x.changed and "" or " (unchanged)")
+  end)
+  if res then print_saved(ctx, res.saved) end
+  return done(res, ae)
+end
+
+-- speeds offered after set, until one is given
+speed.COMPLETE = {
+  set = function(ws, i)
+    for j = i, #ws do
+      if ws[j] == "default" or (tonumber(ws[j]) and tonumber(ws[j]) > 4) then return {} end
+    end
+    local c = { "default" }
+    for _, r in ipairs(ops_mod.BAUD_RATES) do c[#c + 1] = tostring(r) end
+    return c
+  end,
+}
+
+local serial = {
+  PRIORITY = { "status", "speed" },
+  NODES = true,
+  DEFAULT_NODES = true,
+  speed = speed,
+}
+serial.status = serial_show
+serial.DEFAULT = serial_show
+
 local node = {
-  PRIORITY = { "status", "power", "msd", "inventory", "usb" },
+  PRIORITY = { "status", "power", "msd", "inventory", "usb", "serial" },
   NODES = true,
   DEFAULT_NODES = true,
   power = power,
@@ -951,6 +1052,7 @@ local node = {
   flash = flash,
   erase = erase,
   inventory = inventory,
+  serial = serial,
   -- completion: boot's DATA word sbc and its values; the image names
   -- (COMPLETE, from the files); flash/erase: image and dev, their values
   -- found by a function (VALUES)
@@ -976,7 +1078,7 @@ function node.DEFAULT(argv, i, ctx)
         return err(string.format("the nodes go last now: '%s %s %s'",
           ctx.prog_node or "node", table.concat(rest, " "), table.concat(ids, " ")))
       end
-      return err(string.format("unknown class '%s', expected status, power, msd, boot, flash, erase, inventory, usb or nodes", argv[j]))
+      return err(string.format("unknown class '%s', expected status, power, msd, boot, flash, erase, inventory, usb, serial or nodes", argv[j]))
     end
     j = j + 1
   end
@@ -1155,6 +1257,17 @@ function boardcmd.sync(argv, i, ctx)
   for _, x in ipairs(r.en) do out("node%d: en=%d (driven)", x.node, x.en) end
   for _, n in ipairs(r.boot or {}) do out("node%d: boot=0 (driven, was undriven)", n) end
   out("power LED %s%s", r.power_led, r.led_changed and " (set)" or " (unchanged)")
+  for _, x in ipairs(r.serial or {}) do
+    if x.error then
+      ctx.log:warning("node%d: serial %s: %s", x.node, x.tty, x.error.errmsg or "?")
+    elseif x.applied then
+      local b = x.before
+      out("node%d: serial %s %d raw (set%s)", x.node, x.tty, x.baud,
+        b and string.format(", was %s %s", fmt(b.speed), b.raw and "raw" or "cooked") or "")
+    elseif not x.missing then
+      out("node%d: serial %s %d raw (unchanged)", x.node, x.tty, x.baud)
+    end
+  end
   print_saved(ctx, r.saved)
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
@@ -1264,6 +1377,11 @@ inventory.API = {
   list = { method = "GET", call = "inventory_list" },
   show = { method = "GET", call = "inventory_show" },
   refresh = { method = "POST", call = "inventory_refresh" },
+}
+serial.API = { status = { method = "GET", call = "serial_speed" } }
+speed.API = {
+  status = { method = "GET", call = "serial_speed" },
+  set = { method = "POST", call = "serial_speed_set", fields = { "speed" } },
 }
 boardcmd.API = { status = { method = "GET", call = "board_status" } }
 -- TODO: image add|upload (a streamed body: over the 64 KiB body limit of

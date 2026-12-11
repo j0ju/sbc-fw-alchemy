@@ -51,6 +51,8 @@ bmcli node usb release 3        # v2.4: its USB link off again (mux off)
 bmcli node inventory up 1 3     # what is in the slots: boots them into msd (= refresh)
 bmcli node inventory            # the stored inventory (inventory status, list)
 bmcli node inventory show 3     # all of node 3's inventory, key by key (or: inventory 3)
+bmcli node serial               # the node consoles: speed stored, the tty now (= serial speed)
+bmcli node serial speed set 1500000 2  # node 2's console speed, stored and set, see Node consoles
 bmcli board                     # board, boot (kexec or u-boot), node status
 bmcli board save                # snapshot -> /var/lib/bmcli/state
 bmcli board flush               # cached state -> /var/lib/bmcli/state, see State
@@ -712,6 +714,9 @@ removed when it is off: `/metrics` reports how long it is on from them
 (`bmcd_node_power_on_seconds`). They are written with the power change,
 no write of their own.
 
+`nodeN_serial_speed`: the speed of node N's console (`node serial speed
+set`), none: 115200.
+
 A key that goes away (eg. the inventory of an emptied slot) is written as
 `key=` while an earlier file still has it. `board sync` (the bmc service
 on every start) saves the merged state with the node power as the hardware
@@ -762,9 +767,31 @@ reaches `/var/lib/bmcli`; with a read-only overlay (`/etc/conf.d/mmc`
 shown, then ignored. BootToRam stops it before the switch to RAM and does not
 start it there (`/etc/conf.d/BootToRam`).
 
-For now `/etc/conf.d/bmc` also sets the node consoles (`BMC_NODE_TTYS`,
-`/dev/ttyS1..4`) to `115200 raw -echo` in `start_post()`: in tty defaults a
-node console gives nothing when read.
+The sync sets the node consoles to their speed, see Node consoles.
+
+### Node consoles: `serial`
+
+Node N's console is `/dev/ttyS<N>` on the BMC (v2.4 and v2.5). After a
+boot the ttys are in tty defaults (9600, cooked): reading one gives nothing.
+`board sync` (the bmc service on start, the API server before it serves)
+sets each to its node's speed, raw, no echo (the node echoes); a tty that is
+so already is left alone.
+
+```
+# bmcli node serial
+NODE  TTY        BAUD    SOURCE  TTY NOW
+node1 /dev/ttyS1 115200  default 115200 raw
+node2 /dev/ttyS2 1500000 set     1500000 raw
+```
+
+`bmcli node serial [speed] [status] [NODES]`: the speed stored (SOURCE
+`default`: none stored, 115200, what an RK1 and a CM4 use) and the tty as it
+is now (`! not as set` until a sync). `bmcli node serial speed set SPEED
+NODES` stores the speed as `nodeN_serial_speed` in the state, next to the
+inventory (an inventory refresh keeps it), and sets the ttys at once;
+`set default NODES` removes it. SPEED: the standard rates 300 .. 3000000
+(as bmcd's `uart_baud`), anything else is refused. The status table (`bmcli
+node`, `board`) has it as BAUD, `inventory show` as BAUD too.
 
 Tested on v2.4 with an RK1 and a CM4 running over a kexec reboot: both ran
 through (no shutdown of the RK1, whose en is its power button), all four en

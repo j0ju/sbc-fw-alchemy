@@ -1000,9 +1000,15 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   running RK1 and CM4 over a kexec reboot) and `restore` (restore on start,
   save on stop). `BMC_API=yes` (default): the API daemon in place of the
   sync step, see "REST API".
-- Node console ttys: `/etc/conf.d/bmc` sets `/dev/ttyS1..4` to
-  `115200 raw -echo` in `start_post()` (tty defaults give nothing when read).
-  Move into the script or bmcli once the UART per node is known for v2.5.
+- Node console ttys (12/2026, user): in bmcli, no longer in
+  `/etc/conf.d/bmc`: `/dev/ttyS<N>` per node (profile `console`), the
+  speed per node in the state (`nodeN_serial_speed`, none: 115200, the
+  rates as bmcd's uart_baud), applied by `board sync` (bmc start, API
+  start) only when it differs (stty -a, then stty SPEED raw -echo; not by
+  the sync after each switch), `node serial speed [set SPEED|default]
+  NODES`, BAUD in the status table and inventory show. Shown with the
+  inventory, not one of its own (`ops:inventory_list`: only for nodes with
+  an inventory; refresh and forget keep it).
 - Generic kexec without `regulator-boot-on` edits: `preserve-boot-state` in
   the v2.4 DTS plus a `fixed.c` patch that syncs `ena_gpio_state` with the
   inherited GPIO level.

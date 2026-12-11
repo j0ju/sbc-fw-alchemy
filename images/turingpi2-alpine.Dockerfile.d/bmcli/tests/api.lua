@@ -438,6 +438,34 @@ require("posix.signal").kill(pid, require("posix.signal").SIGTERM)
 require("posix.sys.wait").wait(pid)
 check(not io.open(sock), "serve: socket removed on SIGTERM")
 
+-- node serial speed: GET the speeds, POST set (speed: a number, its text
+-- or "default"), anything else a 400
+do
+  check(R["/v1/node/serial"] and R["/v1/node/serial/speed"] and R["/v1/node/serial/speed/set"].method == "POST",
+    "routes /v1/node/serial, /v1/node/serial/speed(/set)")
+  local st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":[3],"speed":460800}')
+  local x = a and a.result and a.result.nodes[1]
+  check(st == 200 and x and x.node == 3 and x.baud == 460800 and x.set and x.stored and x.applied,
+    "serial speed set 460800 node 3: 200, stored, applied")
+  st, a = call("GET", "/v1/node/serial/speed?nodes=3")
+  x = a and a.result and a.result.nodes[1]
+  check(st == 200 and x and x.baud == 460800 and x.actual == 460800 and x.raw == true and x.tty == "/dev/ttyS3",
+    "serial speed node 3: stored and on the tty")
+  st, a = call("GET", "/v1/node")
+  -- keyed by node as inventory (all nodes: an array)
+  local s3 = a.result.serial and (a.result.serial[3] or a.result.serial["3"])
+  check(st == 200 and s3 and s3.baud == 460800,
+    "status: the serial speed of node 3")
+  st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":[3],"speed":115201}')
+  check(st == 400 and a.error.kind == "usage" and a.error.message:find("not a supported speed", 1, true),
+    "serial speed set 115201: 400")
+  st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":[3]}')
+  check(st == 400 and a.error.message:find("give the speed", 1, true), "serial speed set without speed: 400")
+  st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":"3","speed":"default"}')
+  x = a and a.result and a.result.nodes[1]
+  check(st == 200 and x and x.baud == 115200 and not x.set, "serial speed set default: 200, the default")
+end
+
 -- header values: trimmed in linear time (no backtracking pattern:
 -- "X: a<16000 spaces>b" took 20 s before; security audit 2026-12-06)
 do

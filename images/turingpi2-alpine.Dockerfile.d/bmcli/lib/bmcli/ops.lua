@@ -1756,7 +1756,9 @@ function ops:inventory_forget(n, keys)
   return keys and table.concat(keys, ", ") or "inventory"
 end
 
--- the stored inventory: { [n] = { type = ..., ... } } (only nodes with one)
+-- the stored inventory: { [n] = { type = ..., ... } } (only nodes with one);
+-- serial_speed with it, a setting of the slot (ops:serial_set, kept over
+-- an inventory refresh and forget), not an inventory of its own
 function ops:inventory_list()
   local t = state.load_saved(self.hal) or {}
   local list = {}
@@ -1768,8 +1770,102 @@ function ops:inventory_list()
         list[n][k] = v
       end
     end
+    if list[n] then list[n].serial_speed = t[string.format("node%d_serial_speed", n)] end
   end
   return list
+end
+
+--- node consoles: the UART of a node on the BMC, its speed ---
+
+-- the speeds a node console may be set to: the standard rates of a Linux
+-- serial port up to 3 Mbaud (as bmcd's uart_baud); anything else is
+-- refused, a rounded speed would only show as garbage on the console
+ops.BAUD_RATES = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800,
+  500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000 }
+
+local function serial_key(n) return string.format("node%d_serial_speed", n) end
+
+-- a speed of a request: a number (or its text) of BAUD_RATES -> baud,
+-- "default" -> false (the stored speed removed) | nil, err (usage)
+function ops.baud_of(v)
+  if v == "default" then return false end
+  local b = tonumber(v)
+  if b and math.type(b) == "float" then b = math.tointeger(b) end
+  for _, r in ipairs(ops.BAUD_RATES) do
+    if b == r then return b end
+  end
+  local list = {}
+  for _, r in ipairs(ops.BAUD_RATES) do list[#list + 1] = tostring(r) end
+  return nil, { errmsg = string.format("serial speed: '%s' is not a supported speed, expected default or one of %s",
+    tostring(v), table.concat(list, ", ")), exitcode = 1, kind = "usage" }
+end
+
+-- the console of each node: { [n] = { tty, baud, set (stored, else the
+-- default) } }; t: the saved state, if loaded already
+function ops:serial_list(t)
+  t = t or state.load_saved(self.hal) or {}
+  local c, list = self.p.console, {}
+  for n = 1, self.p.nodes do
+    local b = tonumber(t[serial_key(n)] or "")
+    list[n] = { tty = c.tty:format(n), baud = b or c.baud, set = b ~= nil }
+  end
+  return list
+end
+
+-- the tty of node n to its speed, raw, no echo, unless it is so already:
+-- { node, tty, baud, before = { speed, raw }, applied } | { node, tty,
+-- missing = true } (no such tty) | nil, err
+function ops:serial_apply(n, x)
+  local r = { node = n, tty = x.tty, baud = x.baud }
+  if not self.hal.exists(x.tty) then
+    r.missing = true
+    return r
+  end
+  local cur = self.hal.tty_get(x.tty)
+  r.before = cur
+  if cur and cur.speed == x.baud and cur.raw then return r end
+  local ok, e = self.hal.tty_set(x.tty, x.baud)
+  if not ok then return nil, e end
+  r.applied = true
+  self:event("serial: node%d %s %d raw", n, x.tty, x.baud)
+  return r
+end
+
+-- board sync: every node console to its speed; { r of serial_apply } (an
+-- error as { node, tty, error })
+function ops:serial_sync()
+  local res = {}
+  for n, x in ipairs(self:serial_list()) do
+    local r, e = self:serial_apply(n, x)
+    res[#res + 1] = r or { node = n, tty = x.tty, error = e }
+  end
+  return res
+end
+
+-- stores baud (false: the stored one removed, the default) for the nodes,
+-- applies it: { items = { r of serial_apply + set, stored, previous,
+-- changed } | { node, tty, error } }, the state table, whether it changed
+-- (the caller saves it)
+function ops:serial_set(list, baud, each)
+  local t = state.load_saved(self.hal) or {}
+  t.board = self.p.name
+  local before = self:serial_list(t)
+  local items, dirty = {}, false
+  for _, n in ipairs(list) do
+    local k = serial_key(n)
+    local v = baud and tostring(baud) or nil
+    local stored = t[k] ~= v
+    t[k] = v
+    dirty = dirty or stored
+    local x = self:serial_list(t)[n]
+    local r, e = self:serial_apply(n, x)
+    local item = r or { node = n, tty = x.tty, error = e }
+    item.baud, item.set, item.stored, item.previous = x.baud, x.set, stored, before[n].baud
+    item.changed = stored or item.applied or false
+    items[#items + 1] = item
+    if each then each(item) end
+  end
+  return items, t, dirty
 end
 
 --- node flash / erase: a disk of a node in msd, through /dev/nodeN/DEV ---

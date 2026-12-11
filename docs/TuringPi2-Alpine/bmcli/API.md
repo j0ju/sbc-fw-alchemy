@@ -161,6 +161,8 @@ static token).
 | GET | `/v1/node/inventory`, `.../status`, `.../list` | `node inventory` | nodes |
 | GET | `/v1/node/inventory/show` | `node inventory show` | nodes (required) |
 | POST | `/v1/node/inventory/refresh` | `node inventory refresh` | nodes |
+| GET | `/v1/node/serial`, `.../status`, `.../serial/speed`, `.../speed/status` | `node serial speed` | nodes |
+| POST | `/v1/node/serial/speed/set` | `node serial speed set` | nodes (required), speed |
 | GET | `/v1/board`, `/v1/board/status` | `board` | |
 | GET | `/v1/image/list` | `image list` (`image`) | sbc, kind |
 | GET | `/metrics` | | |
@@ -357,6 +359,24 @@ board lock and seconds per node).
 
 A node that could not be read: `error` in its item, the answer 500 with
 `message: "inventory incomplete"`.
+
+### Node consoles: `GET /v1/node/serial/speed`, `POST .../speed/set`
+
+`GET /v1/node/serial/speed?nodes=2` (also `/v1/node/serial`): per node its
+tty, the speed stored (`baud`; `set` false: none stored, the default
+115200) and the tty now (`actual`, `raw`; `missing` without the tty).
+
+```json
+{"ok": true, "log": [], "result": {"nodes": [
+  {"node": 2, "tty": "/dev/ttyS2", "baud": 1500000, "set": true, "actual": 1500000, "raw": true}]}}
+```
+
+`POST /v1/node/serial/speed/set` `{"nodes": [2], "speed": 1500000}`: stored
+as `nodeN_serial_speed`, the tty set at once (raw, no echo); `"speed":
+"default"` removes it. Per node `baud`, `previous`, `stored`, `applied`
+(the tty was set), `changed`; `saved` as after a power switch. A speed not
+in 300 .. 3000000 (the standard rates) is a 400. The status
+(`GET /v1/node`) has `serial`: per node `tty`, `baud`, `set`.
 
 ### `GET /v1/board`, `/v1/board/status`
 

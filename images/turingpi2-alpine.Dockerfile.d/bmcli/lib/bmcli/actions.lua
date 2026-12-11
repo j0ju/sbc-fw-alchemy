@@ -179,8 +179,9 @@ end
 
 -- the status view of the nodes: USB routing, power, USB mode, boot pin,
 -- msd (with the /dev/nodeN/NAME links that exist), and the stored
--- inventory of the nodes that have one
--- { nodes = list, status = ops:status(), inventory = { [n] = ... } }
+-- inventory of the nodes that have one, the console speed of each
+-- { nodes = list, status = ops:status(), inventory = { [n] = ... },
+-- serial = { [n] = { tty, baud, set } } }
 function A.status(ctx, req)
   local list = A.nodes(ctx, req)
   local st = ctx.ops:status()
@@ -191,8 +192,9 @@ function A.status(ctx, req)
     end
   end
   local inv, known = ctx.ops:inventory_list(), {}
-  for _, n in ipairs(list) do known[n] = inv[n] end
-  return { nodes = list, status = st, inventory = known }
+  local sl, serial = ctx.ops:serial_list(), {}
+  for _, n in ipairs(list) do known[n], serial[n] = inv[n], sl[n] end
+  return { nodes = list, status = st, inventory = known, serial = serial }
 end
 
 --- power ---
@@ -430,6 +432,58 @@ function A.inventory_refresh(ctx, req, each)
   end)
 end
 
+--- node consoles ---
+
+-- the console of the nodes: what is stored and what the tty is at now
+-- { nodes = { { node, tty, baud, set, actual, raw } | { node, tty, baud,
+-- set, missing = true } } }
+function A.serial_speed(ctx, req)
+  local list = A.nodes(ctx, req)
+  local sl, res = ctx.ops:serial_list(), { nodes = {} }
+  for _, n in ipairs(list) do
+    local x = sl[n]
+    local item = { node = n, tty = x.tty, baud = x.baud, set = x.set }
+    if ctx.ops.hal.exists(x.tty) then
+      local t, te = ctx.ops.hal.tty_get(x.tty)
+      if t then item.actual, item.raw = t.speed, t.raw else item.error = te end
+    else
+      item.missing = true
+    end
+    res.nodes[#res.nodes + 1] = item
+  end
+  return res
+end
+
+-- req.speed: a rate of ops.BAUD_RATES or "default", stored for the nodes
+-- given and applied to their ttys: { nodes = { item }, saved } (items as
+-- ops:serial_set; saved as after a switch)
+function A.serial_speed_set(ctx, req, each)
+  local list, le = nodes_given(ctx, req, "serial speed set")
+  if not list then return nil, le end
+  if req.speed == nil then return err("serial speed set: give the speed, eg. 115200 or default") end
+  local baud, be = ctx.ops.baud_of(req.speed)
+  if baud == nil then return nil, be end
+  return locked(ctx, "node serial speed set " .. ids(list), function()
+    local items, t, dirty = ctx.ops:serial_set(list, baud, each)
+    local res, first_err = { nodes = items }, nil
+    for _, x in ipairs(items) do first_err = first_err or x.error end
+    if dirty and not ctx.dry then
+      local r, se = state.save(ctx.ops.hal, t)
+      if r then
+        res.saved = { changed = r.changed, cache = r.cache, path = r.path, flushed = r.flushed, why = r.why,
+          flush_error = r.flush_err }
+      else
+        res.saved = { error = se or { errmsg = "?" } }
+      end
+    end
+    if first_err then
+      return res, { errmsg = "serial speed stored, not all ttys set", exitcode = first_err.exitcode,
+        kind = A.kind(first_err) }
+    end
+    return res
+  end)
+end
+
 --- board ---
 
 -- { board, model, boot = ops:boot_info(), + A.status }
@@ -509,7 +563,7 @@ function A.board_restore(ctx, req)
   end)
 end
 
--- ops:sync() as it is
+-- ops:sync() as it is, then the node consoles (r.serial: ops:serial_sync)
 -- then the saved state follows the hardware (state.lua): the files merged,
 -- the node power as detected (a node in an undefined state keeps its saved
 -- value); not in a dry run, not with BMCLI_AUTOSAVE=0. r.saved as after a
@@ -518,6 +572,8 @@ function A.board_sync(ctx)
   return locked(ctx, "board sync", function()
     local r, e = ctx.ops:sync()
     if not r then return nil, e end
+    -- the node consoles to their speed (a missing tty: nothing to set)
+    r.serial = ctx.ops:serial_sync()
     if not ctx.dry and os.getenv("BMCLI_AUTOSAVE") ~= "0" then
       local s, se = ctx.ops:save()
       if s then

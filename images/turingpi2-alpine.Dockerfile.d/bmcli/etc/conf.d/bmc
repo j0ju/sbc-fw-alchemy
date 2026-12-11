@@ -38,18 +38,5 @@
 
 #BMCLI=/opt/bmcli/bin/bmcli
 
-# Node consoles on the BMC: the UARTs start in tty defaults (9600, cooked),
-# reading a node console gives nothing until they are set like this.
-# TODO: move into the init script / bmcli once the UART per node is known
-# for every board revision (v2.4: node 1 /dev/ttyS1, node 3 /dev/ttyS3).
-BMC_NODE_TTYS="/dev/ttyS1 /dev/ttyS2 /dev/ttyS3 /dev/ttyS4"
-BMC_NODE_TTY_OPTS="115200 raw -echo"
-
-start_post() {
-  local t
-  for t in $BMC_NODE_TTYS; do
-    [ -c "$t" ] || continue
-    stty -F "$t" $BMC_NODE_TTY_OPTS || ewarn "stty $t failed"
-  done
-  return 0
-}
+# The node consoles (/dev/ttyS1..4) are set by bmcli board sync (on start)
+# to the speed stored per node: bmcli node serial speed [set SPEED] NODES

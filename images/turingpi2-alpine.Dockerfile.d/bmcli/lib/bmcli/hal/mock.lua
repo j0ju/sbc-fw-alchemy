@@ -58,6 +58,10 @@ local function new_world(board)
   -- only; v2.5 (tp25, v2.5.1): the fan as cooling_device0 (bmcd: "system
   -- fan"), the board's pcf8563 as rtc0 before the SoC's. tests/api.lua adds
   -- more for its checks
+  -- the UARTs: ttyS0 the BMC's console, ttyS1..4 the nodes' (both
+  -- revisions); after a boot in tty defaults (9600, cooked)
+  w.ttys = {}
+  for n = 0, 4 do w.ttys[string.format("/dev/ttyS%d", n)] = { speed = 9600, raw = false } end
   w.files["/proc/uptime"] = "1979.14 3762.03\n"
   w.files["/proc/sys/kernel/random/boot_id"] = "3f2a6c1e-8b4d-4e2f-9a7c-0d1e2f3a4b5c\n"
   w.files["/proc/loadavg"] = "0.08 0.09 0.04 1/82 4069\n"
@@ -689,7 +693,7 @@ end
 
 function hal.exists(path)
   local w = load()
-  if latch_file(path) or w.files[path] ~= nil then return true end
+  if latch_file(path) or w.files[path] ~= nil or (w.ttys or {})[path] then return true end
   if w.dirs and (w.dirs[path] or w.links[path]) then return true end
   return real.exists(path)
 end
@@ -808,7 +812,36 @@ function hal.now_ms() return load().clock end
 hal.write_atomic = real.write_atomic
 hal.mtime = real.mtime
 
+-- the ttys of the world (stty): as hal/linux.lua
+function hal.tty_get(dev)
+  local t = (load().ttys or {})[dev]
+  if not t then return nil, { errmsg = "stty " .. dev .. ": stty: " .. dev .. ": No such file or directory", exitcode = 2 } end
+  return { speed = t.speed, raw = t.raw }
+end
+
+function hal.tty_set(dev, baud)
+  local w = load()
+  local t = (w.ttys or {})[dev]
+  if not t then
+    return nil, { errmsg = "stty " .. dev .. " " .. tostring(baud) .. ": stty: " .. dev .. ": No such file or directory",
+      exitcode = 2 }
+  end
+  t.speed, t.raw = tonumber(baud), true
+  w.log[#w.log + 1] = "stty " .. dev .. " " .. tostring(baud) .. " raw -echo"
+  save()
+  return true
+end
+
 --- test control (tests/mockctl.lua) ---
+
+-- a tty: { speed =, raw = } | nil (removed)
+function hal.ctl_tty(dev, t)
+  local w = load()
+  w.ttys = w.ttys or {}
+  w.ttys[dev] = t
+  save()
+end
+
 
 -- a line read as VALUE but not driven by the BMC (input)
 -- a SATA disk on node n (exported as a second LUN by the CM4 gadget)
@@ -933,6 +966,8 @@ function hal.ctl_reboot(kind)
     if w.files[carrier_path(n)] and w.files[reg] ~= "enabled\n" then w.files[carrier_path(n)] = "0\n" end
   end
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"
+  -- the UARTs in tty defaults again
+  for _, t in pairs(w.ttys or {}) do t.speed, t.raw = 9600, false end
   update_latch(w)
   w.log = {}
   save()

@@ -26,6 +26,10 @@ return function(inner, out)
     out("would: gpioset -t0 " .. (chip and ("-c " .. chip .. " ") or "") .. table.concat(d, " "))
     return true
   end
+  function hal.tty_set(dev, baud)
+    out("would: stty -F " .. dev .. " " .. tostring(baud) .. " raw -echo")
+    return true
+  end
   function hal.exec(argv)
     out("would: " .. table.concat(argv, " "))
     return 0, ""

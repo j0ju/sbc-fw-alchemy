@@ -13,6 +13,7 @@
 --   mockctl.lua sata N 0|1 - a SATA disk on node N (CM4 gadget: 2nd LUN)
 --   mockctl.lua module N rk1|cm4|cm5|none - what is in slot N
 --   mockctl.lua emmc N 0|1 - the eMMC of the module in slot N (default 1)
+--   mockctl.lua tty DEV SPEED [raw]|none - a tty (stty), none removes it
 --   mockctl.lua mdev 0|1   - the mdev hook's /dev/nodeN/<name> links of
 --                            the disks added from now on (default 0)
 
@@ -47,10 +48,12 @@ elseif cmd == "module" then
   mock.ctl_module(tonumber(arg[2]), arg[3])
 elseif cmd == "emmc" then
   mock.ctl_emmc(tonumber(arg[2]), arg[3] == "1")
+elseif cmd == "tty" then
+  mock.ctl_tty(arg[2], arg[3] ~= "none" and { speed = tonumber(arg[3]), raw = arg[4] == "raw" } or nil)
 elseif cmd == "mdev" then
   mock.ctl_mdev(arg[2] == "1")
 else
-  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module|emmc|mdev ...\n")
+  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module|emmc|tty|mdev ...\n")
   os.exit(1)
 end
 

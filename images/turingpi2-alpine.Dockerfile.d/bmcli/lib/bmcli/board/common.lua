@@ -17,6 +17,10 @@ local common = {
   settle_ms = 100,
   -- link of the node's switch port, "1" = up; drops once a module is off
   link = "/sys/class/net/node%d/carrier",
+  -- the node consoles on the BMC: the same on v2.4 and v2.5 (DTS aliases
+  -- serial1..4), set to the node's speed (state: nodeN_serial_speed, else
+  -- baud: what an RK1 and a CM4 use) raw, no echo, by board sync
+  console = { tty = "/dev/ttyS%d", baud = 115200 },
   -- the switch's uplink ports, bridged with node1..4 in sw0 (metrics)
   uplinks = { "ge0", "ge1" },
   -- power shutdown: en is the RK1's power button, a falling edge starts a
