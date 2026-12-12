@@ -95,6 +95,18 @@ case " $RECONFIGURE " in *" linux-reconfigure "*) LINUXREBUILD= ;; esac
 BR=buildroot/output
 make -C buildroot BR2_EXTERNAL=../tp2bmc tp2bmc_defconfig || exit 1
 
+#- a kernel bump leaves the build dirs of the previous version behind, the
+#  linux-[0-9]* globs here would match both: drop all but the configured one
+KVER="$(sed -n 's/^BR2_LINUX_KERNEL_VERSION="\(.*\)"$/\1/p' buildroot/.config)"
+[ -z "$KVER" ] ||
+  for d in $BR/build/linux-[0-9]* $BR/build/linux-headers-[0-9]*; do
+    [ -d "$d" ] || continue
+    case "$d" in
+      */linux-"$KVER" | */linux-headers-"$KVER" ) ;;
+      * ) rm -rf "$d" ;;
+    esac
+  done
+
 #- per-package target dirs are rsync'ed from the dependencies but never
 #  cleaned, start reconfigured packages from an empty one
 reconfigure() {

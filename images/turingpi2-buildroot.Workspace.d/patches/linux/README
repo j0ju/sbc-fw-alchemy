@@ -1,0 +1,8 @@
+Kernel patches of fw-alchemy, copied by prepare.sh to tp2bmc/patches/linux/sbc
+and applied last, after the BMC-Firmware ones (see BR2_LINUX_KERNEL_PATCH in
+../../tp2bmc_defconfig). Drop a patch here once upstream carries it, else it
+is applied twice and the kernel (and linux-headers) patch step fails.
+
+Upstreamed:
+  0001-net-dsa-realtek-smi-use-a-mutex-for-the-SMI-command-lock.patch
+    BMC-Firmware 44f2abc0, tp2/tpi-smi-mux/0004-*
