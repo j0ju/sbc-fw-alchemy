@@ -16,7 +16,9 @@ input/armbian/.git/config:
 	$(Q) set $(SHOPT) ;\
 		git clone https://github.com/armbian/build input/armbian
 
-input/%.img: sources/%.armbian-build input/armbian/.git/config armbian-up
+# armbian-up order-only: the pull runs before a build, but does not make an
+# existing image out of date (it is phony, so it would on every make)
+input/%.img: sources/%.armbian-build input/armbian/.git/config | armbian-up
 	$(E) ARMBIAN BUILD $@
 	$(Q) set $(SHOPT) ;\
 	ARMBIAN_CONFIG="$$PWD/$<" ;\
