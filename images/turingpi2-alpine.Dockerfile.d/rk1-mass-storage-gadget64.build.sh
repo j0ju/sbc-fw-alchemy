@@ -12,8 +12,9 @@ umask 022
 #    in the SCSI inquiry string, an ACM console, the configuration string
 #    "ACM+MSD;soc=;mem=;model=" (bmcli node msd, node inventory)
 #      - kernel: kernel.org release (KERNEL_VERSION, sha256 checked), or
-#        Armbian's patched "current" sources if an Armbian RK1 build left
-#        them in input/armbian; allnoconfig + kernel.config, no modules,
+#        Armbian's patched sources of the same series (6.18 of 6.18.71) if
+#        an Armbian RK1 build left them in input/armbian, never another
+#        series; allnoconfig + kernel.config, no modules,
 #      - DTB: rk3588-turing-rk1 with USB0 (dwc3 @ fc000000) as peripheral,
 #      - initramfs: static busybox (Debian busybox-static, arm64), /init
 #        (rk1-mass-storage-gadget64.build.sh.d),
@@ -72,10 +73,12 @@ umask 022
   SRC="$(cd "${0%/*}" && pwd)/${0##*/}.d"
   W=/workspace/rk1-msg64
 
-  KERNEL_VERSION="${KERNEL_VERSION:-6.18.66}"
-  KERNEL_SHA256="${KERNEL_SHA256:-ec20b4abccab56c0656ae93aa869d650b3436edb6a88cf557b66fb44911811a9}"
+  KERNEL_VERSION="${KERNEL_VERSION:-6.18.71}"
+  KERNEL_SHA256="${KERNEL_SHA256:-d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536}"
   KERNEL_URL="${KERNEL_URL:-https://cdn.kernel.org/pub/linux/kernel/v${KERNEL_VERSION%%.*}.x/linux-$KERNEL_VERSION.tar.xz}"
-  KSRC_ARMBIAN="${KSRC_ARMBIAN:-$( ls -d /src/input/armbian/cache/sources/linux-kernel-worktree/*__rockchip64__arm64 2> /dev/null | sort -V | tail -1 )}"
+  # Armbian keeps a worktree per series (6.18__..., 7.3__...): take the one of
+  # KERNEL_VERSION, the gadget stays on this LTS series
+  KSRC_ARMBIAN="${KSRC_ARMBIAN:-/src/input/armbian/cache/sources/linux-kernel-worktree/${KERNEL_VERSION%.*}__rockchip64__arm64}"
   KERNEL_COMP="${KERNEL_COMP:-zstd}"
   KERNEL_ZSTD_ARGS="${KERNEL_ZSTD_ARGS:--19 --zstd=wlog=17}"
 
