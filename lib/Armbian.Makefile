@@ -3,7 +3,7 @@
 
 armbian-up: input/armbian/.git/config
 	$(E) GIT PULL "# update  input/armbian <-- https://github.com/armbian/build"
-	cd input/armbian; git pull
+	$(Q) cd input/armbian; git pull
 
 armbian-build-all-images: $(shell ls sources/*.armbian-build 2> /dev/null | sed -r -e "s/^sources/input/" -e 's/[.].*$$/.img/')
 
@@ -16,7 +16,7 @@ input/armbian/.git/config:
 	$(Q) set $(SHOPT) ;\
 		git clone https://github.com/armbian/build input/armbian
 
-input/%.img: sources/%.armbian-build input/armbian/.git/config
+input/%.img: sources/%.armbian-build input/armbian/.git/config armbian-up
 	$(E) ARMBIAN BUILD $@
 	$(Q) set $(SHOPT) ;\
 	ARMBIAN_CONFIG="$$PWD/$<" ;\
