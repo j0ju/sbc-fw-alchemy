@@ -1,0 +1,6 @@
+# The kernel version pinned in tp2bmc_defconfig (BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE).
+# Buildroot has no sum for a custom version and then downloads it unverified,
+# see the comment there. Copied by prepare.sh to tp2bmc/package-patches-sbc.
+# From https://www.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc
+# (signed by Kernel.org checksum autosigner, B8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1)
+sha256  d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536  linux-6.18.71.tar.xz

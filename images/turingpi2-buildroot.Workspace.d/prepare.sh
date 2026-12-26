@@ -23,10 +23,9 @@ cd /workspace
 #BMC_FIRMWARE_URL=https://github.com/j0ju/turing-pi-bmc-firmware.git
 BMC_FIRMWARE_URL="${BMC_FIRMWARE_URL:-https://github.com/excavador-turing/BMC-Firmware.git}"
 
-# 2026-11-26 master: Linux 6.18.63, buildroot 2025.02.17
-#BMC_FIRMWARE_REV="${BMC_FIRMWARE_REV:-efd9d51e816932ac306f3b6db05c42a48e101184}"
-
-BMC_FIRMWARE_REV="${BMC_FIRMWARE_REV:-HEAD}"
+# 2026-12-26 master (v2.68.0 notes): Linux 6.18.67, buildroot 2025.02.20
+#  (the kernel is pinned to a newer one in tp2bmc_defconfig)
+BMC_FIRMWARE_REV="${BMC_FIRMWARE_REV:-a275d5ddec58310e0a6c342aca7eadf602ce6230}"
 
 if [ ! -d bmc-firmware/.git ]; then
   git clone "$BMC_FIRMWARE_URL" bmc-firmware || exit 1
@@ -78,6 +77,11 @@ install_patches patches/uboot tp2bmc/patches/uboot uboot "uboot-*"
 # kernel: our patches go last, after the BMC-Firmware ones (tp2bmc_defconfig)
 install_patches patches/linux tp2bmc/patches/linux/sbc linux "linux-[0-9]*"
 
+#- hash files for buildroot packages (BR2_GLOBAL_PATCH_DIR in tp2bmc_defconfig),
+#  checked at download, nothing to clean
+rm -rf tp2bmc/package-patches-sbc
+cp -r "${0%/*}/patches/packages" tp2bmc/package-patches-sbc || exit 1
+
 #- patches to the BMC-Firmware tree itself (board files, eg. the DTS). The
 #  checkout above resets them (with BMC_FIRMWARE_REV=HEAD on every run), an
 #  already applied one is skipped. The kernel copies the board DTS in its
@@ -120,7 +124,7 @@ reconfigure() {
 [ -z "$RECONFIGURE" ] || reconfigure $RECONFIGURE
 [ -z "$LINUXREBUILD" ] || make -C buildroot $LINUXREBUILD || exit 1
 
-#- out-of-tree kernel modules (e.g. rockusb) are not rebuilt by buildroot when
+#- out-of-tree kernel modules are not rebuilt by buildroot when
 #  the kernel changes; rebuild them, if the kernel got installed after they
 #  were built. They are found by lib/modules/*/updates in their per-package dir
 MODPKGS=
