@@ -588,11 +588,11 @@ curl -s $S $J -d '{"nodes":[3]}' http://bmc/api/v1/node/msd/start
 curl -s $S 'http://bmc/api/v1/image/list?sbc=RK1&kind=img'
 
 # over TCP
-curl -s -u admin http://bmc:8080/api/v1/board                  # Basic, PAM
-TOKEN=$(curl -s $J -d '{"user":"admin","password":"..."}' http://bmc:8080/api/v1/login | jq -r .result.token)
-curl -s -H "Authorization: Bearer $TOKEN" http://bmc:8080/api/v1/node
-curl -s -H "Authorization: Bearer $TOKEN" $J -d '{}' http://bmc:8080/api/v1/logout
-curl -s -H "Authorization: Bearer METRICS_TOKEN" http://bmc:8080/metrics
+curl -s -u admin http://bmc/api/v1/board                  # Basic, PAM
+TOKEN=$(curl -s $J -d '{"user":"admin","password":"..."}' http://bmc/api/v1/login | jq -r .result.token)
+curl -s -H "Authorization: Bearer $TOKEN" http://bmc/api/v1/node
+curl -s -H "Authorization: Bearer $TOKEN" $J -d '{}' http://bmc/api/v1/logout
+curl -s -H "Authorization: Bearer METRICS_TOKEN" http://bmc/metrics
 ```
 
 `ok` and the HTTP status say whether it worked; the CLI's exit code is in

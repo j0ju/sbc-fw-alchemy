@@ -361,7 +361,12 @@ sub("nodes", "inventory", "Inventory", (el) => page(el,
       const inv = byNode(s.inventory, n);
       const extra = inv ? Object.entries(inv).filter(([k]) => !["type", "disks", "inventory", "node"].includes(k))
         .map(([k, v]) => h("div", {}, h("span", { class: "muted", text: k + ": " }), typeof v === "object" ? JSON.stringify(v) : String(v))) : null;
-      return h("tr", {}, td("node" + n), td(inv ? inv.type || "?" : "–"), td(inv ? inv.disks : "–"),
+      const disks = inv && inv.disks && inv.disks !== "-" ? String(inv.disks).split(",").filter(Boolean).map((d) => {
+        const [dev, size, kind] = d.split(":");
+        return h("div", {}, h("span", { class: "muted", text: dev + ": " }), size || "",
+          kind ? [" ", h("span", { class: "muted", text: "(" + kind + ")" })] : "");
+      }) : "–";
+      return h("tr", {}, td("node" + n), td(inv ? inv.type || "?" : "–"), td(disks),
         td(inv ? inv.inventory : "–"), td(extra),
         td(h("button", { type: "button", text: "Refresh", onclick: () => act(API + "/node/inventory/refresh", { nodes: [n] },
           `Refresh the inventory of node${n}? A node that is on is used as it is, one that is off is booted into msd and off again (takes ~20 s).`, `node${n} inventory read`) })));

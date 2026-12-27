@@ -24,7 +24,7 @@
 --    loopback peer (127.0.0.0/8, ::1, ::ffff:127.x), user "local", full
 --    access. From anywhere else it is a wrong token. So a script on the
 --    board can use TCP without a password: curl -H "Authorization: Bearer
---    $(cat /var/run/bmcli/local-token)" http://127.0.0.1:8080/api/v1/node
+--    $(cat /var/run/bmcli/local-token)" http://127.0.0.1/api/v1/node
 --    (turingpi.xyz known faults, "Anything on the board was trusted
 --    without a login", bmcd 2.48.0). A loopback peer is never trusted
 --    without a credential.

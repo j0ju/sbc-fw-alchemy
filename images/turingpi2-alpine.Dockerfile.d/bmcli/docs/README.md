@@ -911,7 +911,8 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
 - Listeners: `api_listen=` in `/etc/bmcli/bmcli.conf` (space separated),
   default `unix:/run/bmcli/api.sock` (mode 0600, root only: no login).
   TCP: `ADDR:PORT`, `[ADDR6]:PORT`, `:PORT` (all addresses), eg.
-  `api_listen=unix:/run/bmcli/api.sock :8080`. Plain HTTP: put a TLS proxy
+  `api_listen=unix:/run/bmcli/api.sock :80`, the image's setting in its
+  `/etc/bmcli/bmcli.conf` (GUI and API on port 80). Plain HTTP: put a TLS proxy
   in front (and `api_cookie_secure=yes`).
 - A socket left by a killed server is removed at start (a warning); one a
   server still answers on is refused. SIGTERM removes the socket.
@@ -960,7 +961,7 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
 # curl -s --unix-socket /run/bmcli/api.sock http://bmc/api/v1/node/power?nodes=3
 # curl -s --unix-socket /run/bmcli/api.sock -H Content-Type:application/json \
     -d '{"nodes":[3]}' http://bmc/api/v1/node/power/on
-# curl -s -u admin http://bmc:8080/api/v1/board
+# curl -s -u admin http://bmc/api/v1/board
 ```
 
 A local `bmcli` goes through the server when one answers on
