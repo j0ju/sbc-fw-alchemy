@@ -3,7 +3,9 @@
 Findings from hardware sessions on a Turing Pi 2 v2.4 BMC (Linux 6.18.63,
 U-Boot 2024.01) and ideas not done yet. User docs: `README.md` next to this
 file, the REST API reference `API.md` (keep it in step with the `API`
-marks in cli.lua and the results of actions.lua). Code:
+marks in cli.lua and the results of actions.lua), `Hardware.md`; links to
+`bmcli/docs/` (12/2026: the image renders them to `/docs/`, and the
+singlestep build sees only the snippets' `.d` dirs). Code:
 `images/turingpi2-alpine.Dockerfile.d/bmcli/`.
 
 ## Rules
@@ -14,10 +16,17 @@ marks in cli.lua and the results of actions.lua). Code:
 - Run the tests as a normal user with `lua5.4-posix` and `lua5.4-cjson`
   (else the syslog, API and lock tests are skipped); as root four client
   tests fail (root writes the files they make unwritable). No lua on the
-  build host: `docker run --rm -v $PWD:/r:ro alpine:latest sh -c 'apk add
-  -q lua5.4 lua5.4-posix lua5.4-cjson bash; adduser -D t; su t -c "sh
-  /r/images/turingpi2-alpine.Dockerfile.d/bmcli/tests/run.sh"'` from the
-  repo top (the tests use files outside the bmcli dir).
+  build host: run them in the last built image (user, 12/2026: fewer added
+  packages, its own Lua and busybox), from the repo top: `bin/IRun -p
+  images/turingpi2-alpine sh -c 'mkdir -p /target/tmp/r/images && cp -a
+  /src/images/turingpi2-alpine.Dockerfile.d /target/tmp/r/images/ && mount
+  -t proc proc /target/proc && mount --rbind /dev /target/dev && chroot
+  /target sh -c "adduser -D t; su t -s /bin/sh -c \"sh
+  /tmp/r/images/turingpi2-alpine.Dockerfile.d/bmcli/tests/run.sh\""'`
+  (without /proc and /dev the auth tests miss `/dev/fd/3`). IRun names the
+  container `turingpi2-alpine`: `docker run --network
+  container:turingpi2-alpine` reaches an API server started in it (the
+  GUI was checked so, with a headless Chromium, Playwright image).
 - Never start, restart or re-enable bmcd: it fights bmcli over the lines.
 - No lab details (addresses, host names, wiring of the test setup) in files
   of this repo.
@@ -147,7 +156,13 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   itself is part of the image dir: `150_bmcli_install_pkgs.sh` (packages),
   `350_bmcli_add_files.sh` (files). The image is singlestep (no
   `meta: onestep`), which copies only snippets and their `.d` dirs, so the
-  sources come as `350_bmcli_add_files.sh.d -> bmcli`.
+  sources come as `350_bmcli_add_files.sh.d -> bmcli` (and
+  `150_bmcli_install_pkgs.sh.d`). Docker COPY keeps links inside a dir as
+  links and follows none out of the context: what the build needs lives
+  in `bmcli/` (the docs too), links point from `docs/` into it.
+- `/opt/bmcli/www`: `gui/` (350 copies `bmcli/www/gui`), `docs/` (150
+  renders `bmcli/docs/*.md` with `src/render-docs.sh`, lowdown as a
+  virtual package, removed again).
 - Enabled: `bmc` and `kexec-load` (default), `kexec` (shutdown).
 
 ## CLI and state (12/2026)
@@ -597,11 +612,12 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   read/write/exec and needs hundreds of round trips for one `msd start`).
   The server runs ops; the client sends the command and renders the result
   with the same renderers as the local CLI.
-- Exposed: `/v1/node/{status,power,usb,msd,inventory}`, `/v1/board/status`,
-  `/v1/image/list` (12/2026, user: `image list` read only, `image` =
+- Exposed: `/api/v1/node/{status,power,usb,msd,inventory}`, `/api/v1/board/status`,
+  `/api/v1/image/list` (12/2026, user: `image list` read only, `image` =
   list on the CLI only, add/upload
-  and del/rm TODO); later `node vlan`, `node flash`. CLI only: `board
-  save|flush|restore|sync`. API only: `GET /v1/` (command tree and board
+  and del/rm TODO), `node vlan`, `board network`, `board metrics`
+  (12/2026); later `node flash`. CLI only: `board
+  save|flush|restore|sync`. API only: `GET /api/v1/` (command tree and board
   limits: `msd_max`, `mux`, `hub`), `login`, `logout`, `/metrics`. The
   command tables mark what they expose (eg. `API = { "status", "on", ... }`),
   the router is generated from them, unmarked = 404. Exact names, no
@@ -652,10 +668,10 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
     our helper (see "API auth"), `/etc/pam.d/bmcli-api` with `pam_unix`.
     Delay after a failed login.
   * Basic auth stays (curl, CLI client).
-  * Sessions: `POST /v1/login` -> 32 random bytes hex, a file per session
+  * Sessions: `POST /api/v1/login` -> 32 random bytes hex, a file per session
     in `/run/bmcli/sessions/` (root only), cookie `HttpOnly;
     SameSite=Strict` or `Authorization: Bearer`; idle expiry by mtime
-    (30 min), absolute by content (12 h); `POST /v1/logout`; expired files
+    (30 min), absolute by content (12 h); `POST /api/v1/logout`; expired files
     swept on login; `cookie_secure=no|yes` (yes behind the TLS proxy).
   * Static tokens: `/etc/bmcli/static.token.db`, 0600 root, edited by hand,
     plain tokens, lines `user:token:scopes`, `#` comments, several tokens
@@ -686,9 +702,8 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   reads only); a table (METRIC VALUE LABELS) if stdout is a terminal
   (luaposix isatty, `BMCLI_ISATTY=1|0` for the tests), else JSON
   (api.encode), `-y`/`--yaml` YAML (own emitter, strings quoted).
-- Web UI (after the client works): static plain JS or Preact+htm, no build
-  step, generated from `GET /v1/`, served from `/opt/bmcli/www`, session
-  login. Node serial consoles in the browser later (SSH + picocom for now).
+- Web UI: DONE (12/2026), see "Web GUI and docs" below. Node serial
+  consoles in the browser later (SSH + picocom for now).
 - Steps: (1) these notes; (2) DONE (12/2026, mock tests only) `log.lua`,
   cli.lua and ops output through it (changes now `N:`, `-v` also shows
   the waits); (2b) DONE (12/2026, mock tests only) actions.lua, cli.lua
@@ -722,7 +737,7 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   floats: `parse_nodes` takes 2.0), encoding is our own (cjson 2.1.0
   writes empty tables as {}, no array mark): empty -> [], node maps ->
   objects, keys sorted. Tested on a v2.4 board by a Lua snippet (no `api
-  start` yet): GET /v1, node status, power on/off 3, 422 for msd 1,3.
+  start` yet): GET /api/v1, node status, power on/off 3, 422 for msd 1,3.
 - API auth (step 5, 12/2026): `auth.lua`, `env.auth` of `api.handle`
   (`check`, `login`, `logout`). checkpassword-pam (2003) is not in Alpine:
   own helper `src/bmcli-checkpassword-pam.c` (~90 lines, same interface,
@@ -763,7 +778,7 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   22 commands local vs through a mock server, identical transcripts. On
   tp24: `bmcli node` == `bmcli -L node`, power on/off 3 via the daemon,
   one syslog line per change. Not done: a remote client over TCP
-  (`api_url=`, token): ctx needs the board profile from `GET /v1` and no
+  (`api_url=`, token): ctx needs the board profile from `GET /api/v1` and no
   local HAL; later, with the web UI work.
 - Power output (12/2026, user's format, branch bmcli-api/09-power-output):
   `print_power` prints a block per node, `nodeN:`, `  STATE: NEW # < OLD`
@@ -871,14 +886,88 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   12.4 s); the root mark reads the real /etc/shadow. Open leads: newlines in node USB strings in the
   state file, the failed-login table never shrinks. Deferred: node
   detection by USB id only. Put later runs next to it.
-- Open for later: `node vlan` (VID on ge0/ge1 tagged too?, persistence:
-  `interfaces.d/nodeN` vs bmcli state with `/etc` read-only; only node
-  ports, never ge*/mgmt/4094), read-only vs switching scopes.
+- Open for later: read-only vs switching scopes. (`node vlan`: done,
+  see "Node VLANs and board network".)
 - TODO (user, 12/2026): `image add|upload` (streamed body past http.lua's
   64 KiB limit, or scp to `/mmc/<SBC>` and only a listing; space on /mmc,
   name checks as `node boot`), `image del|rm` (a switch: board lock; never
   an image in use by a running flash or boot). Both CLI and API; scope
   `image` then covers read and write (see read-only vs switching scopes).
+
+## Node VLANs and board network (12/2026, branch bmcli-net-gui)
+
+- User decisions: plain VIDs are tagged, the untagged one with the
+  keyword `pvid VID|none`; `add pvid` only on a port without a PVID
+  (else kind state, nothing changed on any node given); `del` also
+  `remove`, `rm` (CLI aliases, HIDDEN in completion, only `.../vlan/del`
+  in the API); mode and uplink VLAN changes apply at once with rollback
+  (try/confirm, like `netplan try`).
+- `net.lua`: VIDs (parse, format, `none`), the config as state keys
+  (`nodeN_vlan_pvid|tagged`, `net_mode`, `net_bond_mode|hash|lacp_rate`,
+  `uplink_<ge0|ge1|bond0>_vlan_pvid|tagged`; absent = the live config
+  adopted, SOURCE `switch`), `net.live` (mode from ge0's master),
+  `net.change` (the rules), `port_apply` (`bridge vlan del`, then add),
+  `mode_apply` (bond recreated when its mode differs; a port leaving the
+  bridge loses its VLANs, they are put back), try/confirm/revert with
+  `$BMCLI_RUN_DIR/network.pending` and a detached timer (`hal.spawn_detached`:
+  `setsid sh -c 'sleep N; exec bmcli -L board network revert ID'`,
+  `BMCLI_LOCK_WAIT=60`); a revert by the timer never kills the timer
+  (same process group), a manual one does (`hal.kill_timer` checks the
+  cmdline first). A failed try reverts at once ("(reverted)").
+- hal: `net_show` (`ip -j -d link show` + `bridge -j vlan show`, cjson),
+  `net(argv)` (only `ip`, `bridge`); mock: a link table (masters, bond,
+  VLANs per port), `/mock/net_fail` makes commands (or "show...") fail,
+  `mockctl.lua net`. Unit tests: `tests/net.lua`.
+- Bond modes: only what `rtl8365mb_lag_can_offload` takes (BMC-Firmware
+  net-dsa 0014-0016): 802.3ad, balance-xor; hash layer2, layer2+3; lacp
+  slow|fast; miimon 100. Details in Hardware.md.
+- `board sync` applies the stored node VLANs and, with `net_`/`uplink_`
+  keys stored and no try pending, the mode and uplink VLANs (no try at
+  boot: it is the confirmed config). `board save` writes `ifaces.lua`'s
+  ifupdown-ng files (node1..4, ge0, ge1, bond0, sw0) into
+  `BMCLI_IFACES_DIR` (default `/etc/network/interfaces.d`), only the ones
+  that differ; read-only: a warning. The seed files of
+  `273_seed_config.sh.d` are in the same format (a first save changes
+  nothing). ifupdown-ng's bond executor passes every `bond-*` option to
+  `ip link add type bond`, the bridge executor reads the port stanza's
+  `bridge-pvid` (as "pvid untagged"), `bridge-vids`.
+- Not tested on hardware yet (to do on the lab's v2.4 test board only, never on the
+  board this session runs on): node VLAN with a tagged client, uplink
+  VLANs, bond 802.3ad (needs an LACP partner: ask the user for the
+  wiring) and balance-xor with the offload visible (`ip -d link`,
+  dmesg), try -> rollback with mgmt lost, confirm, a reboot while pending.
+- Status rows: PVID and VLANS columns; VLANS is 9 wide, a longer list
+  pushes MSD to the right (seen: `10,20,22,23`).
+
+## Web GUI and docs (12/2026, branch bmcli-net-gui)
+
+- API below `/api/v1` (user: `/v1` dropped, 404; `/metrics` stays),
+  static files before the auth check (`api.static`): `/` -> 302 `/gui/`,
+  `/gui/*`, `/docs/*` from `api_www=` (default `/opt/bmcli/www`), GET and
+  HEAD, decoded path `[%w._/-]` only, no `.`/`..` segment, no `//`,
+  regular files, no symlinks (lstat), CSP `default-src 'self'`, nosniff,
+  `X-Frame-Options: DENY`, `Cache-Control: no-cache`.
+- `www/gui/`: index.html, app.css, app.js (one ES module, no build, no
+  CDN; CSP: no inline code or styles, CSSOM `el.style` is fine). Layout
+  after the turingpi.xyz fork demo (sidebar groups, cards, tiles, confirm
+  dialogs, a pending-change banner). A subsection is one `sub(section,
+  id, title, render)` entry; `render(el)` builds the page once and
+  returns `refresh()` (polled every 5 s while visible, never during an
+  action). Sends `X-Requested-With`: the server leaves out
+  `WWW-Authenticate` on its 401 then (no browser Basic dialog over the
+  login form). Node maps come as an array when the keys are 1..n
+  (`byNode`). `inventory/show` answers 404 when nothing is stored.
+- `GET /api/v1/board/metrics`: `A.board_metrics` routed (scope board);
+  so `bmcli board metrics` goes through the API socket too (same output).
+- Checked (12/2026) on the mock: API server in the image (IRun, TCP,
+  `tests/checkpassword.lua` as auth), Playwright Chromium: login (wrong
+  password), every page light and dark, power on/off with the dialog,
+  the PVID refusal as a toast, network try -> banner on every page ->
+  confirm, logout, the docs pages and links. Not yet in a real browser on
+  the BMC.
+- Docs: `bmcli/docs/{index,README,API,Hardware}.md` + `docs.css`,
+  rendered at build (`src/render-docs.sh`: lowdown standalone, raw HTML
+  dropped, `.md` links -> `.html`, a link bar).
 
 ## Ideas, not done
 
@@ -893,7 +982,7 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   hub to the USB-C port. The user wants them abstracted via the HAL later;
   suggestion: the board profile says what the board supports (as now
   `u.mux`, `u.hub`, `msd_max`), the cli offers and refuses by that, and the
-  API client gets the limits from `GET /v1/`, so it needs no revision of
+  API client gets the limits from `GET /api/v1/`, so it needs no revision of
   its own.
 - v2.4 USB (user question, 12/2026): point to point, one node at a time
   (mux), routed to the BMC or the USB-A port; the node's usbotg-dev line
@@ -933,8 +1022,8 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   grammar): `ops:images()` over `gadget_dirs`/`<SBC>`, kind by name only
   (`ops.image_kind`: img `*.img[.COMP]`, tar `*.tar[.COMP]`/`.tgz`...,
   usbboot `*.usbboot.bin`), `hal.files()` (one `find -L ... -exec stat`).
-  `actions.image_list` (sbc, kind exact), API `GET /v1/image/list`
-  only (user: no `/v1/image`; `image` = list is the CLI's DEFAULT;
+  `actions.image_list` (sbc, kind exact), API `GET /api/v1/image/list`
+  only (user: no `/api/v1/image`; `image` = list is the CLI's DEFAULT;
   `M.commands.ALIASES` keeps `img` out of the routes); completion offers the values (`VALUES` entries
   that are lists). Not done from the idea: the type by magic (compression
   `1f 8b`, `fd 37 7a 58 5a`, `28 b5 2f fd`, `BZh`, `04 22 4d 18`; tar
