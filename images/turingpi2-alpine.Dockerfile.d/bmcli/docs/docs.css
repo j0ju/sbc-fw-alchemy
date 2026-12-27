@@ -1,0 +1,25 @@
+/* (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
+   bmcli docs below /docs/ (rendered by src/render-docs.sh) */
+:root {
+  --bg: #ffffff; --fg: #1d2129; --mute: #687082; --line: #dde1e7; --code: #f1f3f6; --accent: #2f6fd6;
+  font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14171d; --fg: #e3e6ec; --mute: #8f97a7; --line: #2c3240; --code: #222733; --accent: #6b9cf3; }
+}
+body { margin: 0 auto; max-width: 960px; padding: 16px 24px 60px; background: var(--bg); color: var(--fg); }
+body > p:first-child { border-bottom: 1px solid var(--line); padding-bottom: 10px; color: var(--mute); }
+a { color: var(--accent); }
+h1, h2, h3, h4 { line-height: 1.25; margin: 1.6em 0 .5em; }
+h1 { font-size: 1.7em; }
+h2 { font-size: 1.35em; border-bottom: 1px solid var(--line); padding-bottom: .25em; }
+h3 { font-size: 1.12em; }
+code, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13px; }
+code { background: var(--code); padding: 1px 4px; border-radius: 4px; }
+pre { background: var(--code); padding: 10px 12px; border-radius: 6px; overflow-x: auto; line-height: 1.4; }
+pre code { background: none; padding: 0; }
+table { border-collapse: collapse; display: block; overflow-x: auto; margin: 1em 0; }
+th, td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+th { background: var(--code); }
+blockquote { margin: 1em 0; padding: 0 1em; color: var(--mute); border-left: 3px solid var(--line); }

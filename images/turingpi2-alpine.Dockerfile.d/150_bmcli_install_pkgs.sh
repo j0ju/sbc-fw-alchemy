@@ -37,4 +37,16 @@ chroot /target strip /opt/bmcli/libexec/bmcli-checkpassword-pam
 rm -rf /target/tmp/bmcli-build
 chroot-apk /target del .bmcli-build
 
+# the docs below /docs/ of the API server (api_www=/opt/bmcli/www): the
+# Markdown of docs/ rendered to HTML by src/render-docs.sh, lowdown removed
+# again; the GUI next to it comes with 350_bmcli_add_files.sh
+chroot-apk /target add --virtual .bmcli-docs lowdown
+mkdir -p /target/tmp/bmcli-docs
+cp "$BMCLI_SRC"/docs/*.md "$BMCLI_SRC/docs/docs.css" /target/tmp/bmcli-docs/
+cp "$BMCLI_SRC/src/render-docs.sh" /target/tmp/bmcli-render-docs.sh
+rm -rf /target/opt/bmcli/www/docs
+chroot /target sh /tmp/bmcli-render-docs.sh /tmp/bmcli-docs /opt/bmcli/www/docs
+rm -rf /target/tmp/bmcli-docs /target/tmp/bmcli-render-docs.sh
+chroot-apk /target del .bmcli-docs
+
 find /target/etc -name "*.apk-*" -delete
