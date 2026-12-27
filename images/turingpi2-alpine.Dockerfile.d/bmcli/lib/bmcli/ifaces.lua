@@ -65,9 +65,9 @@ function ifaces.render(c, nodes)
   if bond then
     local l = { "# the uplinks bonded (bmcli board network set mode bond), a port of sw0", "iface bond0",
       "    bond-members " .. table.concat(net.UPLINKS, " "),
-      "    bond-mode " .. c.bond.mode,
-      "    bond-xmit-hash-policy " .. c.bond.hash,
-      "    bond-miimon " .. net.MIIMON }
+      "    bond-mode " .. c.bond.mode }
+    if net.hashed(c.bond.mode) then l[#l + 1] = "    bond-xmit-hash-policy " .. c.bond.hash end
+    l[#l + 1] = "    bond-miimon " .. net.MIIMON
     if c.bond.mode == "802.3ad" then l[#l + 1] = "    bond-lacp-rate " .. c.bond.lacp end
     for _, x in ipairs(port_lines(c.ports.bond0, true)) do l[#l + 1] = x end
     f.bond0 = file(l)

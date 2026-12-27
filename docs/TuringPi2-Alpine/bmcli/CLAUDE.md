@@ -950,10 +950,21 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   `AllowTcpForwarding no`): every page, a VLAN change and back. Found:
   a stray "false" on Health without NAND (fixed). Afterwards the test
   keys removed from the cache, VLANs as before.
-  Not yet: 802.3ad with a real LACP partner (ask the user for the
-  wiring), balance-xor, a tagged client on a node, a lost mgmt during
-  a try, a reboot while pending, the kernel patches 0020/0021 (need an
-  image).
+  The kernel patches 0020/0021: in the image since dec5b31, active-backup
+  tried on tp25 (see the PR 270 TODO).
+- TODO bonding tests on hardware (user, 12/2026; on tp25, not on tipi:
+  tipi links upstream and tp25):
+  - active-backup failover both ways with ge0 and ge1 cabled (pull the
+    active port's cable, then put it back: the switch's gate follows,
+    traffic does not go through the CPU port, the session survives).
+  - 802.3ad with a real LACP partner (ask the user for the wiring),
+    both hashes, lacp slow and fast.
+  - balance-xor against a static LAG.
+  - tagged VLANs over bond0 (uplink VLAN add) and a tagged client on a
+    node behind it.
+  - a try that loses mgmt (the timer brings it back), a reboot while a
+    try is pending (boots the old config), `board sync` of a stored bond
+    at boot.
 - Status rows: PVID and VLANS columns; VLANS is 9 wide, a longer list
   pushes MSD to the right (seen: `10,20,22,23`).
 - TODO (user, 12/2026): kernel patches of excavador-turing/BMC-Firmware
@@ -977,12 +988,26 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
     offloaded by the MSTI 0 gate of the backup port (the active port by
     `lag_tx_enabled`), hash LAGs as before; `tp2_active_backup` sysfs
     (always 1) to detect it. Needs 0014-0016 and 0020.
-  - bmcli then: `active-backup` in `net.BOND_MODES` only when
-    `tp2_active_backup` exists (hal read, the mock gets it), no hash/LACP
-    for it (`miimon` 100, maybe `primary ge0`), ifaces.lua writes it,
-    Hardware.md; `tp2_octets` for the uplink/node byte counters
-    (`bmcd_switch_port_*_bytes_total`, GUI Switch page) where the netdev
-    counters are slow or FCS-adjusted.
+  - DONE (12/2026) bmcli `active-backup`: `net.bond_modes(o)` adds it
+    when `net.AB_FILE` (`/sys/devices/platform/ethernet-switch/
+    tp2_active_backup`) exists (mock: `mock file` it), `net.hashed()`:
+    no `xmit_hash_policy`, no `lacp_rate` (refused when given, `lacp`
+    also for balance-xor), miimon 100, no `primary` (the first member
+    with a link becomes active; bond0 is made again on a mode change).
+    linux hal reads `active_slave`, the status says "active ge1", the
+    GUI gets `bond_modes` from `GET board/network`. Hardware (tp25,
+    v2.5.1, image dec5b31, bmcli from /run, 12/2026): tried, the driver
+    logs "active-backup: port 5|6 under ASIC gate control", the session
+    stayed up on ge1 (ge0 has no cable there: no failover test yet),
+    the timer reverted to bridge with the VLANs; confirm, `board save`
+    (bond0 file without hash/lacp), back to bridge. tipi (v2.4, the same
+    image) shows the three sysfs files, `tp2_qos` idle; tipi is the link
+    between upstream and tp25: no network tests there (user, 12/2026).
+    Open: failover with both uplinks cabled, `tp2_octets` for the
+    uplink/node byte counters (`bmcd_switch_port_*_bytes_total`, GUI
+    Switch page) where the netdev counters are slow or FCS-adjusted (10 s
+    on tipi node4, light traffic: switch in +110 KB / out +89 KB, netdev
+    rx +94 KB / tx +96 KB; check under load).
   - Untested upstream on a board (failover both ways, tagged VLANs,
     LACP, reboot); seen there: an RK1 TX watchdog timeout under a large
     rate mismatch, gone with PAUSE off on the node. Test on the lab's v2.4

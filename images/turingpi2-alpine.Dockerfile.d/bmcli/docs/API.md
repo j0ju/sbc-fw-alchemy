@@ -44,7 +44,7 @@ reformatted, long lists cut (`...`).
 | `vids` | `vlan/add`, `del`, `set` | tagged VIDs 1..4094: `"10,20-23"`, `[10, "20-23"]`; `set` also `"none"` (no tagged VLANs) |
 | `pvid` | `vlan/add`, `del`, `set` | the untagged VLAN: `add` a VID (only on a port without a PVID, else 409), `set` a VID or `"none"`, `del` `true` |
 | `ports` | `network/vlan/...` | `"ge0 ge1"`, `["bond0"]`: the uplinks of the mode (bridge: `ge0`, `ge1`; bond: `bond0`) |
-| `mode`, `bond`, `hash`, `lacp` | `network/set` | `bridge`/`bond`; `802.3ad`/`balance-xor`; `layer2+3`/`layer2`; `slow`/`fast` |
+| `mode`, `bond`, `hash`, `lacp` | `network/set` | `bridge`/`bond`; `802.3ad`/`balance-xor`/`active-backup` (the kernel's offload); `layer2+3`/`layer2`; `slow`/`fast` |
 | `try` | `network/set`, `network/vlan/...` | seconds until a tried change is reverted unless confirmed, 10..3600, default 120 |
 | `id` | `network/confirm`, `revert` | only this try (else the pending one) |
 
@@ -424,11 +424,15 @@ Per node `pvid`, `tagged`, `previous`, `changes` (`"add 10"`, `"del
 
 The uplinks of the switch: `bridge` mode (`ge0`, `ge1` one by one in
 `sw0`) or `bond` mode (both in `bond0`, `bond0` in `sw0`). Bond modes
-`802.3ad` (LACP) and `balance-xor`, hash `layer2+3` or `layer2`: what the
-switch aggregates in hardware (Hardware.md); others are refused (400).
+`802.3ad` (LACP) and `balance-xor`, hash `layer2+3` or `layer2`, and
+`active-backup` (no `hash`, no `lacp`) with a kernel that offloads it:
+what the switch aggregates in hardware (Hardware.md); others are refused
+(400), so is `lacp` for a mode other than 802.3ad.
 
 `GET /api/v1/board/network`: `mode` (stored, else as the switch is),
-`mode_set`, `live_mode`, `bond` (`mode`, `hash`, `lacp`), `live_bond`,
+`mode_set`, `live_mode`, `bond` (`mode`, `hash`, `lacp`), `live_bond`
+(also `active`: the active port of an active-backup bond), `bond_modes`
+(the bond modes this board offers),
 `uplinks[]` (`port`, `pvid`, `tagged`, `set`, `active` (a port of the
 mode), `master`, `up`, `carrier`, `speed`, `live`, `differs`), `pending`
 (a try: `id`, `what`, `remaining` seconds, `deadline` (epoch), `mode`).

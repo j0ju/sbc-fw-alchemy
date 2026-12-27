@@ -102,11 +102,18 @@ when it changes the mode).
   `xmit_hash_policy` **layer2** or **layer2+3** (the switch hashes the
   MACs, with layer2+3 also the IPs, and the ingress port); one hash for
   all LAGs of the switch, at most 4 ports per trunk group, 2 groups.
-  Other bond modes (active-backup, balance-rr, broadcast, balance-tlb/alb)
-  and hashes (layer3+4, encap) are not offloaded: DSA would fall back to
-  a software bond with all uplink traffic through the BMC's CPU port.
-  bmcli offers only the offloaded ones (`bmcli board network set`),
-  miimon 100.
+  **active-backup** is offloaded by this image's kernel (patch 0021,
+  from BMC-Firmware PR 270): the switch keeps the backup port's spanning
+  tree gate closed and opens it when the bond makes that port the active
+  one (miimon). The kernel shows
+  `/sys/devices/platform/ethernet-switch/tp2_active_backup`, and only
+  then does bmcli offer the mode; it has no hash and no LACP. Seen on a
+  v2.5.1 board: "active-backup: port 5 under ASIC gate control" for each
+  member in the kernel log.
+  Other bond modes (balance-rr, broadcast, balance-tlb/alb) and hashes
+  (layer3+4, encap) are not offloaded: DSA would fall back to a software
+  bond with all uplink traffic through the BMC's CPU port. bmcli offers
+  only the offloaded ones (`bmcli board network set`), miimon 100.
 - Changing the mode or the uplink VLANs can cut the BMC off its network:
   bmcli applies it at once and reverts it after a timeout (default
   120 s) unless confirmed (`bmcli board network confirm`), like `netplan

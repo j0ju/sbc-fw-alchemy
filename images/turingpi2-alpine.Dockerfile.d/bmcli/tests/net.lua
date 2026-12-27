@@ -119,6 +119,26 @@ r = assert(net.apply(o, c))
 live = assert(net.live(o))
 check(r.changed and live.bond.mode == "balance-xor" and live.bond.hash == "layer2", "apply: bond mode changed")
 check(live.links.ge0.master == "bond0" and live.ports.bond0.pvid == 4094, "apply: members and VLANs again")
+-- active-backup: only with the kernel's file; no hash, no LACP
+check(same(net.bond_modes(o), { "802.3ad", "balance-xor" }), "bond_modes: no active-backup without " .. net.AB_FILE)
+mock.ctl_file(net.AB_FILE, "1")
+check(same(net.bond_modes(o), { "802.3ad", "balance-xor", "active-backup" }), "bond_modes: active-backup offered")
+check(net.hashed("802.3ad") and not net.hashed("active-backup"), "hashed")
+mock.ctl_clear_log()
+c.bond.mode = "active-backup"
+r = assert(net.apply(o, c))
+live = assert(net.live(o))
+check(r.changed and live.bond.mode == "active-backup" and live.bond.active == "ge0", "apply: active-backup, ge0 active")
+check(table.concat(r.steps, "; "):find("; link add bond0 type bond mode active-backup miimon 100;", 1, true),
+  "apply: active-backup without hash " .. table.concat(r.steps, "; "))
+r = assert(net.apply(o, c))
+check(not r.changed, "apply: active-backup again, the hash not compared")
+c.bond.hash = "layer2+3"
+r = assert(net.apply(o, c))
+check(not r.changed, "apply: active-backup, another stored hash changes nothing")
+c.bond.mode, c.bond.hash = "balance-xor", "layer2"
+assert(net.apply(o, c))
+mock.ctl_file(net.AB_FILE, "")
 -- back to bridge: ge0/ge1 in sw0 with their VLANs, bond0 gone
 c.mode = "bridge"
 c.ports.ge1 = { pvid = 4094, tagged = { 40 } }
@@ -186,7 +206,7 @@ local links = {
   { ifname = "ge0", master = "bond0", operstate = "UP", linkinfo = { info_kind = "dsa", info_slave_kind = "bond" } },
   { ifname = "bond0", master = "sw0", operstate = "UP",
     linkinfo = { info_kind = "bond", info_data = { mode = "802.3ad", xmit_hash_policy = "layer2+3",
-      ad_lacp_rate = "fast", miimon = 100.0 } } },
+      ad_lacp_rate = "fast", miimon = 100.0, active_slave = "ge1" } } },
   { ifname = "node1", master = "sw0", operstate = "DOWN", linkinfo = { info_kind = "dsa" } },
 }
 local vlans = {
@@ -196,7 +216,7 @@ local vlans = {
 }
 local pn = linux.parse_net(links, vlans)
 check(pn.links.bond0.bond.mode == "802.3ad" and pn.links.bond0.bond.lacp_rate == "fast"
-  and math.type(pn.links.bond0.bond.miimon) == "integer", "parse_net: bond")
+  and math.type(pn.links.bond0.bond.miimon) == "integer" and pn.links.bond0.bond.active == "ge1", "parse_net: bond")
 check(pn.links.ge0.master == "bond0" and pn.links.node1.up == nil and pn.links.sw0.up, "parse_net: links")
 check(#pn.vlans.node1 == 4 and pn.vlans.node1[1].pvid and pn.vlans.node1[4].vid == 12, "parse_net: VLAN ranges")
 check(pn.vlans.sw0 == nil, "parse_net: the bridge itself left out")

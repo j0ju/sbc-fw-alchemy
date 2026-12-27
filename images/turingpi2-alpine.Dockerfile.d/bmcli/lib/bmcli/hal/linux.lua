@@ -314,7 +314,7 @@ end
 --- the switch (net.lua): iproute2 ip and bridge, JSON read by cjson ---
 
 -- ip -j -d link show, bridge -j vlan show (decoded) -> { links = { [name] =
--- { master, kind, up, bond = { mode, hash, lacp_rate, miimon } } }, vlans =
+-- { master, kind, up, bond = { mode, hash, lacp_rate, miimon, active } } }, vlans =
 -- { [port] = { { vid, pvid, untagged } } } }; ports of the bridge only
 function hal.parse_net(links, vlans)
   local r = { links = {}, vlans = {} }
@@ -324,7 +324,7 @@ function hal.parse_net(links, vlans)
     if li.info_kind == "bond" then
       local d = li.info_data or {}
       x.bond = { mode = d.mode, hash = d.xmit_hash_policy, lacp_rate = d.ad_lacp_rate,
-        miimon = d.miimon and math.tointeger(d.miimon) or d.miimon }
+        miimon = d.miimon and math.tointeger(d.miimon) or d.miimon, active = d.active_slave }
     end
     if l.ifname then r.links[l.ifname] = x end
   end

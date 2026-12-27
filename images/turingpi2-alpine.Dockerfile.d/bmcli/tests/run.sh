@@ -2088,6 +2088,36 @@ node power off all'
   run 0 board network confirm
   run 0 board save
   expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-lacp-rate fast"
+  # active-backup (the kernel's tp2_active_backup): no hash, no LACP
+  ab=/sys/devices/platform/ethernet-switch/tp2_active_backup
+  mock file "$ab" 1
+  run 1 board network set bond active-backup hash layer2
+  expect "network set: hash is not for bond active-backup (no hash, no LACP)"
+  run 0 board network set bond active-b try 60
+  expect "network: bond active-backup, applied"
+  if mock net | grep -q "^bond0 master=sw0 kind=bond up bond=active-backup/"; then ok; else mock net > "$tmp/out"; fail "no active-backup bond0"; fi
+  run 0 board network
+  expect "pending: bond active-backup (id "
+  run 0 board network confirm
+  run 0 board network
+  expect "network: bond0 active-backup (ge0 ge1 in bond0, bond0 in sw0, active ge0)"
+  run 1 board network set lacp fast
+  expect "network set: lacp is not for bond active-backup (no hash, no LACP)"
+  expect_file "$BMCLI_STATE_CACHE" "net_bond_mode=active-backup"
+  run 0 board save
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-mode active-backup"
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-miimon 100"
+  if grep -q -E "bond-xmit-hash-policy|bond-lacp-rate" "$BMCLI_IFACES_DIR/bond0"; then fail "hash or lacp with active-backup"; else ok; fi
+  run 0 -v board network set bond balance-xor
+  expect "net: ip link add bond0 type bond mode balance-xor xmit_hash_policy layer2+3 miimon 100"
+  run 0 board network confirm
+  run 1 board network set lacp fast
+  expect "network set: lacp is only for bond 802.3ad, not balance-xor"
+  mock file "$ab" ""
+  run 1 board network set bond active-backup
+  expect "bond: expected 802.3ad, balance-xor, got 'active-backup'"
+  run 0 board network set bond 802.3ad
+  run 0 board network confirm
   # not writable (a read-only /etc): a warning, the state saved
   rm -f "$BMCLI_IFACES_DIR/node3"
   chmod 555 "$BMCLI_IFACES_DIR"
@@ -2386,6 +2416,9 @@ complete "none " bmcli node vlan set pvid
 # board network
 complete "mode bond hash lacp try " bmcli board network set
 complete "802.3ad balance-xor " bmcli board network set bond
+mock file /sys/devices/platform/ethernet-switch/tp2_active_backup 1
+complete "802.3ad balance-xor active-backup " bmcli board network set bond
+mock file /sys/devices/platform/ethernet-switch/tp2_active_backup ""
 complete "pvid try ge0 ge1 bond0 " bmcli board network vlan add
 complete "off on reset shutdown status " bmcli node power
 complete "off on reset shutdown status " bmcli n p

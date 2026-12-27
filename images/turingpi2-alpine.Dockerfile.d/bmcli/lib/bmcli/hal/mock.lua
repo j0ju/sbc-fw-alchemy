@@ -871,6 +871,15 @@ function hal.net_show()
   if (w.files["/mock/net_fail"] or ""):find("^show") then
     return nil, { errmsg = "network: ip/bridge (iproute2) failed: mock", exitcode = 2 }
   end
+  -- an active-backup bond: its first member that is up is the active one
+  for name, l in pairs(n.links) do
+    if l.bond and l.bond.mode == "active-backup" then
+      for _, g in ipairs({ "ge0", "ge1" }) do
+        local m = n.links[g]
+        if m and m.master == name and m.up and not l.bond.active then l.bond.active = g end
+      end
+    end
+  end
   -- the bridge's ports only, sorted by VID (as bridge vlan show)
   for p, list in pairs(n.vlans) do
     if not n.links[p] or n.links[p].master ~= "sw0" then n.vlans[p] = nil

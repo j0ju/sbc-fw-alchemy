@@ -19,6 +19,7 @@ const PENDING_IDLE_MS = 30000;
 const BAUD_RATES = [300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800,
   500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000, 2500000, 3000000];
 const BOND_MODES = ["802.3ad", "balance-xor"];
+const AB_MODE = "active-backup";
 const HASHES = ["layer2+3", "layer2"];
 const LACP_RATES = ["slow", "fast"];
 const TRY_S = { def: 120, min: 10, max: 3600 };
@@ -438,25 +439,41 @@ sub("network", "mode", "Mode", (el) => {
   const lacp = select("lacp", LACP_RATES, LACP_RATES[0]);
   const tryIn = h("input", { type: "number", name: "try", min: TRY_S.min, max: TRY_S.max, value: TRY_S.def });
   let filled = false;
+  // hash and LACP rate only where the bond mode has them
+  const sync = () => {
+    hash.disabled = bond.value === AB_MODE;
+    lacp.disabled = bond.value !== "802.3ad";
+  };
+  bond.addEventListener("change", sync);
+  sync();
+  const bondText = (b) => b.mode === AB_MODE ? b.mode + (b.active ? `, active ${b.active}` : "")
+    : `${b.mode}, ${b.hash}${b.mode === "802.3ad" ? `, lacp ${b.lacp}` : ""}`;
   add(f, [h("label", { text: "mode" }), mode, h("label", { text: "bond mode" }), bond, h("label", { text: "hash" }), hash,
     h("label", { text: "LACP rate" }), lacp, h("label", { text: "revert after (s)" }), tryIn,
     h("div", { class: "full row" }, h("button", { class: "primary", type: "submit", text: "Apply" })),
-    h("p", { class: "hint full", text: "bridge: ge0 and ge1 each in sw0 with their own VLANs. bond: ge0+ge1 in bond0 (offloaded by the switch: 802.3ad or balance-xor, hash layer2 or layer2+3), bond0 in sw0. The change applies at once and is reverted unless confirmed in time." })]);
+    h("p", { class: "hint full", text: "bridge: ge0 and ge1 each in sw0 with their own VLANs. bond: ge0+ge1 in bond0 (offloaded by the switch: 802.3ad or balance-xor, hash layer2 or layer2+3; active-backup with a kernel that offloads it), bond0 in sw0. The change applies at once and is reverted unless confirmed in time." })]);
   f.addEventListener("submit", (e) => {
     e.preventDefault();
     const body = { mode: mode.value, try: Number(tryIn.value) || TRY_S.def };
-    if (mode.value === "bond") Object.assign(body, { bond: bond.value, hash: hash.value, lacp: lacp.value });
+    if (mode.value === "bond") {
+      body.bond = bond.value;
+      if (!hash.disabled) body.hash = hash.value;
+      if (!lacp.disabled) body.lacp = lacp.value;
+    }
     act(API + "/board/network/set", body,
-      `Switch the uplinks to ${mode.value === "bond" ? `bond (${bond.value}, ${hash.value}, lacp ${lacp.value})` : "bridge"}? The BMC may lose its network: confirm within ${body.try} s, else it is reverted.`,
+      `Switch the uplinks to ${mode.value === "bond" ? `bond (${bondText({ mode: bond.value, hash: hash.value, lacp: lacp.value })})` : "bridge"}? The BMC may lose its network: confirm within ${body.try} s, else it is reverted.`,
       "network changed, confirm it");
   });
   return page(el, () => loadAll(API + "/board/network"), (r) => loaded(r, (n) => {
     if (!filled) {
+      const modes = n.bond_modes || BOND_MODES;
+      bond.replaceChildren(...modes.map((m) => h("option", { value: m, text: m })));
       mode.value = n.mode; bond.value = n.bond.mode; hash.value = n.bond.hash; lacp.value = n.bond.lacp; filled = true;
+      sync();
     }
     return card("Now", kv([["mode", n.mode + (n.mode_set ? "" : " (not stored: live adopted)")], ["live", n.live_mode],
-      ["bond", `${n.bond.mode}, ${n.bond.hash}, lacp ${n.bond.lacp}`],
-      ["live bond", n.live_bond && `${n.live_bond.mode}, ${n.live_bond.hash}, lacp ${n.live_bond.lacp}`],
+      ["bond", bondText(n.bond)],
+      ["live bond", n.live_bond && bondText(n.live_bond)],
       ["pending", n.pending && `${n.pending.what}, ${n.pending.remaining} s left`]]));
   }), card("Change", f));
 });

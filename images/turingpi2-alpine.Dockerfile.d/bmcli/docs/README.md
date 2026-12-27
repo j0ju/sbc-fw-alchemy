@@ -864,12 +864,15 @@ network: mode bond (id bcb4d708) confirmed, stored
 
 - `bmcli board network [show|status]`: the mode, the bond's settings, per
   uplink port its VLANs, link and whether it is in use.
-- `bmcli board network set mode bridge|bond [bond 802.3ad|balance-xor]
-  [hash layer2+3|layer2] [lacp slow|fast] [try SECONDS]`. bridge: `ge0`
-  and `ge1` are two ports of `sw0`, each with its own VLANs. bond: both in
-  `bond0`, `bond0` in `sw0`; the defaults 802.3ad, layer2+3, slow. Only
-  the bond modes and hashes the switch offloads (see
-  [Hardware.md](Hardware.md)); miimon is 100.
+- `bmcli board network set mode bridge|bond [bond
+  802.3ad|balance-xor|active-backup] [hash layer2+3|layer2] [lacp
+  slow|fast] [try SECONDS]`. bridge: `ge0` and `ge1` are two ports of
+  `sw0`, each with its own VLANs. bond: both in `bond0`, `bond0` in
+  `sw0`; the defaults 802.3ad, layer2+3, slow. Only the bond modes and
+  hashes the switch offloads (see [Hardware.md](Hardware.md)):
+  active-backup only with a kernel that offloads it, without hash and
+  LACP (`hash`, `lacp` are refused then), `lacp` only for 802.3ad; the
+  status names the active port. miimon is 100.
 - `bmcli board network vlan add|del|set [pvid VID|none] [VIDS] PORTS [try
   SECONDS]`: the VLANs of the uplinks in use (`ge0`, `ge1` in bridge
   mode, `bond0` in bond mode), the rules of `node vlan`.

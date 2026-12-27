@@ -189,12 +189,14 @@ local USAGE_BOARD = [[
   board network [show]        the uplinks of the switch: bridge mode (ge0,
                               ge1 one by one in sw0) or bond mode (both in
                               bond0, bond0 in sw0), their VLANs, a pending try
-  board network set [mode bridge|bond] [bond 802.3ad|balance-xor]
+  board network set [mode bridge|bond]
+          [bond 802.3ad|balance-xor|active-backup]
           [hash layer2+3|layer2] [lacp slow|fast] [try SECONDS]
                               change it: applied at once, reverted after
                               SECONDS (default 120, 10..3600) unless
                               confirmed; only these bond modes and hashes are
-                              offloaded to the switch
+                              offloaded to the switch (active-backup: only
+                              with a kernel that has tp2_active_backup)
   board network vlan add|del|rm|set [pvid VID|none] [VIDS] PORTS [try SECONDS]
                               the VLANs of the uplinks (PORTS: ge0 ge1 in
                               bridge mode, bond0 in bond mode), rules as node
@@ -1246,11 +1248,16 @@ end
 
 local function bond_text(b)
   if not b then return "?" end
+  if not net.hashed(b.mode) then return b.mode end
   return string.format("%s %s%s", b.mode or "?", b.hash or "?", b.mode == "802.3ad" and (" lacp " .. (b.lacp or "?")) or "")
 end
 
-local function mode_text(mode, bond)
-  if mode == "bond" then return "bond0 " .. bond_text(bond) .. " (ge0 ge1 in bond0, bond0 in sw0)" end
+-- live: the switch's bond (its active port, active-backup)
+local function mode_text(mode, bond, live)
+  if mode == "bond" then
+    local act = live and live.active and not net.hashed(bond and bond.mode) and (", active " .. live.active) or ""
+    return "bond0 " .. bond_text(bond) .. " (ge0 ge1 in bond0, bond0 in sw0" .. act .. ")"
+  end
   return "bridge (ge0 ge1 in sw0)"
 end
 
@@ -1261,7 +1268,7 @@ local function print_pending(pd)
 end
 
 local function print_network_line(r)
-  out("network: %s%s", mode_text(r.mode, r.bond),
+  out("network: %s%s", mode_text(r.mode, r.bond, r.live_mode == "bond" and r.live_bond),
     r.live_mode ~= r.mode and string.format("  ! the switch is in %s mode ('board sync' sets it)", r.live_mode) or "")
   print_pending(r.pending)
 end
@@ -1560,7 +1567,8 @@ local function kv_args(argv, i, keys, values)
 end
 
 function network.set(argv, i, ctx)
-  local req, e = kv_args(argv, i, network.ARGS.set, network.VALUES)
+  local values = setmetatable({ bond = net.bond_modes(ctx.ops) }, { __index = network.VALUES })
+  local req, e = kv_args(argv, i, network.ARGS.set, values)
   if not req then return nil, e end
   local r, ae = ctx.actions.net_set(ctx, req)
   if not r then return nil, ae end
@@ -1988,6 +1996,12 @@ local function complete_hal()
   if not name:match("^[%w_]+$") then return nil end
   local ok, hal = pcall(require, "bmcli.hal." .. name)
   return ok and hal or nil
+end
+
+-- board network set bond: the modes this board's switch offloads
+network.VALUES.bond = function()
+  local hal = complete_hal()
+  return net.bond_modes(hal and { hal = hal } or nil)
 end
 
 -- boot: the image names (of the SBC given with sbc), none once one is given

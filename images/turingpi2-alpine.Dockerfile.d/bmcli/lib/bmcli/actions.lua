@@ -626,7 +626,7 @@ function A.net_show(ctx)
   local active = {}
   for _, p in ipairs(net.uplink_ports(c.mode)) do active[p] = true end
   local res = { mode = c.mode, mode_set = c.stored.mode, live_mode = live.mode, bond = c.bond, live_bond = live.bond,
-    uplinks = {} }
+    bond_modes = net.bond_modes(o), uplinks = {} }
   for _, p in ipairs(net.UPLINK_PORTS) do
     local x = c.ports[p]
     local l, lp = live.links[p], live.ports[p]
@@ -706,11 +706,12 @@ end
 function A.net_set(ctx, req)
   local mode, bond, hash, lacp, e
   if req.mode ~= nil then mode, e = pick(req.mode, { "bridge", "bond" }, "mode"); if not mode then return nil, e end end
-  if req.bond ~= nil then bond, e = pick(req.bond, net.BOND_MODES, "bond"); if not bond then return nil, e end end
+  local modes = net.bond_modes(ctx.ops)
+  if req.bond ~= nil then bond, e = pick(req.bond, modes, "bond"); if not bond then return nil, e end end
   if req.hash ~= nil then hash, e = pick(req.hash, net.HASHES, "hash"); if not hash then return nil, e end end
   if req.lacp ~= nil then lacp, e = pick(req.lacp, net.LACP_RATES, "lacp"); if not lacp then return nil, e end end
   if not (mode or bond or hash or lacp) then
-    return err("network set: give mode bridge|bond, bond " .. table.concat(net.BOND_MODES, "|") .. ", hash "
+    return err("network set: give mode bridge|bond, bond " .. table.concat(modes, "|") .. ", hash "
       .. table.concat(net.HASHES, "|") .. " or lacp " .. table.concat(net.LACP_RATES, "|"))
   end
   local secs, se = try_seconds(req.try)
@@ -722,6 +723,13 @@ function A.net_set(ctx, req)
     local new = cfg_copy(old)
     new.mode = mode or new.mode
     new.bond.mode, new.bond.hash, new.bond.lacp = bond or new.bond.mode, hash or new.bond.hash, lacp or new.bond.lacp
+    if (hash or lacp) and not net.hashed(new.bond.mode) then
+      return err(string.format("network set: %s is not for bond %s (no hash, no LACP)", hash and "hash" or "lacp",
+        new.bond.mode))
+    end
+    if lacp and new.bond.mode ~= "802.3ad" then
+      return err("network set: lacp is only for bond 802.3ad, not " .. new.bond.mode)
+    end
     local words = {}
     if mode then words[#words + 1] = "mode " .. mode end
     if bond then words[#words + 1] = "bond " .. bond end

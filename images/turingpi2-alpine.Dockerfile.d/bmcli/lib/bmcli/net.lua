@@ -31,12 +31,27 @@ net.MGMT_VID = 4094
 -- what the switch offloads (rtl8365mb_lag_can_offload: tx type hash, hash
 -- L2 or L2+L3); anything else would be a software bond through the CPU port
 net.BOND_MODES = { "802.3ad", "balance-xor" }
+-- active-backup: offloaded by a kernel with BMC-Firmware PR 270's 0021
+-- (the backup port's MSTI gate closed), which shows this file
+net.AB_MODE = "active-backup"
+net.AB_FILE = "/sys/devices/platform/ethernet-switch/tp2_active_backup"
 net.HASHES = { "layer2+3", "layer2" }
 net.LACP_RATES = { "slow", "fast" }
 net.MIIMON = 100
 net.DEFAULT = { mode = "bridge", bond = { mode = "802.3ad", hash = "layer2+3", lacp = "slow" },
   port = { pvid = 4094, tagged = {} } }
 net.TRY_S = { default = 120, min = 10, max = 3600 }
+
+-- the bond modes this board's switch offloads
+function net.bond_modes(o)
+  local l = {}
+  for i, m in ipairs(net.BOND_MODES) do l[i] = m end
+  if o and o.hal.exists and o.hal.exists(net.AB_FILE) then l[#l + 1] = net.AB_MODE end
+  return l
+end
+
+-- a bond mode that hashes (xmit_hash_policy; lacp_rate with 802.3ad)
+function net.hashed(mode) return mode ~= net.AB_MODE end
 
 local function uerr(msg) return nil, { errmsg = msg, exitcode = 1, kind = "usage" } end
 local function serr(msg) return nil, { errmsg = msg, exitcode = 2, kind = "state" } end
@@ -205,7 +220,9 @@ function net.live(o)
   local g = L.links[net.UPLINKS[1]]
   L.mode = (g and g.master == net.BOND) and "bond" or "bridge"
   local b = L.links[net.BOND]
-  if b and b.bond then L.bond = { mode = b.bond.mode, hash = b.bond.hash, lacp = b.bond.lacp_rate } end
+  if b and b.bond then
+    L.bond = { mode = b.bond.mode, hash = b.bond.hash, lacp = b.bond.lacp_rate, active = b.bond.active }
+  end
   return L
 end
 
@@ -355,7 +372,8 @@ function net.mode_apply(o, c, live)
   local function master(p) return links[p] and links[p].master end
   local b = links[net.BOND]
   if c.mode == "bond" then
-    local same = b and b.bond and b.bond.mode == c.bond.mode and b.bond.hash == c.bond.hash
+    local same = b and b.bond and b.bond.mode == c.bond.mode
+      and (not net.hashed(c.bond.mode) or b.bond.hash == c.bond.hash)
       and (c.bond.mode ~= "802.3ad" or b.bond.lacp_rate == c.bond.lacp)
     if b and not same then
       for _, g in ipairs(net.UPLINKS) do
@@ -370,8 +388,9 @@ function net.mode_apply(o, c, live)
     end
     local changed = false
     if not b then
-      local argv = { "link", "add", net.BOND, "type", "bond", "mode", c.bond.mode, "xmit_hash_policy", c.bond.hash,
-        "miimon", tostring(net.MIIMON) }
+      local argv = { "link", "add", net.BOND, "type", "bond", "mode", c.bond.mode }
+      if net.hashed(c.bond.mode) then argv[#argv + 1] = "xmit_hash_policy"; argv[#argv + 1] = c.bond.hash end
+      argv[#argv + 1] = "miimon"; argv[#argv + 1] = tostring(net.MIIMON)
       if c.bond.mode == "802.3ad" then argv[#argv + 1] = "lacp_rate"; argv[#argv + 1] = c.bond.lacp end
       local ok, e = ip(table.unpack(argv))
       if not ok then return nil, e end
