@@ -14,6 +14,10 @@
 --   mockctl.lua module N rk1|cm4|cm5|none - what is in slot N
 --   mockctl.lua emmc N 0|1 - the eMMC of the module in slot N (default 1)
 --   mockctl.lua tty DEV SPEED [raw]|none - a tty (stty), none removes it
+--   mockctl.lua net        - the switch: a line per link, "NAME [master=M]
+--                            [kind=K] [up] [bond=MODE/HASH/LACP] [vlans=V]",
+--                            V: VIDs, P = PVID, U = egress untagged
+--   mockctl.lua net reset  - the switch as the image sets it up
 --   mockctl.lua mdev 0|1   - the mdev hook's /dev/nodeN/<name> links of
 --                            the disks added from now on (default 0)
 
@@ -50,10 +54,30 @@ elseif cmd == "emmc" then
   mock.ctl_emmc(tonumber(arg[2]), arg[3] == "1")
 elseif cmd == "tty" then
   mock.ctl_tty(arg[2], arg[3] ~= "none" and { speed = tonumber(arg[3]), raw = arg[4] == "raw" } or nil)
+elseif cmd == "net" and arg[2] == "reset" then
+  mock.ctl_net(nil)
+elseif cmd == "net" then
+  local n = assert(mock.net_show())
+  local names = {}
+  for k in pairs(n.links) do names[#names + 1] = k end
+  table.sort(names)
+  for _, k in ipairs(names) do
+    local l, f = n.links[k], { k }
+    if l.master then f[#f + 1] = "master=" .. l.master end
+    if l.kind then f[#f + 1] = "kind=" .. l.kind end
+    if l.up then f[#f + 1] = "up" end
+    if l.bond then f[#f + 1] = "bond=" .. l.bond.mode .. "/" .. l.bond.hash .. "/" .. l.bond.lacp_rate end
+    if n.vlans[k] then
+      local v = {}
+      for _, e in ipairs(n.vlans[k]) do v[#v + 1] = e.vid .. (e.pvid and "P" or "") .. (e.untagged and "U" or "") end
+      f[#f + 1] = "vlans=" .. (#v > 0 and table.concat(v, ",") or "none")
+    end
+    print(table.concat(f, " "))
+  end
 elseif cmd == "mdev" then
   mock.ctl_mdev(arg[2] == "1")
 else
-  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module|emmc|tty|mdev ...\n")
+  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module|emmc|tty|net|mdev ...\n")
   os.exit(1)
 end
 

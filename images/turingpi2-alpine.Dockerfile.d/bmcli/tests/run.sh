@@ -119,6 +119,12 @@ for BMCLI_BOARD in v2_4 v2_5; do
   [ -n "$VERBOSE" ] && cat "$tmp/out"
   fresh "$BMCLI_BOARD"
 
+  #--- net.lua: VIDs, port changes, the switch of the mock, try/confirm/revert
+  current="tests/net.lua [$BMCLI_BOARD]"
+  if "$LUA" "$tests_dir/net.lua" > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+  [ -n "$VERBOSE" ] && cat "$tmp/out"
+  fresh "$BMCLI_BOARD"
+
   #--- no modules from the cwd (bmcli runs as root; security audit 2026-12-06)
   mkdir -p "$tmp/cwd/posix/sys"
   for m in cjson posix/sys/socket posix/fcntl posix/unistd posix/sys/stat; do

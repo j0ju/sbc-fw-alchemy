@@ -832,6 +832,157 @@ function hal.tty_set(dev, baud)
   return true
 end
 
+--- the switch: sw0 with node1..4, ge0, ge1 (as the image's interfaces.d
+-- sets it up: VLAN aware, PVID 4094 untagged on every port), a bond0 made
+-- by "ip link add"; hal.net runs the ip/bridge commands net.lua uses
+
+local function new_net()
+  local n = { links = { sw0 = { kind = "bridge", up = true }, eth0 = { kind = "sun8i-emac", up = true },
+    mgmt = { kind = "vlan", up = true } }, vlans = {} }
+  for _, p in ipairs({ "node1", "node2", "node3", "node4", "ge0", "ge1" }) do
+    n.links[p] = { master = "sw0", kind = "dsa", up = true }
+    n.vlans[p] = { { vid = 4094, pvid = true, untagged = true } }
+  end
+  return n
+end
+
+local function net_world(w)
+  w.net = w.net or new_net()
+  return w.net
+end
+
+local function copy(v)
+  if type(v) ~= "table" then return v end
+  local t = {}
+  for k, x in pairs(v) do t[k] = copy(x) end
+  return t
+end
+
+function hal.net_show()
+  local w = load()
+  local n = copy(net_world(w))
+  -- /mock/net_fail "show": reading fails; else the commands it names (hal.net)
+  if (w.files["/mock/net_fail"] or ""):find("^show") then
+    return nil, { errmsg = "network: ip/bridge (iproute2) failed: mock", exitcode = 2 }
+  end
+  -- the bridge's ports only, sorted by VID (as bridge vlan show)
+  for p, list in pairs(n.vlans) do
+    if not n.links[p] or n.links[p].master ~= "sw0" then n.vlans[p] = nil
+    else table.sort(list, function(a, b) return a.vid < b.vid end) end
+  end
+  return n
+end
+
+local function nerr(argv, msg) return 2, (msg or "Error") .. "\n" end
+
+function hal.net(argv)
+  local w = load()
+  local n = net_world(w)
+  local line = table.concat(argv, " ")
+  local f = (w.files["/mock/net_fail"] or ""):gsub("\n$", "")
+  if f ~= "" and line:find(f, 1, true) then
+    w.log[#w.log + 1] = line .. " (failed)"
+    save()
+    return nerr(argv, "RTNETLINK answers: Operation not supported (mock)")
+  end
+  local a = argv
+  if a[1] == "bridge" and a[2] == "vlan" and (a[3] == "add" or a[3] == "del") and a[4] == "dev" and a[6] == "vid" then
+    local port, vid = a[5], tonumber(a[7])
+    local l = n.links[port]
+    if not l or l.master ~= "sw0" then return nerr(argv, "Error: " .. port .. " is no port of a bridge") end
+    local list = n.vlans[port] or {}
+    local keep = {}
+    for _, e in ipairs(list) do if e.vid ~= vid then keep[#keep + 1] = e end end
+    if a[3] == "add" then
+      local e = { vid = vid }
+      for i = 8, #a do
+        if a[i] == "pvid" then e.pvid = true elseif a[i] == "untagged" then e.untagged = true end
+      end
+      -- one PVID per port: a new one takes it from the old
+      if e.pvid then for _, x in ipairs(keep) do x.pvid = nil end end
+      keep[#keep + 1] = e
+    elseif #keep == #list then
+      return nerr(argv, "RTNETLINK answers: No such file or directory")
+    end
+    n.vlans[port] = keep
+  elseif a[1] == "ip" and a[2] == "link" and a[3] == "add" and a[5] == "type" and a[6] == "bond" then
+    if n.links[a[4]] then return nerr(argv, "RTNETLINK answers: File exists") end
+    local b = { kind = "bond", bond = { miimon = 100, lacp_rate = "slow", hash = "layer2", mode = "balance-rr" } }
+    for i = 7, #a - 1, 2 do
+      local k, v = a[i], a[i + 1]
+      if k == "mode" then b.bond.mode = v elseif k == "xmit_hash_policy" then b.bond.hash = v
+      elseif k == "lacp_rate" then b.bond.lacp_rate = v elseif k == "miimon" then b.bond.miimon = tonumber(v) end
+    end
+    n.links[a[4]] = b
+  elseif a[1] == "ip" and a[2] == "link" and a[3] == "del" and a[4] == "dev" then
+    local name = a[5]
+    if not n.links[name] then return nerr(argv, "Cannot find device \"" .. name .. "\"") end
+    for _, l in pairs(n.links) do if l.master == name then l.master = nil end end
+    n.links[name] = nil
+    n.vlans[name] = nil
+  elseif a[1] == "ip" and a[2] == "link" and a[3] == "set" and a[4] == "dev" then
+    local name, l = a[5], n.links[a[5]]
+    if not l then return nerr(argv, "Cannot find device \"" .. name .. "\"") end
+    if a[6] == "up" then l.up = true
+    elseif a[6] == "down" then l.up = nil
+    elseif a[6] == "nomaster" then
+      -- leaving a bridge loses the port's VLANs
+      if l.master == "sw0" then n.vlans[name] = nil end
+      l.master = nil
+    elseif a[6] == "master" then
+      local m = n.links[a[7]]
+      if not m then return nerr(argv, "Cannot find device \"" .. a[7] .. "\"") end
+      if l.master then return nerr(argv, "Error: " .. name .. " has a master already") end
+      if m.kind == "bond" and l.up then return nerr(argv, "Error: a bond slave must be down") end
+      l.master = a[7]
+      -- the bridge without default PVID (interfaces.d: bridge-default-pvid
+      -- no): a new port has no VLAN
+      if m.kind == "bridge" then n.vlans[name] = {} end
+    else
+      return nerr(argv, "mock: unknown ip link set " .. tostring(a[6]))
+    end
+  else
+    return nerr(argv, "mock: unknown command " .. line)
+  end
+  w.log[#w.log + 1] = line
+  save()
+  return 0, ""
+end
+
+-- the timer of a network try: not run, recorded (w.timers[pid] = argv);
+-- tests call the revert themselves
+function hal.spawn_detached(argv, delay_s, env)
+  local w = load()
+  w.timers = w.timers or {}
+  local pid = 4242 + #w.log
+  while w.timers[pid] do pid = pid + 1 end
+  w.timers[pid] = table.concat(argv, " ")
+  local e = {}
+  for k, v in pairs(env or {}) do e[#e + 1] = k .. "=" .. v end
+  table.sort(e)
+  w.log[#w.log + 1] = string.format("timer %d: %ds %s%s", pid, delay_s, #e > 0 and (table.concat(e, " ") .. " ") or "",
+    table.concat(argv, " "))
+  save()
+  return pid
+end
+
+function hal.kill_timer(pid, mark)
+  local w = load()
+  local t = (w.timers or {})[pid]
+  if not t or not t:find(tostring(mark), 1, true) then return false end
+  w.timers[pid] = nil
+  w.log[#w.log + 1] = "kill timer " .. pid
+  save()
+  return true
+end
+
+-- the network of the world (copy of a net table) | nil: the image default
+function hal.ctl_net(n)
+  local w = load()
+  w.net = n
+  save()
+end
+
 --- test control (tests/mockctl.lua) ---
 
 -- a tty: { speed =, raw = } | nil (removed)
@@ -966,6 +1117,8 @@ function hal.ctl_reboot(kind)
     if w.files[carrier_path(n)] and w.files[reg] ~= "enabled\n" then w.files[carrier_path(n)] = "0\n" end
   end
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"
+  -- the network as ifupdown-ng sets it up from the image's files, no timers
+  w.net, w.timers = nil, nil
   -- the UARTs in tty defaults again
   for _, t in pairs(w.ttys or {}) do t.speed, t.raw = 9600, false end
   update_latch(w)

@@ -34,6 +34,18 @@ return function(inner, out)
     out("would: " .. table.concat(argv, " "))
     return 0, ""
   end
+  function hal.net(argv)
+    out("would: " .. table.concat(argv, " "))
+    return 0, ""
+  end
+  function hal.spawn_detached(argv, delay_s)
+    out("would: after " .. tostring(delay_s) .. "s: " .. table.concat(argv, " "))
+    return 0
+  end
+  function hal.kill_timer(pid)
+    out("would: kill timer " .. tostring(pid))
+    return true
+  end
   function hal.pipe(cmds)
     local parts = {}
     for i, argv in ipairs(cmds) do parts[i] = table.concat(argv, " ") end

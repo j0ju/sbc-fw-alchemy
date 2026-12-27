@@ -311,6 +311,95 @@ function hal.symlink(target, link)
   return true
 end
 
+--- the switch (net.lua): iproute2 ip and bridge, JSON read by cjson ---
+
+-- ip -j -d link show, bridge -j vlan show (decoded) -> { links = { [name] =
+-- { master, kind, up, bond = { mode, hash, lacp_rate, miimon } } }, vlans =
+-- { [port] = { { vid, pvid, untagged } } } }; ports of the bridge only
+function hal.parse_net(links, vlans)
+  local r = { links = {}, vlans = {} }
+  for _, l in ipairs(links or {}) do
+    local li = l.linkinfo or {}
+    local x = { master = l.master, kind = li.info_kind, up = l.operstate == "UP" or nil }
+    if li.info_kind == "bond" then
+      local d = li.info_data or {}
+      x.bond = { mode = d.mode, hash = d.xmit_hash_policy, lacp_rate = d.ad_lacp_rate,
+        miimon = d.miimon and math.tointeger(d.miimon) or d.miimon }
+    end
+    if l.ifname then r.links[l.ifname] = x end
+  end
+  for _, p in ipairs(vlans or {}) do
+    local list = {}
+    for _, v in ipairs(p.vlans or {}) do
+      local pvid, untagged = false, false
+      for _, f in ipairs(v.flags or {}) do
+        if f == "PVID" then pvid = true elseif f == "Egress Untagged" then untagged = true end
+      end
+      local a = math.tointeger(v.vlan)
+      local b = math.tointeger(v.vlanEnd or v.vlan)
+      if a and b then
+        for vid = a, b do list[#list + 1] = { vid = vid, pvid = pvid or nil, untagged = untagged or nil } end
+      end
+    end
+    -- the bridge itself (its own VLANs, eg. mgmt's 4094) is no port
+    if p.ifname and not (r.links[p.ifname] and r.links[p.ifname].kind == "bridge") then
+      r.vlans[p.ifname] = list
+    end
+  end
+  return r
+end
+
+function hal.net_show()
+  local ok, cjson = pcall(require, "cjson")
+  if not ok then return nil, { errmsg = "network: lua5.4-cjson is missing", exitcode = 2 } end
+  local rc1, links = run("(ip -j -d link show 2> /dev/null)")
+  local rc2, vlans = run("(bridge -j vlan show 2> /dev/null)")
+  if rc1 ~= 0 or rc2 ~= 0 then
+    return nil, { errmsg = "network: ip/bridge (iproute2) failed: " .. (rc1 ~= 0 and links or vlans):gsub("%s+$", ""),
+      exitcode = 2 }
+  end
+  local ok1, l = pcall(cjson.decode, links)
+  local ok2, v = pcall(cjson.decode, vlans ~= "" and vlans or "[]")
+  if not ok1 or not ok2 then return nil, { errmsg = "network: unreadable ip/bridge JSON", exitcode = 2 } end
+  return hal.parse_net(l, v)
+end
+
+-- ip ... | bridge ... (argv): rc, output
+function hal.net(argv)
+  if argv[1] ~= "ip" and argv[1] ~= "bridge" then return 2, "hal.net: only ip and bridge" end
+  return hal.exec(argv)
+end
+
+-- argv run after delay_s seconds, detached (own session, so neither the
+-- caller's exit nor a closed terminal stops it): its pid | nil, err.
+-- env: extra variables for argv
+function hal.spawn_detached(argv, delay_s, env)
+  local q = {}
+  for i, a in ipairs(argv) do q[i] = shquote(a) end
+  local e = {}
+  for k, v in pairs(env or {}) do
+    if k:match("^[%w_]+$") then e[#e + 1] = k .. "=" .. tostring(v):gsub("[^%w_.:/-]", "") end
+  end
+  table.sort(e)
+  local rc, out = run(string.format("setsid sh -c 'sleep %d; %s exec \"$@\"' sh %s < /dev/null > /dev/null 2>&1 & echo $!",
+    math.floor(delay_s), table.concat(e, " "), table.concat(q, " ")))
+  local pid = tonumber(out:match("(%d+)%s*$") or "")
+  if rc ~= 0 or not pid then
+    return nil, { errmsg = "timer: " .. out:gsub("%s+$", ""), exitcode = 2 }
+  end
+  return pid
+end
+
+-- stops a timer of spawn_detached: only if pid still is one waiting with
+-- mark in its command line (a pid reused by another process is left alone)
+function hal.kill_timer(pid, mark)
+  pid = math.floor(pid)
+  local cl = hal.read("/proc/" .. pid .. "/cmdline")
+  if not cl or not cl:find(tostring(mark), 1, true) then return false end
+  run("kill -TERM -- -" .. pid .. " 2> /dev/null || kill -TERM " .. pid)
+  return true
+end
+
 -- a file or symlink
 function hal.remove(path)
   local ok, err = os.remove(path)
