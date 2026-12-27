@@ -18,6 +18,16 @@
 --    edited by hand), lines "user:token:scopes", scopes comma separated
 --    path prefixes: metrics -> /metrics, node -> /v1/node..., board,
 --    images, ...; "*" all. GET /v1 is allowed with every valid token.
+--  * the local token: "Authorization: Bearer TOKEN" with the token in
+--    local_token_file (/var/run/bmcli/local-token, 0600 root), new at every
+--    start of the server (api start, SIGUSR1 included); taken only from a
+--    loopback peer (127.0.0.0/8, ::1, ::ffff:127.x), user "local", full
+--    access. From anywhere else it is a wrong token. So a script on the
+--    board can use TCP without a password: curl -H "Authorization: Bearer
+--    $(cat /var/run/bmcli/local-token)" http://127.0.0.1:8080/v1/node
+--    (turingpi.xyz known faults, "Anything on the board was trusted
+--    without a login", bmcd 2.48.0). A loopback peer is never trusted
+--    without a credential.
 -- A refused login waits fail_delay_ms (one request process, the others
 -- go on).
 
@@ -27,6 +37,7 @@ M.__index = M
 M.DEFAULTS = {
   auth_cmd = { "/opt/bmcli/libexec/bmcli-checkpassword-pam", "bmcli-api" },
   tokens_file = "/etc/bmcli/static.token.db",
+  local_token_file = "/var/run/bmcli/local-token",
   sessions_dir = "/run/bmcli/sessions",
   shadow_file = "/etc/shadow",
   idle_s = 1800,
@@ -173,6 +184,60 @@ function M.in_scope(scopes, path)
   return false
 end
 
+--- the local token ---
+
+-- the peer of a request is this board: 127.0.0.0/8, ::1, ::ffff:127.x.x.x
+-- (a v4 client of the dual stack listener); peer as api.lua names it:
+-- "ADDR:PORT", "[ADDR6]:PORT", "unix"
+function M.loopback(peer)
+  if type(peer) ~= "string" then return false end
+  local h = peer:match("^%[([^%]]*)%]:%d+$") or peer:match("^([^:]*):%d+$")
+  if not h then return false end
+  h = h:lower():gsub("^::ffff:(%d+%.%d+%.%d+%.%d+)$", "%1")
+  if h == "::1" or h == "0:0:0:0:0:0:0:1" then return true end
+  local a, b, c, d = h:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+  return a == "127" and tonumber(b) < 256 and tonumber(c) < 256 and tonumber(d) < 256 or false
+end
+
+-- a new local token, written to local_token_file (mode 0600, through a
+-- temporary file and rename, so a reader never sees half of it); kept in
+-- self.local_token for the request processes (forked later) | nil, err
+-- No file (local_token_file false or ""): no local token.
+function M:new_local_token()
+  self.local_token = nil
+  local p = self.local_token_file
+  if not p or p == "" then return true end
+  local stat = require("posix.sys.stat")
+  local dir = p:match("^(.+)/[^/]*$")
+  if dir and not stat.stat(dir) then stat.mkdir(dir, tonumber("755", 8)) end
+  local token = random_hex(32)
+  if not token then return nil, "no random bytes" end
+  local tmp = p .. ".tmp"
+  os.remove(tmp)
+  local old = stat.umask(tonumber("077", 8))
+  local f = io.open(tmp, "w")
+  stat.umask(old)
+  if not f then return nil, "cannot write " .. tmp end
+  f:write(token, "\n")
+  f:close()
+  stat.chmod(tmp, tonumber("600", 8))
+  local ok, re = os.rename(tmp, p)
+  if not ok then
+    os.remove(tmp)
+    return nil, tostring(re)
+  end
+  self.local_token = token
+  return true
+end
+
+-- the server stops: the token file goes, the token is void
+function M:remove_local_token()
+  if self.local_token and self.local_token_file and self.local_token_file ~= "" then
+    os.remove(self.local_token_file)
+  end
+  self.local_token = nil
+end
+
 --- sessions ---
 
 local function valid_token(t) return type(t) == "string" and t:find("^%x+$") and #t == 64 end
@@ -308,6 +373,16 @@ function M:check(req, path)
   end
   local token = bearer(req) or cookie_token(req)
   if token then
+    if self.local_token and same(self.local_token, token) then
+      if M.loopback(req.peer) then
+        req.user = "local"
+        return true
+      end
+      -- the board's own token from elsewhere: a wrong token, logged
+      req.auth_failed = "the local token, not from loopback"
+      sleep_ms(self.fail_delay_ms)
+      return refuse("invalid or expired token")
+    end
     local user = self:session(token)
     if user then
       req.user, req.session = user, token

@@ -192,10 +192,14 @@ local USAGE_API = [[
                               unix:$BMCLI_RUN_DIR/api.sock, mode 0600, no
                               login) or ADDR:PORT, [ADDR6]:PORT, :PORT
                               (login: Basic or session via PAM, or a static
-                              token); log: default stderr (syslog: ident
+                              token; from loopback also the local token,
+                              new at every start, in
+                              /var/run/bmcli/local-token, root only);
+                              log: default stderr (syslog: ident
                               bmcli-api); loglevel: default notice (info: a
                               line per request); config: api_listen=,
                               api_log=, api_log_level=, api_tokens_file=,
+                              api_local_token= (file or no),
                               api_auth_cmd=, api_cookie_secure=,
                               api_max_conn= (16 TCP requests at once),
                               api_max_fail= (10 failed logins per address
@@ -1486,6 +1490,13 @@ function apicmd.start(argv, i, ctx)
     auth_cmd = #cmd > 0 and cmd or nil,
     tokens_file = config.get(conf, "api_tokens_file", "BMCLI_API_TOKENS", auth.DEFAULTS.tokens_file),
     sessions_dir = run_dir .. "/sessions",
+    -- "no" or empty: no local token; default /var/run/bmcli (BMCLI_RUN_DIR
+    -- when set, the tests)
+    local_token_file = (function()
+      local v = config.get(conf, "api_local_token", "BMCLI_API_LOCAL_TOKEN",
+        os.getenv("BMCLI_RUN_DIR") and run_dir .. "/local-token" or auth.DEFAULTS.local_token_file)
+      return v ~= "no" and v ~= "" and v or false
+    end)(),
     cookie_secure = secure == "yes",
   })
   -- TCP limits: requests at once, failed logins per address and minute

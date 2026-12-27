@@ -2,7 +2,8 @@
 -- (C) 2026 Joerg Jungermann
 --
 -- "bmcli api start" as a process, for tests/run.sh (mock environment,
--- BMCLI_RUN_DIR set): default unix socket, TCP with auth (static token),
+-- BMCLI_RUN_DIR set): default unix socket, TCP with auth (static token,
+-- the local token: new per start, removed at stop),
 -- a second server refused, a stale socket removed, SIGTERM removes the
 -- socket, usage errors. usage: lua5.4 tests/apistart.lua TMPDIR
 
@@ -115,6 +116,15 @@ st = tcp(port, "POST", "/v1/node/power/on", { authorization = "Bearer tok-apista
 check(st == 200, "tcp: POST power on 4")
 tcp(port, "POST", "/v1/node/power/off", { authorization = "Bearer tok-apistart-1",
   ["content-type"] = "application/json" }, '{"nodes":[4]}')
+-- the local token: in BMCLI_RUN_DIR (the tests), 0600, full access from
+-- 127.0.0.1
+local ltf = run_dir .. "/local-token"
+local ltok = read(ltf):match("^(%x+)\n$")
+check(ltok and #ltok == 64, "local token written at start")
+local lmode = require("posix.sys.stat").stat(ltf)
+check(lmode and (lmode.st_mode & tonumber("777", 8)) == tonumber("600", 8), "local token: mode 0600")
+st, a = tcp(port, "GET", "/v1/board", { authorization = "Bearer " .. (ltok or "-") })
+check(st == 200, "tcp from 127.0.0.1: the local token, full access (got " .. tostring(st) .. ")")
 
 -- a second server on the same socket is refused
 rc, out = sh(env .. " lua5.4 " .. bmcli .. " api start listen unix:" .. sock)
@@ -123,10 +133,13 @@ check(exists(sock) and alive(pid), "first server untouched")
 
 check(stop(pid), "SIGTERM stops the server")
 check(not exists(sock), "socket removed on SIGTERM")
+check(not exists(ltf), "local token removed on SIGTERM")
 local log = read(errf)
 check(log:find("N: api: serving unix:", 1, true) and log:find("N: api: stopped", 1, true), "start and stop logged")
 check(log:find("I: unix GET /v1/node/power?nodes=1 200 unix", 1, true), "access line, unix")
 check(log:find("GET /v1/node 401 -", 1, true) and log:find("200 ops", 1, true), "access lines, tcp users")
+check(log:find("GET /v1/board 200 local", 1, true), "access line, the local token's user")
+check(not log:find(ltok or "-", 1, true), "the local token is not logged")
 check(log:find("N: power: node4 off -> on", 1, true), "events in the server log")
 
 -- a stale socket: bound, nobody listening
@@ -137,6 +150,8 @@ check(exists(sock), "stale socket prepared")
 pid, errf = start("listen unix:" .. sock)
 check(wait_for(function() return unix_get("/v1") == 200 end), "server up over a stale socket")
 check(read(errf):find("W: api: removed the stale socket", 1, true), "stale socket warned")
+local ltok2 = read(ltf):match("^(%x+)\n$")
+check(ltok2 and ltok2 ~= ltok, "a new local token at the next start")
 stop(pid)
 
 -- no socket file: a plain file is not removed

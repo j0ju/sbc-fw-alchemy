@@ -3,7 +3,7 @@
 --
 -- auth.lua through api.handle, for tests/run.sh (mock environment):
 -- unix socket, Basic auth, sessions (cookie, Bearer, logout, expiry),
--- static tokens with scopes, refusal delay. The checkpassword program is
+-- static tokens with scopes, the local token, refusal delay. The checkpassword program is
 -- tests/checkpassword.lua (admin / s3cret).
 -- usage: lua5.4 tests/auth.lua TMPDIR
 
@@ -199,6 +199,53 @@ st = call("GET", "/v1/board", { authorization = "Bearer tok-all-0123456789" })
 check(st == 200, "* token: /v1/board 200")
 check(auth.in_scope({ "metrics" }, "/metrics") and not auth.in_scope({ "metrics" }, "/metricsx")
   and not auth.in_scope({ "node" }, "/v1/nodes"), "scope prefixes on path boundaries")
+
+-- the local token (turingpi.xyz known faults: "Anything on the board was
+-- trusted without a login"): loopback never without a credential, the
+-- token only from loopback, new at every start, a root only file
+check(auth.loopback("127.0.0.1:80") and auth.loopback("127.1.2.3:1") and auth.loopback("[::1]:8080")
+  and auth.loopback("[::ffff:127.0.0.1]:8080") and auth.loopback("[0:0:0:0:0:0:0:1]:1"),
+  "loopback: 127/8, ::1, v4 mapped")
+check(not auth.loopback("10.0.0.2:4711") and not auth.loopback("[::ffff:10.0.0.2]:1")
+  and not auth.loopback("[fe80::1]:1") and not auth.loopback("unix") and not auth.loopback("1270.0.0.1:1")
+  and not auth.loopback(nil), "loopback: not others")
+st, a, h, req = call("GET", "/v1/node", {}, nil, "127.0.0.1:5000")
+check(st == 401 and h["www-authenticate"], "loopback without credentials: 401")
+st = call("GET", "/v1/node", {}, nil, "[::1]:5000")
+check(st == 401, "::1 without credentials: 401")
+local ltf = tmp .. "/run/local-token"
+os.execute("rm -rf '" .. tmp .. "/run'")
+local AL = auth.new({ auth_cmd = { "lua5.4", dir .. "/checkpassword.lua" }, tokens_file = tokens,
+  sessions_dir = sessions, shadow_file = shadow, fail_delay_ms = 0, local_token_file = ltf })
+env.auth = AL
+check(AL:new_local_token() == true, "local token: written")
+local lf = io.open(ltf, "r")
+local ltok = lf and lf:read("*l")
+if lf then lf:close() end
+check(ltok and #ltok == 64 and ltok:find("^%x+$") and ltok == AL.local_token, "local token: 64 hex in the file")
+local lst = require("posix.sys.stat").stat(ltf)
+check(lst and (lst.st_mode & tonumber("777", 8)) == tonumber("600", 8), "local token: file mode 0600")
+local lbear = { authorization = "Bearer " .. (ltok or "") }
+st, a, h, req = call("GET", "/v1/node", lbear, nil, "127.0.0.1:5000")
+check(st == 200 and req.user == "local" and not req.scopes, "local token from 127.0.0.1: full access as local")
+st, a, h, req = call("POST", "/v1/node/power/on", lbear, '{"nodes":[1],"dry":1}', "[::1]:5000")
+check(st == 200 and req.user == "local", "local token from ::1: POST")
+st, a, h, req = call("GET", "/v1/board", lbear, nil, "[::ffff:127.0.0.1]:5000")
+check(st == 200, "local token from a v4 mapped loopback address")
+st, a, h, req = call("GET", "/v1/node", lbear, nil, "10.0.0.2:4711")
+check(st == 401 and req.auth_failed and req.user == nil, "local token from elsewhere: 401, a failed login")
+st = call("GET", "/v1/node", lbear, nil, "[fe80::1]:4711")
+check(st == 401, "local token from a link local address: 401")
+check(AL:new_local_token() == true and AL.local_token ~= ltok, "local token: a new one at the next start")
+st = call("GET", "/v1/node", lbear, nil, "127.0.0.1:5000")
+check(st == 401, "local token: the old one is void")
+AL:remove_local_token()
+check(not io.open(ltf, "r") and AL.local_token == nil, "local token: removed at stop")
+st = call("GET", "/v1/node", lbear, nil, "127.0.0.1:5000")
+check(st == 401, "local token: none after stop")
+local AN = auth.new({ tokens_file = tokens, sessions_dir = sessions, fail_delay_ms = 0, local_token_file = false })
+check(AN:new_local_token() == true and AN.local_token == nil, "local token: off (no file)")
+env.auth = A
 
 -- the refusal delay
 local A3 = auth.new({ auth_cmd = { "lua5.4", dir .. "/checkpassword.lua" }, tokens_file = tokens,

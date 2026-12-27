@@ -662,6 +662,15 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
     per user. Scopes are prefixes of the API path: `metrics`, `node`,
     `board`, `images`, ... A user in `/etc/passwd`: its tokens (scoped) or
     PAM (full access); a user only in the db: only its tokens, scoped.
+  * Local token (12/2026, after turingpi.xyz known faults "Anything on the
+    board was trusted without a login", bmcd 2.48.0): a loopback peer is
+    never trusted without a credential (it never was here). At every
+    `api start` (SIGUSR1 re-exec included) a new 32 byte hex token goes to
+    `/var/run/bmcli/local-token` (0600, temp file + rename; user decision:
+    /var/run, `$BMCLI_RUN_DIR` when set, the tests), removed at stop.
+    `Authorization: Bearer` with it: user `local`, full access, only from
+    127.0.0.0/8, ::1, ::ffff:127.x; from elsewhere a failed login.
+    `api_local_token=PATH|no`. The local CLI keeps using the unix socket.
 - `/metrics` (Prometheus text, static token with scope `metrics`):
   names and labels as bmcd of the turingpi.xyz firmware (excavador-turing/
   bmcd, `bmcd/src/api/metrics.rs`, v2.52.0; user decision 12/2026), the

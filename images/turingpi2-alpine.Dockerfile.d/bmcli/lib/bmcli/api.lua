@@ -554,7 +554,8 @@ end
 
 -- the server: opens the listeners (o.listen: specs as api.parse_listen
 -- takes them; parent dirs of unix sockets made 0755; stale sockets
--- removed), then serves until SIGTERM / SIGINT, removes its sockets.
+-- removed), writes a new local token (auth.lua, o.env.auth), then serves
+-- until SIGTERM / SIGINT, removes its sockets and the token file.
 -- o: listen, log (server logger), env (api.handle's), on_ready
 -- returns true | "reexec" (SIGUSR1) | nil, err (nothing could be opened,
 -- all closed again)
@@ -582,9 +583,16 @@ function api.run(o)
     fds[#fds + 1] = fd
     if spec.unix then unix[#unix + 1] = spec.unix end
   end
+  -- before the first request process is forked: they inherit it
+  local A = o.env and o.env.auth
+  if A and A.new_local_token then
+    local ok, te = A:new_local_token()
+    if not ok then return undo({ errmsg = "api: local token: " .. tostring(te), exitcode = 1 }) end
+  end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
   local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
     on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail })
+  if A and A.remove_local_token then A:remove_local_token() end
   if r == "reexec" then
     o.log:notice("api: SIGUSR1, executing itself again")
     return "reexec"
