@@ -235,7 +235,8 @@ function page(el, load, draw, ...fixed) {
   el.append(data, ...fixed);
   return async () => {
     const r = await load();
-    if (r) data.replaceChildren(...[draw(r)].flat());
+    // a card left out comes as false/null
+    if (r) data.replaceChildren(...[draw(r)].flat().filter((x) => x !== false && x !== null && x !== undefined));
   };
 }
 async function loadAll(...paths) {

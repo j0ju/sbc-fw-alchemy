@@ -931,11 +931,29 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   nothing). ifupdown-ng's bond executor passes every `bond-*` option to
   `ip link add type bond`, the bridge executor reads the port stanza's
   `bridge-pvid` (as "pvid untagged"), `bridge-vids`.
-- Not tested on hardware yet (to do on the lab's v2.4 test board only, never on the
-  board this session runs on): node VLAN with a tagged client, uplink
-  VLANs, bond 802.3ad (needs an LACP partner: ask the user for the
-  wiring) and balance-xor with the offload visible (`ip -d link`,
-  dmesg), try -> rollback with mgmt lost, confirm, a reboot while pending.
+- Hardware (tp25, v2.5.1, 12/2026; the v2.4 lab board had no route):
+  bmcli copied to `/run/bmcli-test`, run with `-L` (the image's API
+  daemon untouched), `BMCLI_IFACES_DIR` in /run. Passed: read-only views
+  == `bridge vlan show`/links; node VLANs on node 2 (add, the refused
+  `add pvid`, rm/remove, set) == the switch; `board save` == the repo's
+  seed files; uplink VLAN try on ge0: the detached timer reverted after
+  15 s (logread), busy while pending, confirm stops the timer and
+  stores; mode bond (802.3ad, layer2+3) with the session on ge1: one
+  missed probe while switching, then reachable through bond0 without an
+  LACP partner ("No 802.3ad response", ge1 alone in aggregator 2), the
+  driver offloaded it ("LAG hash map", "LAG bridge uplink fixup", "LAG
+  VLAN sync: mirrored 1 VLAN(s) ... members 0x60"); the timer went back
+  to bridge after 60 s with the VLANs. API server from the copy on
+  127.0.0.1:8081 (static token in /run, `nosync`): `/` 302, `/gui/`,
+  401 without credentials; the GUI by Playwright through a socat relay
+  (`ssh tp25 nc 127.0.0.1 8081`: the BMC's sshd has
+  `AllowTcpForwarding no`): every page, a VLAN change and back. Found:
+  a stray "false" on Health without NAND (fixed). Afterwards the test
+  keys removed from the cache, VLANs as before.
+  Not yet: 802.3ad with a real LACP partner (ask the user for the
+  wiring), balance-xor, a tagged client on a node, a lost mgmt during
+  a try, a reboot while pending, the kernel patches 0020/0021 (need an
+  image).
 - Status rows: PVID and VLANS columns; VLANS is 9 wide, a longer list
   pushes MSD to the right (seen: `10,20,22,23`).
 - TODO (user, 12/2026): kernel patches of excavador-turing/BMC-Firmware
