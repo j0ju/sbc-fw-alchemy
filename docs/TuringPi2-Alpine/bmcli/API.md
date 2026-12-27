@@ -13,7 +13,7 @@ reformatted, long lists cut (`...`).
 - HTTP/1.1, one request per connection (`Connection: close`). The body
   needs `Content-Length` (no chunked transfer: 501). Limits: request head
   16 KiB (431), body 64 KiB (413), 10 s to send the request (408).
-- Base: `/v1`. Trailing slashes are ignored (`/v1/` = `/v1`). Names are
+- Base: `/api/v1`. Trailing slashes are ignored (`/api/v1/` = `/api/v1`). Names are
   exact, no abbreviations or aliases as on the command line (`image`, not
   `img`; `list`, not `ls`).
 - Reads are `GET`, the fields in the query: `?nodes=1,3`.
@@ -34,13 +34,19 @@ reformatted, long lists cut (`...`).
 
 | field | where | value |
 |---|---|---|
-| `nodes` | all node routes | `3`, `[1,3]`, `"1,3"`, `"2-4"`, `"all"`, `"1 3"`, `["1-2", 4]`; 1..N (N = `nodes` of `GET /v1`). Reads: none = all. Switches: required (400 without) |
+| `nodes` | all node routes | `3`, `[1,3]`, `"1,3"`, `"2-4"`, `"all"`, `"1 3"`, `["1-2", 4]`; 1..N (N = `nodes` of `GET /api/v1`). Reads: none = all. Switches: required (400 without) |
 | `dry` | all routes | `true`, `1`, `"1"`, `"true"`, `"yes"`: a dry run, nothing switched; the steps it would take come in `log` with `dry: true` |
 | `delay` | `power/reset` | seconds off between off and on, 0..3600 |
 | `timeout` | `power/shutdown` | seconds to wait for the node to go down before cutting the power, 0..3600 |
 | `target` | `usb/route` | `"bmc"` (the only one so far) |
 | `sbc` | `image` | `RK1`, `CM4`, `CM5` (exact case); none = all |
 | `kind` | `image` | `img`, `tar`, `usbboot`; none = all |
+| `vids` | `vlan/add`, `del`, `set` | tagged VIDs 1..4094: `"10,20-23"`, `[10, "20-23"]`; `set` also `"none"` (no tagged VLANs) |
+| `pvid` | `vlan/add`, `del`, `set` | the untagged VLAN: `add` a VID (only on a port without a PVID, else 409), `set` a VID or `"none"`, `del` `true` |
+| `ports` | `network/vlan/...` | `"ge0 ge1"`, `["bond0"]`: the uplinks of the mode (bridge: `ge0`, `ge1`; bond: `bond0`) |
+| `mode`, `bond`, `hash`, `lacp` | `network/set` | `bridge`/`bond`; `802.3ad`/`balance-xor`; `layer2+3`/`layer2`; `slow`/`fast` |
+| `try` | `network/set`, `network/vlan/...` | seconds until a tried change is reverted unless confirmed, 10..3600, default 120 |
+| `id` | `network/confirm`, `revert` | only this try (else the pending one) |
 
 `delay` and `timeout` are numbers or numeric strings, fractions allowed
 (milliseconds). The board lock is held that long.
@@ -59,7 +65,7 @@ reformatted, long lists cut (`...`).
 |---|---|
 | `ok` | `true` on success (HTTP 200), `false` otherwise |
 | `result` | the action's result, see the routes. On a failure too, when the action got that far (what was done before it failed) |
-| `log` | what the action reported, level `info` and above, in order: `notice` the changes (also in the server's syslog), `info` waits and steps, `warning`, `err`. `dry: true` marks the steps of a dry run. Not on login, logout, `GET /v1` and refusals before the action |
+| `log` | what the action reported, level `info` and above, in order: `notice` the changes (also in the server's syslog), `info` waits and steps, `warning`, `err`. `dry: true` marks the steps of a dry run. Not on login, logout, `GET /api/v1` and refusals before the action |
 | `error` | on a failure: `kind`, `message`; from an action also `exitcode` (the CLI's exit code), and where it applies `limit` (422) or `holder` (409, who holds the board lock) |
 
 ### Errors
@@ -99,21 +105,21 @@ HTTP/1.1 409 Conflict
 
 The unix socket (`/run/bmcli/api.sock`, mode 0600) needs none: its file
 mode is the access control, the user is `unix`. Over TCP every request but
-`POST /v1/login` needs one of these (setup: `README.md`):
+`POST /api/v1/login` needs one of these (setup: `README.md`):
 
 | | send | access |
 |---|---|---|
 | Basic | `Authorization: Basic ...` (`curl -u user`), checked by PAM on each request | all |
-| session | cookie `bmcli_session=TOKEN` or `Authorization: Bearer TOKEN`, from `POST /v1/login` | all |
+| session | cookie `bmcli_session=TOKEN` or `Authorization: Bearer TOKEN`, from `POST /api/v1/login` | all |
 | static token | `Authorization: Bearer TOKEN` from `/etc/bmcli/static.token.db` | its scopes |
 
-Scopes are path prefixes: `node` = `/v1/node` and below, `board` =
-`/v1/board...`, `image` = `/v1/image...`, `metrics` = `/metrics`, `*` = all. `GET /v1` is allowed for
+Scopes are path prefixes: `node` = `/api/v1/node` and below, `board` =
+`/api/v1/board...`, `image` = `/api/v1/image...`, `metrics` = `/metrics`, `*` = all. `GET /api/v1` is allowed for
 every valid token. A failed login costs ~1 s (Basic with PAM ~3 s); 10
 failed logins from an address within 60 s (`api_max_fail=`): 429 for the
 rest of that minute.
 
-### `POST /v1/login`
+### `POST /api/v1/login`
 
 Body `{"user": "...", "password": "..."}`, checked by PAM.
 
@@ -129,7 +135,7 @@ changes. `Secure` is added to the cookie with `api_cookie_secure=yes`.
 Errors: 400 (user or password missing), 401 (wrong), 503 (PAM helper
 failed).
 
-### `POST /v1/logout`
+### `POST /api/v1/logout`
 
 Ends the session the request came with, clears the cookie (`Max-Age=0`).
 Empty body, `Content-Type: application/json`.
@@ -145,33 +151,39 @@ static token).
 
 | method | path | CLI | fields |
 |---|---|---|---|
-| GET | `/v1` | | |
-| GET | `/v1/node`, `/v1/node/status` | `node` | nodes |
-| GET | `/v1/node/power`, `.../power/status` | `node power` | nodes |
-| POST | `/v1/node/power/on` | `node power on` | nodes |
-| POST | `/v1/node/power/off` | `node power off` | nodes |
-| POST | `/v1/node/power/reset` | `node power reset` | nodes, delay |
-| POST | `/v1/node/power/shutdown` | `node power shutdown` | nodes, timeout |
-| GET | `/v1/node/usb`, `.../usb/status` | `node usb` | nodes |
-| POST | `/v1/node/usb/route` | `node usb route bmc` | nodes, target |
-| POST | `/v1/node/usb/release` | `node usb release` | nodes |
-| GET | `/v1/node/msd`, `.../msd/status` | `node msd` | nodes |
-| POST | `/v1/node/msd/start` | `node msd start` | nodes |
-| POST | `/v1/node/msd/stop` | `node msd stop` | nodes |
-| GET | `/v1/node/inventory`, `.../status`, `.../list` | `node inventory` | nodes |
-| GET | `/v1/node/inventory/show` | `node inventory show` | nodes (required) |
-| POST | `/v1/node/inventory/refresh` | `node inventory refresh` | nodes |
-| GET | `/v1/node/serial`, `.../status`, `.../serial/speed`, `.../speed/status` | `node serial speed` | nodes |
-| POST | `/v1/node/serial/speed/set` | `node serial speed set` | nodes (required), speed |
-| GET | `/v1/board`, `/v1/board/status` | `board` | |
-| GET | `/v1/image/list` | `image list` (`image`) | sbc, kind |
+| GET | `/api/v1` | | |
+| GET | `/api/v1/node`, `/api/v1/node/status` | `node` | nodes |
+| GET | `/api/v1/node/power`, `.../power/status` | `node power` | nodes |
+| POST | `/api/v1/node/power/on` | `node power on` | nodes |
+| POST | `/api/v1/node/power/off` | `node power off` | nodes |
+| POST | `/api/v1/node/power/reset` | `node power reset` | nodes, delay |
+| POST | `/api/v1/node/power/shutdown` | `node power shutdown` | nodes, timeout |
+| GET | `/api/v1/node/usb`, `.../usb/status` | `node usb` | nodes |
+| POST | `/api/v1/node/usb/route` | `node usb route bmc` | nodes, target |
+| POST | `/api/v1/node/usb/release` | `node usb release` | nodes |
+| GET | `/api/v1/node/msd`, `.../msd/status` | `node msd` | nodes |
+| POST | `/api/v1/node/msd/start` | `node msd start` | nodes |
+| POST | `/api/v1/node/msd/stop` | `node msd stop` | nodes |
+| GET | `/api/v1/node/inventory`, `.../status`, `.../list` | `node inventory` | nodes |
+| GET | `/api/v1/node/inventory/show` | `node inventory show` | nodes (required) |
+| POST | `/api/v1/node/inventory/refresh` | `node inventory refresh` | nodes |
+| GET | `/api/v1/node/serial`, `.../status`, `.../serial/speed`, `.../speed/status` | `node serial speed` | nodes |
+| POST | `/api/v1/node/serial/speed/set` | `node serial speed set` | nodes (required), speed |
+| GET | `/api/v1/node/vlan`, `.../status`, `.../list` | `node vlan` | nodes |
+| POST | `/api/v1/node/vlan/add`, `.../del`, `.../set` | `node vlan add\|del\|set` | nodes (required), vids, pvid |
+| GET | `/api/v1/board`, `/api/v1/board/status` | `board` | |
+| GET | `/api/v1/board/network`, `.../status`, `.../show` | `board network` | |
+| POST | `/api/v1/board/network/set` | `board network set` | mode, bond, hash, lacp, try |
+| POST | `/api/v1/board/network/vlan/add`, `.../del`, `.../set` | `board network vlan ...` | ports, vids, pvid, try |
+| POST | `/api/v1/board/network/confirm`, `.../revert` | `board network confirm\|revert` | id |
+| GET | `/api/v1/image/list` | `image list` (`image`) | sbc, kind |
 | GET | `/metrics` | | |
 
 Not in the API (local CLI only): `board save|flush|restore|sync`, `node
 boot`, `node flash`, `node erase`, `api start`. TODO: `image add|upload`,
 `image del|rm` (see the end).
 
-### `GET /v1`
+### `GET /api/v1`
 
 The board and the routes, generated from the command tables: a client
 builds its UI from it.
@@ -181,10 +193,10 @@ builds its UI from it.
   "board": "v2_4", "model": "Turing Pi 2 (v2.4)", "nodes": 4,
   "limits": {"msd_max": 1, "mux": true, "hub": false},
   "routes": [
-    {"method": "GET", "path": "/v1/board"},
+    {"method": "GET", "path": "/api/v1/board"},
     ...
-    {"method": "POST", "path": "/v1/node/power/reset", "seconds": ["delay"]},
-    {"method": "POST", "path": "/v1/node/usb/route", "fields": ["target"]},
+    {"method": "POST", "path": "/api/v1/node/power/reset", "seconds": ["delay"]},
+    {"method": "POST", "path": "/api/v1/node/usb/route", "fields": ["target"]},
     ...
   ]}}
 ```
@@ -197,7 +209,7 @@ builds its UI from it.
 | `limits.mux`, `limits.hub` | how the node USB reaches the BMC: one at a time through the mux (v2.4), all through a hub (v2.5) |
 | `routes[]` | `method`, `path`; `seconds`: fields in seconds; `fields`: other fields. `nodes` and `dry` are not listed |
 
-### Status: `GET /v1/node` and `.../power`, `.../usb`, `.../msd`
+### Status: `GET /api/v1/node` and `.../power`, `.../usb`, `.../msd`
 
 The same answer on all four: the whole board status (all nodes, whatever
 `nodes` says) plus the stored inventory of the selected nodes. `result.nodes`
@@ -234,9 +246,9 @@ is the selection, the CLI renders only those.
 | `latch` | v2.5: the power latch: per node `"1"`..`"4"`, `rail[]`, `shadow` (register value), `valid` |
 | `msd[]` | the nodes in msd: `node`, `driver` (`rpiboot`, `rockusb`), `id` (USB id), `disk`, `disks[]` (`dev`, `name`, `node_name`, `model`, `size` bytes, `link` = `/dev/nodeN/NAME` when present), `usb` (manufacturer, product, serial), `routing`, `drv` (driver details) |
 
-`inventory`: see `GET /v1/node/inventory`.
+`inventory`: see `GET /api/v1/node/inventory`.
 
-### `POST /v1/node/power/on`, `off`, `reset`, `shutdown`
+### `POST /api/v1/node/power/on`, `off`, `reset`, `shutdown`
 
 `{"nodes": [1, 3]}`; `reset` takes `delay` (off time), `shutdown` takes
 `timeout` (it presses the node's button, waits for its link to go down or
@@ -277,7 +289,7 @@ Dry run, `{"nodes": "3", "dry": true}`:
             "saved": []}}
 ```
 
-### `POST /v1/node/usb/route`, `release`
+### `POST /api/v1/node/usb/route`, `release`
 
 `{"nodes": [2], "target": "bmc"}`: the node's USB to the BMC. `release`
 (v2.4 only, 422 on v2.5): the mux off.
@@ -290,7 +302,7 @@ Dry run, `{"nodes": "3", "dry": true}`:
 
 v2.5 adds `hub: true` per node.
 
-### `POST /v1/node/msd/start`, `stop`
+### `POST /api/v1/node/msd/start`, `stop`
 
 `start`: the node's storage on the BMC as a block device (power off, USB
 boot, the USB loader, the storage firmware). v2.4: one node, and none other
@@ -328,9 +340,9 @@ first), `disks[]` (`dev` on the BMC, `node_name` the node's name for it,
  "result": {"nodes": [{"node": 3, "actions": ["power off"]}]}}
 ```
 
-### Inventory: `GET /v1/node/inventory`, `.../show`, `POST .../refresh`
+### Inventory: `GET /api/v1/node/inventory`, `.../show`, `POST .../refresh`
 
-`GET /v1/node/inventory` (and `/status`, `/list`): the stored inventory of
+`GET /api/v1/node/inventory` (and `/status`, `/list`): the stored inventory of
 the selected nodes (all without `nodes`), never refreshed.
 
 ```json
@@ -343,10 +355,10 @@ Per node (what the module told): `type` (`CM4`, `RK1`, ...), `chip`
 (`RK3588`), `ram`, `serial`, `flash`, `disks` (`NAME:SIZE`, comma
 separated), `inventory` (when, UTC). Nodes never read are left out.
 
-`GET /v1/node/inventory/show?nodes=3`: the same, `nodes` required, plus
+`GET /api/v1/node/inventory/show?nodes=3`: the same, `nodes` required, plus
 `missing` (the asked nodes without an inventory).
 
-`POST /v1/node/inventory/refresh` `{"nodes": [3]}`: reads the module (a node
+`POST /api/v1/node/inventory/refresh` `{"nodes": [3]}`: reads the module (a node
 that is off is started into msd and switched off again: that takes the
 board lock and seconds per node).
 
@@ -360,9 +372,9 @@ board lock and seconds per node).
 A node that could not be read: `error` in its item, the answer 500 with
 `message: "inventory incomplete"`.
 
-### Node consoles: `GET /v1/node/serial/speed`, `POST .../speed/set`
+### Node consoles: `GET /api/v1/node/serial/speed`, `POST .../speed/set`
 
-`GET /v1/node/serial/speed?nodes=2` (also `/v1/node/serial`): per node its
+`GET /api/v1/node/serial/speed?nodes=2` (also `/api/v1/node/serial`): per node its
 tty, the speed stored (`baud`; `set` false: none stored, the default
 115200) and the tty now (`actual`, `raw`; `missing` without the tty).
 
@@ -371,16 +383,71 @@ tty, the speed stored (`baud`; `set` false: none stored, the default
   {"node": 2, "tty": "/dev/ttyS2", "baud": 1500000, "set": true, "actual": 1500000, "raw": true}]}}
 ```
 
-`POST /v1/node/serial/speed/set` `{"nodes": [2], "speed": 1500000}`: stored
+`POST /api/v1/node/serial/speed/set` `{"nodes": [2], "speed": 1500000}`: stored
 as `nodeN_serial_speed`, the tty set at once (raw, no echo); `"speed":
 "default"` removes it. Per node `baud`, `previous`, `stored`, `applied`
 (the tty was set), `changed`; `saved` as after a power switch. A speed not
 in 300 .. 3000000 (the standard rates) is a 400. The status
-(`GET /v1/node`) has `serial`: per node `tty`, `baud`, `set`.
+(`GET /api/v1/node`) has `serial`: per node `tty`, `baud`, `set`.
 
-### `GET /v1/board`, `/v1/board/status`
+### Node VLANs: `GET /api/v1/node/vlan`, `POST .../add`, `.../del`, `.../set`
 
-The node status of all nodes (as `GET /v1/node`), the stored inventory, and
+The VLANs of the node ports `node1`..`node4` on the board switch (`sw0`,
+VLAN aware, offloaded to the RTL8370MB). `pvid` is the untagged VLAN
+(`false`: none), `tagged` the other VIDs.
+
+`GET /api/v1/node/vlan?nodes=2`: per node `pvid`, `tagged` (stored, else
+as the switch has them), `set` (stored), `live` (the switch now: `pvid`,
+`tagged`, `untagged` VIDs that are not the PVID), `differs` (the switch
+is not as stored; `board sync` sets it), `missing` (no such port).
+
+```json
+{"ok": true, "log": [], "result": {"nodes": [
+  {"node": 2, "port": "node2", "pvid": 4094, "tagged": [10, 20], "set": true,
+   "live": {"pvid": 4094, "tagged": [10, 20]}, "differs": false}]}}
+```
+
+`POST /api/v1/node/vlan/add` `{"nodes": [2], "vids": "10,20"}`: applied at
+once (`bridge vlan add|del`) and stored as `nodeN_vlan_pvid`,
+`nodeN_vlan_tagged`. `{"pvid": 100}` only on a port without a PVID: else
+409 (kind `state`) for the whole request, nothing changed. `del` takes
+`vids` and `"pvid": true`; a VID that is not there is a warning in the
+item. `set` replaces what is given (`"pvid": "none"`, `"vids": "none"`).
+Per node `pvid`, `tagged`, `previous`, `changes` (`"add 10"`, `"del
+4094"`, `"add 100 pvid untagged"`), `warnings`, `stored`, `changed`;
+`saved` as after a power switch. The status (`GET /api/v1/node`) has
+`vlan`: per node as above.
+
+### Board network: `GET /api/v1/board/network`, `POST .../set`, `.../vlan/...`, `.../confirm`, `.../revert`
+
+The uplinks of the switch: `bridge` mode (`ge0`, `ge1` one by one in
+`sw0`) or `bond` mode (both in `bond0`, `bond0` in `sw0`). Bond modes
+`802.3ad` (LACP) and `balance-xor`, hash `layer2+3` or `layer2`: what the
+switch aggregates in hardware (Hardware.md); others are refused (400).
+
+`GET /api/v1/board/network`: `mode` (stored, else as the switch is),
+`mode_set`, `live_mode`, `bond` (`mode`, `hash`, `lacp`), `live_bond`,
+`uplinks[]` (`port`, `pvid`, `tagged`, `set`, `active` (a port of the
+mode), `master`, `up`, `carrier`, `speed`, `live`, `differs`), `pending`
+(a try: `id`, `what`, `remaining` seconds, `deadline` (epoch), `mode`).
+`GET /api/v1/board` has it as `network`.
+
+`POST /api/v1/board/network/set` `{"mode": "bond", "try": 60}` and
+`POST /api/v1/board/network/vlan/add` `{"ports": "bond0", "vids": "30"}`
+are tried: applied at once, reverted after `try` seconds (default 120)
+unless `POST /api/v1/board/network/confirm` comes first, which stores the
+config (`net_mode`, `net_bond_*`, `uplink_<port>_vlan_*`). A change may
+cut the connection the request came through: confirm from where you can
+reach the board afterwards; if you can't, it goes back by itself. One try
+at a time: a second one is 409 (kind `busy`). Answer: `what`, `changed`,
+`id`, `seconds`, `deadline`, `steps` (the `ip` commands), `vlans`;
+`changed: false` when the config is already so (nothing tried). With
+`dry`: the steps, nothing tried. `revert` undoes the try at once (`nothing:
+true` when none is pending).
+
+### `GET /api/v1/board`, `/api/v1/board/status`
+
+The node status of all nodes (as `GET /api/v1/node`), the stored inventory, and
 the board:
 
 ```json
@@ -393,14 +460,15 @@ the board:
 ```
 
 `boot.kind`: how the BMC was started, `kexec` (node power kept) or
-`u-boot`; `uptime_s` of the BMC.
+`u-boot`; `uptime_s` of the BMC. `network`: as `GET /api/v1/board/network`
+(left out when the switch can't be read).
 
-### `GET /v1/image/list`
+### `GET /api/v1/image/list`
 
 The image files below `/mmc/<SBC>/`, then the image's
 `/opt/bmcli/lib/<SBC>/` (`README.md`, Images). Read only, no lock.
 `?sbc=RK1&kind=img` filters; without them, all. Only this path: `bmcli
-image` alone is `image list` on the CLI, `GET /v1/image` is 404.
+image` alone is `image list` on the CLI, `GET /api/v1/image` is 404.
 
 ```json
 {"ok": true, "log": [], "result": {
@@ -483,19 +551,19 @@ ports `port="nodeN",kind="node"`. A family without samples is left out.
 ```sh
 S="--unix-socket /run/bmcli/api.sock"
 J="-H Content-Type:application/json"
-curl -s $S http://bmc/v1                                   # board, limits, routes
-curl -s $S 'http://bmc/v1/node/power?nodes=1,3'
-curl -s $S $J -d '{"nodes":[3]}' http://bmc/v1/node/power/on
-curl -s $S $J -d '{"nodes":"2-4","dry":true}' http://bmc/v1/node/power/off
-curl -s $S $J -d '{"nodes":[1],"delay":5}' http://bmc/v1/node/power/reset
-curl -s $S $J -d '{"nodes":[3]}' http://bmc/v1/node/msd/start
-curl -s $S 'http://bmc/v1/image/list?sbc=RK1&kind=img'
+curl -s $S http://bmc/api/v1                                   # board, limits, routes
+curl -s $S 'http://bmc/api/v1/node/power?nodes=1,3'
+curl -s $S $J -d '{"nodes":[3]}' http://bmc/api/v1/node/power/on
+curl -s $S $J -d '{"nodes":"2-4","dry":true}' http://bmc/api/v1/node/power/off
+curl -s $S $J -d '{"nodes":[1],"delay":5}' http://bmc/api/v1/node/power/reset
+curl -s $S $J -d '{"nodes":[3]}' http://bmc/api/v1/node/msd/start
+curl -s $S 'http://bmc/api/v1/image/list?sbc=RK1&kind=img'
 
 # over TCP
-curl -s -u admin http://bmc:8080/v1/board                  # Basic, PAM
-TOKEN=$(curl -s $J -d '{"user":"admin","password":"..."}' http://bmc:8080/v1/login | jq -r .result.token)
-curl -s -H "Authorization: Bearer $TOKEN" http://bmc:8080/v1/node
-curl -s -H "Authorization: Bearer $TOKEN" $J -d '{}' http://bmc:8080/v1/logout
+curl -s -u admin http://bmc:8080/api/v1/board                  # Basic, PAM
+TOKEN=$(curl -s $J -d '{"user":"admin","password":"..."}' http://bmc:8080/api/v1/login | jq -r .result.token)
+curl -s -H "Authorization: Bearer $TOKEN" http://bmc:8080/api/v1/node
+curl -s -H "Authorization: Bearer $TOKEN" $J -d '{}' http://bmc:8080/api/v1/logout
 curl -s -H "Authorization: Bearer METRICS_TOKEN" http://bmc:8080/metrics
 ```
 
@@ -505,10 +573,10 @@ curl -s -H "Authorization: Bearer METRICS_TOKEN" http://bmc:8080/metrics
 ## TODO
 
 - `image add|upload`: put an image into `/mmc/<SBC>/`. The body limit is
-  64 KiB now: either a streamed upload (`PUT /v1/image/<SBC>/<NAME>`, the
+  64 KiB now: either a streamed upload (`PUT /api/v1/image/<SBC>/<NAME>`, the
   body written as it comes, the size checked against the free space first)
   or copy by scp and only list here.
-- `image del|rm`: remove an image (`DELETE /v1/image/<SBC>/<NAME>` or `POST
-  /v1/image/rm`), under the board lock, never one a flash or boot uses.
+- `image del|rm`: remove an image (`DELETE /api/v1/image/<SBC>/<NAME>` or `POST
+  /api/v1/image/rm`), under the board lock, never one a flash or boot uses.
 - Both switch, so the scope `image` would allow writes too: a read-only
   scope is open (see the notes).

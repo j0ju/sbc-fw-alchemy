@@ -232,10 +232,10 @@ node power off all'
     current="client: same output local and through the API"
     if diff -u "$tmp/client.local" "$tmp/client.api" > "$tmp/out"; then ok; else fail "differs"; fi
     current="client: the commands went through the API"
-    grep -c "unix POST /v1/node/power/on" "$tmp/client.server" > "$tmp/out"
+    grep -c "unix POST /api/v1/node/power/on" "$tmp/client.server" > "$tmp/out"
     if [ "$(cat "$tmp/out")" -ge 2 ]; then ok; else cat "$tmp/client.server" >> "$tmp/out"; fail "no access lines"; fi
     current="client: image list went through the API"
-    if grep -q "unix GET /v1/image/list?sbc=RK1&kind=img 200" "$tmp/client.server"; then ok
+    if grep -q "unix GET /api/v1/image/list?sbc=RK1&kind=img 200" "$tmp/client.server"; then ok
     else cat "$tmp/client.server" > "$tmp/out"; fail "no access line"; fi
     current="client: board sync stays local"
     if ! grep -q "board/sync" "$tmp/client.server"; then ok; else fail "board sync through the API"; fi
@@ -261,7 +261,7 @@ node power off all'
     if kill -0 "$server" 2> /dev/null && [ "$(grep -c "api: serving" "$tmp/client.server")" -eq 2 ] \
        && [ "$(grep -c "api: board synced" "$tmp/client.server")" -eq 2 ] \
        && ! grep -q "logic issue" "$tmp/client.server" \
-       && [ "$(grep -c "unix GET /v1/node?nodes=1 " "$tmp/client.server")" -ge 3 ]; then ok
+       && [ "$(grep -c "unix GET /api/v1/node?nodes=1 " "$tmp/client.server")" -ge 3 ]; then ok
     else cat "$tmp/client.server" >> "$tmp/out"; fail "no re-exec"; fi
     current="client: -L runs locally"
     lines=$(wc -l < "$tmp/client.server")
@@ -2089,8 +2089,8 @@ node power off all'
   run 0 board save
   expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-lacp-rate fast"
   # not writable (a read-only /etc): a warning, the state saved
-  chmod 555 "$BMCLI_IFACES_DIR"
   rm -f "$BMCLI_IFACES_DIR/node3"
+  chmod 555 "$BMCLI_IFACES_DIR"
   run 0 node vlan add 9 3
   if [ "$(id -u)" -ne 0 ]; then
     run 0 board save

@@ -8,23 +8,23 @@
 --    (DJB interface: "user\0password\0timestamp\0" on fd 3, exit 0 ok, 1
 --    refused, else a temporary error), by default our PAM helper with the
 --    service bmcli-api; full access
---  * sessions: POST /v1/login {"user","password"} (checked the same way)
+--  * sessions: POST /api/v1/login {"user","password"} (checked the same way)
 --    gives a token, as cookie bmcli_session (HttpOnly, SameSite=Strict,
 --    Secure with cookie_secure) and in the answer; sent back as the cookie
 --    or "Authorization: Bearer TOKEN"; full access. A file per session in
 --    sessions_dir (0700): idle expiry by its mtime (touched on use),
---    absolute by its creation time; POST /v1/logout removes it
+--    absolute by its creation time; POST /api/v1/logout removes it
 --  * static tokens: "Authorization: Bearer TOKEN" from tokens_file (0600,
 --    edited by hand), lines "user:token:scopes", scopes comma separated
---    path prefixes: metrics -> /metrics, node -> /v1/node..., board,
---    images, ...; "*" all. GET /v1 is allowed with every valid token.
+--    path prefixes: metrics -> /metrics, node -> /api/v1/node..., board,
+--    images, ...; "*" all. GET /api/v1 is allowed with every valid token.
 --  * the local token: "Authorization: Bearer TOKEN" with the token in
 --    local_token_file (/var/run/bmcli/local-token, 0600 root), new at every
 --    start of the server (api start, SIGUSR1 included); taken only from a
 --    loopback peer (127.0.0.0/8, ::1, ::ffff:127.x), user "local", full
 --    access. From anywhere else it is a wrong token. So a script on the
 --    board can use TCP without a password: curl -H "Authorization: Bearer
---    $(cat /var/run/bmcli/local-token)" http://127.0.0.1:8080/v1/node
+--    $(cat /var/run/bmcli/local-token)" http://127.0.0.1:8080/api/v1/node
 --    (turingpi.xyz known faults, "Anything on the board was trusted
 --    without a login", bmcd 2.48.0). A loopback peer is never trusted
 --    without a credential.
@@ -171,13 +171,13 @@ function M:tokens()
   return list
 end
 
--- path allowed by scopes: GET /v1 always; "*" all; "node" -> /v1/node and
--- below; "metrics" -> /metrics and below
+-- path allowed by scopes: GET /api/v1 always; "*" all; "node" -> /api/v1/node and
+-- below; "metrics" -> /metrics and below (the only scope outside /api/v1)
 function M.in_scope(scopes, path)
-  if path == "/v1" then return true end
+  if path == "/api/v1" then return true end
   for _, s in ipairs(scopes) do
     if s == "*" then return true end
-    for _, base in ipairs({ "/v1/" .. s, "/" .. s }) do
+    for _, base in ipairs({ "/api/v1/" .. s, s == "metrics" and "/metrics" or nil }) do
       if path == base or path:sub(1, #base + 1) == base .. "/" then return true end
     end
   end

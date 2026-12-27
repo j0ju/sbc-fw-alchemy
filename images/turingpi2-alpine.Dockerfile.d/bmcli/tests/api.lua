@@ -52,103 +52,151 @@ local msd_max = ctx0.ops.p.usb and (ctx0.ops.p.usb.msd_max or 1)
 
 -- routes from the API marks
 local R = env.routes
-check(R["/v1/node"] and R["/v1/node"].method == "GET", "route GET /v1/node")
-check(R["/v1/node/power/on"] and R["/v1/node/power/on"].method == "POST", "route POST /v1/node/power/on")
-check(R["/v1/board"] and R["/v1/board/status"], "route /v1/board")
-check(not R["/v1/board/save"] and not R["/v1/board/sync"] and not R["/v1/node/inventory/up"], "CLI only: not routed")
-check(R["/v1/image/list"] and R["/v1/image/list"].call == "image_list", "route GET /v1/image/list")
-check(not R["/v1/image"] and not R["/v1/img"] and not R["/v1/img/list"] and not R["/v1/image/ls"]
-  and not R["/v1/image/status"], "image: list only, no routes for image alone, img, ls")
+check(R["/api/v1/node"] and R["/api/v1/node"].method == "GET", "route GET /api/v1/node")
+check(R["/api/v1/node/power/on"] and R["/api/v1/node/power/on"].method == "POST", "route POST /api/v1/node/power/on")
+check(R["/api/v1/board"] and R["/api/v1/board/status"], "route /api/v1/board")
+check(not R["/api/v1/board/save"] and not R["/api/v1/board/sync"] and not R["/api/v1/node/inventory/up"], "CLI only: not routed")
+check(R["/api/v1/image/list"] and R["/api/v1/image/list"].call == "image_list", "route GET /api/v1/image/list")
+check(not R["/api/v1/image"] and not R["/api/v1/img"] and not R["/api/v1/img/list"] and not R["/api/v1/image/ls"]
+  and not R["/api/v1/image/status"], "image: list only, no routes for image alone, img, ls")
+
+-- node vlan, board network
+check(R["/api/v1/node/vlan"] and R["/api/v1/node/vlan"].call == "vlan_list" and R["/api/v1/node/vlan/list"],
+  "route GET /api/v1/node/vlan")
+for _, x in ipairs({ "add", "del", "set" }) do
+  check(R["/api/v1/node/vlan/" .. x] and R["/api/v1/node/vlan/" .. x].method == "POST", "route POST node/vlan/" .. x)
+  check(R["/api/v1/board/network/vlan/" .. x] and R["/api/v1/board/network/vlan/" .. x].call == "net_vlan",
+    "route POST board/network/vlan/" .. x)
+end
+check(not R["/api/v1/node/vlan/remove"] and not R["/api/v1/node/vlan/rm"] and not R["/api/v1/board/network/vlan/rm"],
+  "vlan remove, rm: CLI only")
+check(R["/api/v1/board/network"] and R["/api/v1/board/network/show"] and R["/api/v1/board/network/set"]
+  and R["/api/v1/board/network/confirm"] and R["/api/v1/board/network/revert"], "routes board/network")
+check(not R["/v1/node"], "no routes below /v1 any more")
 
 -- describe
-local st, a = call("GET", "/v1/")
-check(st == 200 and a.ok and a.result.board == board and a.result.nodes == 4, "GET /v1: board and nodes")
-check(a and a.result.limits.msd_max == msd_max, "GET /v1: limits.msd_max")
-check(a and #a.result.routes > 10, "GET /v1: routes")
+local st, a = call("GET", "/api/v1/")
+check(st == 200 and a.ok and a.result.board == board and a.result.nodes == 4, "GET /api/v1: board and nodes")
+check(a and a.result.limits.msd_max == msd_max, "GET /api/v1: limits.msd_max")
+check(a and #a.result.routes > 10, "GET /api/v1: routes")
 
 -- reads
-st, a = call("GET", "/v1/node")
-check(st == 200 and a.ok and #a.result.nodes == 4, "GET /v1/node: 4 nodes")
-check(a and a.result.status.nodes[1].power == "off", "GET /v1/node: node1 off")
-st, a = call("GET", "/v1/node/power?nodes=2")
+st, a = call("GET", "/api/v1/node")
+check(st == 200 and a.ok and #a.result.nodes == 4, "GET /api/v1/node: 4 nodes")
+check(a and a.result.status.nodes[1].power == "off", "GET /api/v1/node: node1 off")
+st, a = call("GET", "/api/v1/node/power?nodes=2")
 check(st == 200 and #a.result.nodes == 1 and a.result.nodes[1] == 2, "GET ?nodes=2")
-st, a = call("GET", "/v1/node/power?nodes=1,3")
+st, a = call("GET", "/api/v1/node/power?nodes=1,3")
 check(st == 200 and #a.result.nodes == 2, "GET ?nodes=1,3")
-st, a = call("GET", "/v1/board")
-check(st == 200 and a.result.board == board and a.result.boot, "GET /v1/board")
+st, a = call("GET", "/api/v1/board")
+check(st == 200 and a.result.board == board and a.result.boot, "GET /api/v1/board")
 
 -- image list
-st, a = call("GET", "/v1/image/list")
-check(st == 200 and a.ok and type(a.result.images) == "table" and a.result.dir == "/mmc", "GET /v1/image/list")
-st, a = call("GET", "/v1/image")
-check(st == 404 and a.error.kind == "notfound", "GET /v1/image: 404 (CLI only: image = image list)")
-st, a = call("GET", "/v1/image/list?sbc=RK1&kind=img")
-check(st == 200 and a.result.sbc == "RK1" and a.result.kind == "img", "GET /v1/image/list?sbc=RK1&kind=img")
-st, a = call("GET", "/v1/image/list?sbc=rk1")
+st, a = call("GET", "/api/v1/image/list")
+check(st == 200 and a.ok and type(a.result.images) == "table" and a.result.dir == "/mmc", "GET /api/v1/image/list")
+st, a = call("GET", "/api/v1/image")
+check(st == 404 and a.error.kind == "notfound", "GET /api/v1/image: 404 (CLI only: image = image list)")
+st, a = call("GET", "/api/v1/image/list?sbc=RK1&kind=img")
+check(st == 200 and a.result.sbc == "RK1" and a.result.kind == "img", "GET /api/v1/image/list?sbc=RK1&kind=img")
+st, a = call("GET", "/api/v1/image/list?sbc=rk1")
 check(st == 400 and a.error.kind == "usage" and a.error.message:find("sbc: expected RK1", 1, true),
   "image list: exact sbc, 400")
-st, a = call("GET", "/v1/image/list?kind=iso")
+st, a = call("GET", "/api/v1/image/list?kind=iso")
 check(st == 400 and a.error.message:find("kind: expected img", 1, true), "image list: bad kind, 400")
-st, a = call("GET", "/v1/image/list?name=x")
+st, a = call("GET", "/api/v1/image/list?name=x")
 check(st == 400 and a.error.message == "unknown field 'name'", "image list: unknown field, 400")
-st, a = call("POST", "/v1/image/list", "{}")
+st, a = call("POST", "/api/v1/image/list", "{}")
 check(st == 405, "image list: POST 405")
 
+-- "dry": 1 (a JSON number) is a dry run too
+st, a = call("POST", "/api/v1/node/power/on", '{"nodes":[4],"dry":1}')
+check(st == 200 and a.log[1] and a.log[1].dry, "dry 1: the steps as dry lines")
+st, a = call("GET", "/api/v1/node/power?nodes=4")
+check(st == 200 and a.result.status.nodes[4].power == "off", "dry 1: node4 still off")
+
+-- node vlan through the API
+st, a = call("GET", "/api/v1/node/vlan?nodes=2")
+check(st == 200 and #a.result.nodes == 1 and a.result.nodes[1].pvid == 4094, "GET node/vlan?nodes=2")
+st, a = call("POST", "/api/v1/node/vlan/add", '{"nodes":[2],"vids":[10,"20-21"]}')
+check(st == 200 and a.result.nodes[1].tagged[3] == 21, "POST node/vlan/add vids list")
+st, a = call("POST", "/api/v1/node/vlan/add", '{"nodes":[2],"pvid":100}')
+check(st == 409 or (st >= 400 and a.error.kind == "state"), "POST node/vlan/add pvid with a PVID: refused, kind state")
+st, a = call("POST", "/api/v1/node/vlan/del", '{"nodes":[2],"pvid":true,"vids":"10"}')
+check(st == 200 and a.result.nodes[1].pvid == false, "POST node/vlan/del pvid")
+st, a = call("POST", "/api/v1/node/vlan/set", '{"nodes":[2],"pvid":4094,"vids":"none"}')
+check(st == 200 and a.result.nodes[1].pvid == 4094 and #a.result.nodes[1].tagged == 0, "POST node/vlan/set back")
+st, a = call("POST", "/api/v1/node/vlan/remove", '{"nodes":[2],"vids":"10"}')
+check(st == 404, "POST node/vlan/remove: 404")
+st, a = call("GET", "/api/v1/board/network")
+check(st == 200 and a.result.mode == "bridge" and #a.result.uplinks == 3, "GET board/network")
+st, a = call("POST", "/api/v1/board/network/set", '{"mode":"bond","bond":"active-backup"}')
+check(st == 400 and a.error.message:find("bond: expected 802.3ad", 1, true), "POST board/network/set: bond mode refused")
+st, a = call("POST", "/api/v1/board/network/set", '{"mode":"bond","dry":1}')
+check(st == 200 and a.result.changed and a.result.id == nil, "POST board/network/set dry: nothing tried "
+  .. tostring(st) .. " " .. tostring(a and (a.error and a.error.message or a.result and a.result.id)))
+st, a = call("POST", "/api/v1/board/network/confirm", '{}')
+check(st >= 400 and a.error.kind == "state", "POST board/network/confirm: nothing pending " .. tostring(st)
+  .. " " .. tostring(a and a.error and a.error.message))
+st, a = call("POST", "/api/v1/board/network/revert", '{}')
+check(st == 200 and a.result.nothing, "POST board/network/revert: nothing")
+
 -- refusals
-st, a = call("GET", "/v1/nope")
+st, a = call("GET", "/api/v1/nope")
 check(st == 404 and a.error.kind == "notfound", "404 unknown path")
-st, a = call("GET", "/v1/board/save")
+st, a = call("GET", "/v1/node")
+check(st == 404 and a.error.kind == "notfound", "404 the old /v1/node")
+st, a = call("GET", "/api/v1/board/save")
 check(st == 404, "404 CLI only path")
 local h
-st, a, h = call("GET", "/v1/node/power/on")
+st, a, h = call("GET", "/api/v1/node/power/on")
 check(st == 405 and h.allow == "POST", "405 GET of a POST route, Allow: POST")
-st, a = call("POST", "/v1/node/power/on", '{"nodes":[2]}', "text/plain")
+st, a = call("POST", "/api/v1/node/power/on", '{"nodes":[2]}', "text/plain")
 check(st == 415, "415 without application/json")
 -- delay and timeout: finite, at most MAX_WAIT_MS (the lock is held that long)
 for _, d in ipairs({ "1e999", "-1", "1e9", "3601", '"inf"', '"nan"' }) do
-  st, a = call("POST", "/v1/node/power/reset", '{"nodes":[3],"delay":' .. d .. ',"dry":1}')
+  st, a = call("POST", "/api/v1/node/power/reset", '{"nodes":[3],"delay":' .. d .. ',"dry":1}')
   check(st == 400 and a.error.kind == "usage", "400 reset delay " .. d)
 end
-st, a = call("POST", "/v1/node/power/shutdown", '{"nodes":[3],"timeout":7200,"dry":1}')
+st, a = call("POST", "/api/v1/node/power/shutdown", '{"nodes":[3],"timeout":7200,"dry":1}')
 check(st == 400 and a.error.message:find("0 to 3600 seconds", 1, true), "400 shutdown timeout 7200")
-st, a = call("POST", "/v1/node/power/reset", '{"nodes":[3],"delay":3600,"dry":1}')
+st, a = call("POST", "/api/v1/node/power/reset", '{"nodes":[3],"delay":3600,"dry":1}')
 check(st == 200, "reset delay 3600 (the limit) ok")
-st, a = call("POST", "/v1/node/power/on", '{"nodes":[2]')
+st, a = call("POST", "/api/v1/node/power/on", '{"nodes":[2]')
 check(st == 400 and a.error.message:find("JSON"), "400 broken JSON")
-st, a = call("POST", "/v1/node/power/on", '[2]')
+st, a = call("POST", "/api/v1/node/power/on", '[2]')
 check(st == 400 and a.error.message:find("object"), "400 JSON array")
-st, a = call("POST", "/v1/node/power/on", '{"nodes":[2],"delay":1}')
+st, a = call("POST", "/api/v1/node/power/on", '{"nodes":[2],"delay":1}')
 check(st == 400 and a.error.message:find("unknown field 'delay'"), "400 unknown field")
-st, a = call("POST", "/v1/node/power/on", '{"nodes":[9]}')
+st, a = call("POST", "/api/v1/node/power/on", '{"nodes":[9]}')
 check(st == 400 and a.error.message:find("invalid node '9'"), "400 invalid node")
-st, a = call("POST", "/v1/node/power/on", '{}')
+st, a = call("POST", "/api/v1/node/power/on", '{}')
 check(st == 400 and a.error.kind == "usage" and a.error.message:find("give the nodes"), "400 no nodes")
-st, a = call("POST", "/v1/node/power/reset", '{"nodes":[2],"delay":"x"}')
+st, a = call("POST", "/api/v1/node/power/reset", '{"nodes":[2],"delay":"x"}')
 check(st == 400 and a.error.message:find("delay: expected seconds"), "400 seconds")
 
 -- a switch: result and log
-st, a = call("POST", "/v1/node/power/on", '{"nodes":[2]}')
+st, a = call("POST", "/api/v1/node/power/on", '{"nodes":[2]}')
 check(st == 200 and a.ok and a.result.nodes[1].changed and a.result.nodes[1].after == "on", "POST power on 2")
 local l = has_log(a, "power: node2 off -> on")
 check(l and l.level == "notice", "POST power on 2: event in log at notice")
-st, a = call("POST", "/v1/node/power/on?nodes=2", "")
+st, a = call("POST", "/api/v1/node/power/on?nodes=2", "")
 check(st == 200 and a.result.nodes[1].changed == false, "POST power on, nodes in the query, unchanged")
-st, a = call("POST", "/v1/node/power/off", '{"nodes":"2","dry":true}')
+st, a = call("POST", "/api/v1/node/power/off", '{"nodes":"2","dry":true}')
 check(st == 200 and has_log(a, "would: "), "POST dry run: would lines in log")
-st, a = call("GET", "/v1/node/power?nodes=2")
+st, a = call("GET", "/api/v1/node/power?nodes=2")
 check(a.result.status.nodes[2].power == "on", "dry run changed nothing")
 
 -- error kinds
-st, a = call("POST", "/v1/node/inventory/refresh", '{"nodes":[2]}')
+st, a = call("POST", "/api/v1/node/inventory/refresh", '{"nodes":[2]}')
 check(st == 409 and a.error.kind == "state", "409 inventory refresh of a node that is on")
-st, a = call("POST", "/v1/node/msd/start", '{"nodes":"1,2"}')
+st, a = call("POST", "/api/v1/node/msd/start", '{"nodes":"1,2"}')
 if msd_max == 1 then
   check(st == 422 and a.error.kind == "unsupported" and a.error.limit.msd_max == 1, "422 msd start 1,2 on " .. board)
 else
   check(st ~= 422, "msd start 1,2 on " .. board .. " not refused as unsupported")
-  call("POST", "/v1/node/msd/stop", '{"nodes":"1,2"}')
+  call("POST", "/api/v1/node/msd/stop", '{"nodes":"1,2"}')
 end
-st, a = call("GET", "/v1/node/inventory/show?nodes=4")
+st, a = call("GET", "/api/v1/node/inventory/show?nodes=4")
 check(st == 404 and a.error.kind == "notfound" and a.result.missing[1] == 4, "404 inventory show, nothing stored")
 
 -- busy: another process holds the lock
@@ -161,17 +209,17 @@ for _ = 1, 50 do
   if io.open(ready) then break end
   os.execute("sleep 0.1")
 end
-st, a = call("POST", "/v1/node/power/off", '{"nodes":[2]}')
+st, a = call("POST", "/api/v1/node/power/off", '{"nodes":[2]}')
 check(st == 409 and a.error.kind == "busy" and a.error.holder and a.error.holder.what == "node msd start 1",
   "409 busy with the holder")
-st, a = call("GET", "/v1/node")
+st, a = call("GET", "/api/v1/node")
 check(st == 200, "reads while the lock is held")
 local pf = io.open(tmp .. "/api-lock.pid")
 local hpid = pf and pf:read("*l")
 if pf then pf:close() end
 if hpid then os.execute("kill " .. hpid .. " 2> /dev/null; sleep 0.2") end
 
-st, a = call("POST", "/v1/node/power/off", '{"nodes":[2]}')
+st, a = call("POST", "/api/v1/node/power/off", '{"nodes":[2]}')
 check(st == 200 and a.result.nodes[1].after == "off", "POST power off 2")
 
 -- /metrics: Prometheus text
@@ -180,7 +228,7 @@ local function metrics()
   local mst, mh, mb = api.handle(req, env)
   return mst, mh, mb
 end
-call("POST", "/v1/node/power/on", '{"nodes":[3]}')
+call("POST", "/api/v1/node/power/on", '{"nodes":[3]}')
 local mst, mh, mb = metrics()
 check(mst == 200 and mh["content-type"]:find("^text/plain; version=0.0.4"), "GET /metrics: 200, text 0.0.4")
 local bad
@@ -367,7 +415,7 @@ do
   ph.ctl_file("/proc/uptime", "1979.14 3762.03\n")
   ph.ctl_file("/proc/sys/kernel/random/boot_id", "3f2a6c1e-8b4d-4e2f-9a7c-0d1e2f3a4b5c\n")
 end
-call("POST", "/v1/node/power/off", '{"nodes":[3]}')
+call("POST", "/api/v1/node/power/off", '{"nodes":[3]}')
 local preq = { method = "POST", target = "/metrics", path = "/metrics", query = {}, headers = {}, body = "" }
 check(not ctx0.ops:power_on_list()[3] and not select(3, metrics()):find("bmcd_node_power_on_seconds", 1, true),
   "metrics: power off removes the stamp")
@@ -404,12 +452,12 @@ local function connect()
   return c
 end
 local c = connect()
-local hs, hh, hb = http.request(c, "GET", "/v1/node/power?nodes=3", {}, "", 10000)
+local hs, hh, hb = http.request(c, "GET", "/api/v1/node/power?nodes=3", {}, "", 10000)
 unistd.close(c)
 local ha = hs and api.decode(hb)
 check(hs == 200 and hh["content-type"] == "application/json" and ha.result.nodes[1] == 3, "serve: GET over the socket")
 c = connect()
-hs, hh, hb = http.request(c, "POST", "/v1/node/power/on", { ["content-type"] = "application/json" },
+hs, hh, hb = http.request(c, "POST", "/api/v1/node/power/on", { ["content-type"] = "application/json" },
   '{"nodes":[3]}', 10000)
 unistd.close(c)
 ha = hs and api.decode(hb)
@@ -427,7 +475,7 @@ unistd.close(c)
 check(raw:find("^HTTP/1.1 400"), "serve: 400 for a broken request line")
 if os.execute("command -v curl > /dev/null") then
   local p = io.popen(string.format("curl -s -w ' %%{http_code}' --unix-socket %s -X POST "
-    .. "-H 'Content-Type: application/json' -d '{\"nodes\":[3]}' http://localhost/v1/node/power/off", sock))
+    .. "-H 'Content-Type: application/json' -d '{\"nodes\":[3]}' http://localhost/api/v1/node/power/off", sock))
   local out = p:read("*a")
   p:close()
   check(out:find('"after":"off"') and out:find(" 200$"), "serve: curl --unix-socket POST power off 3")
@@ -441,27 +489,27 @@ check(not io.open(sock), "serve: socket removed on SIGTERM")
 -- node serial speed: GET the speeds, POST set (speed: a number, its text
 -- or "default"), anything else a 400
 do
-  check(R["/v1/node/serial"] and R["/v1/node/serial/speed"] and R["/v1/node/serial/speed/set"].method == "POST",
-    "routes /v1/node/serial, /v1/node/serial/speed(/set)")
-  local st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":[3],"speed":460800}')
+  check(R["/api/v1/node/serial"] and R["/api/v1/node/serial/speed"] and R["/api/v1/node/serial/speed/set"].method == "POST",
+    "routes /api/v1/node/serial, /api/v1/node/serial/speed(/set)")
+  local st, a = call("POST", "/api/v1/node/serial/speed/set", '{"nodes":[3],"speed":460800}')
   local x = a and a.result and a.result.nodes[1]
   check(st == 200 and x and x.node == 3 and x.baud == 460800 and x.set and x.stored and x.applied,
     "serial speed set 460800 node 3: 200, stored, applied")
-  st, a = call("GET", "/v1/node/serial/speed?nodes=3")
+  st, a = call("GET", "/api/v1/node/serial/speed?nodes=3")
   x = a and a.result and a.result.nodes[1]
   check(st == 200 and x and x.baud == 460800 and x.actual == 460800 and x.raw == true and x.tty == "/dev/ttyS3",
     "serial speed node 3: stored and on the tty")
-  st, a = call("GET", "/v1/node")
+  st, a = call("GET", "/api/v1/node")
   -- keyed by node as inventory (all nodes: an array)
   local s3 = a.result.serial and (a.result.serial[3] or a.result.serial["3"])
   check(st == 200 and s3 and s3.baud == 460800,
     "status: the serial speed of node 3")
-  st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":[3],"speed":115201}')
+  st, a = call("POST", "/api/v1/node/serial/speed/set", '{"nodes":[3],"speed":115201}')
   check(st == 400 and a.error.kind == "usage" and a.error.message:find("not a supported speed", 1, true),
     "serial speed set 115201: 400")
-  st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":[3]}')
+  st, a = call("POST", "/api/v1/node/serial/speed/set", '{"nodes":[3]}')
   check(st == 400 and a.error.message:find("give the speed", 1, true), "serial speed set without speed: 400")
-  st, a = call("POST", "/v1/node/serial/speed/set", '{"nodes":"3","speed":"default"}')
+  st, a = call("POST", "/api/v1/node/serial/speed/set", '{"nodes":"3","speed":"default"}')
   x = a and a.result and a.result.nodes[1]
   check(st == 200 and x and x.baud == 115200 and not x.set, "serial speed set default: 200, the default")
 end
@@ -471,7 +519,7 @@ end
 do
   local a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0)
   local value = "a" .. string.rep(" ", 16000) .. "b"
-  http.send_all(a, "GET /v1 HTTP/1.1\r\nX: " .. value .. "\r\nY: \t v w \t\r\nZ:\r\n\r\n")
+  http.send_all(a, "GET /api/v1 HTTP/1.1\r\nX: " .. value .. "\r\nY: \t v w \t\r\nZ:\r\n\r\n")
   local t0 = os.clock()
   local req = http.read_request(b, { timeout_ms = 5000 })
   local cpu = os.clock() - t0

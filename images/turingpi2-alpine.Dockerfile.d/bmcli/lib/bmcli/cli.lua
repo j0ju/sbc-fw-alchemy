@@ -222,7 +222,7 @@ local USAGE_IMAGE = [[
 local USAGE_API = [[
   api start [listen SPEC]... [log stderr|syslog] [loglevel LEVEL] [nosync]
                               board sync (not with nosync), then serve the
-                              REST API (JSON, /v1/...) until SIGTERM
+                              REST API (JSON, /api/v1/...) until SIGTERM
                               (SIGUSR1: execute itself again, sync
                               included); SPEC: unix:PATH (default
                               unix:$BMCLI_RUN_DIR/api.sock, mode 0600, no
@@ -1712,10 +1712,10 @@ image.DEFAULT = image.list
 -- action the HTTP method, the actions.lua function (call), fixed request
 -- fields (req), DATA words in seconds (seconds: <word>_ms in the request),
 -- fields passed on as they are (fields). "status" also answers on the
--- table's own path (/v1/node/power). Not listed, CLI only: board save,
+-- table's own path (/api/v1/node/power). Not listed, CLI only: board save,
 -- flush, restore, sync, metrics (GET /metrics is the API's); inventory up (= refresh); aliases of a table
 -- (M.commands.ALIASES: img); image ls (= list); image alone (= list,
--- the CLI's DEFAULT: the API has /v1/image/list only).
+-- the CLI's DEFAULT: the API has /api/v1/image/list only).
 local GET_STATUS = { method = "GET", call = "status" }
 node.API = { status = GET_STATUS }
 power.API = {

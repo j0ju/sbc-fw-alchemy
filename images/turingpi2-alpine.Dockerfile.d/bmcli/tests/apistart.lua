@@ -105,16 +105,16 @@ local port = 20000 + (unistd.getpid() % 20000)
 local env = "BMCLI_API_TOKENS=" .. tokens .. " BMCLI_API_LISTEN='unix:" .. sock .. " 127.0.0.1:" .. port .. "'"
 local pid, errf = start("loglevel info", env)
 check(wait_for(function() return exists(sock) end), "default socket created in BMCLI_RUN_DIR")
-local st, a = unix_get("/v1/node/power?nodes=1")
+local st, a = unix_get("/api/v1/node/power?nodes=1")
 check(st == 200 and a.result.nodes[1] == 1, "unix: GET without login")
-st = tcp(port, "GET", "/v1/node")
+st = tcp(port, "GET", "/api/v1/node")
 check(st == 401, "tcp: 401 without login")
-st, a = tcp(port, "GET", "/v1/node/power?nodes=2", { authorization = "Bearer tok-apistart-1" })
+st, a = tcp(port, "GET", "/api/v1/node/power?nodes=2", { authorization = "Bearer tok-apistart-1" })
 check(st == 200 and a.result.nodes[1] == 2, "tcp: static token in scope")
-st = tcp(port, "POST", "/v1/node/power/on", { authorization = "Bearer tok-apistart-1",
+st = tcp(port, "POST", "/api/v1/node/power/on", { authorization = "Bearer tok-apistart-1",
   ["content-type"] = "application/json" }, '{"nodes":[4]}')
 check(st == 200, "tcp: POST power on 4")
-tcp(port, "POST", "/v1/node/power/off", { authorization = "Bearer tok-apistart-1",
+tcp(port, "POST", "/api/v1/node/power/off", { authorization = "Bearer tok-apistart-1",
   ["content-type"] = "application/json" }, '{"nodes":[4]}')
 -- the local token: in BMCLI_RUN_DIR (the tests), 0600, full access from
 -- 127.0.0.1
@@ -123,7 +123,7 @@ local ltok = read(ltf):match("^(%x+)\n$")
 check(ltok and #ltok == 64, "local token written at start")
 local lmode = require("posix.sys.stat").stat(ltf)
 check(lmode and (lmode.st_mode & tonumber("777", 8)) == tonumber("600", 8), "local token: mode 0600")
-st, a = tcp(port, "GET", "/v1/board", { authorization = "Bearer " .. (ltok or "-") })
+st, a = tcp(port, "GET", "/api/v1/board", { authorization = "Bearer " .. (ltok or "-") })
 check(st == 200, "tcp from 127.0.0.1: the local token, full access (got " .. tostring(st) .. ")")
 
 -- a second server on the same socket is refused
@@ -136,9 +136,9 @@ check(not exists(sock), "socket removed on SIGTERM")
 check(not exists(ltf), "local token removed on SIGTERM")
 local log = read(errf)
 check(log:find("N: api: serving unix:", 1, true) and log:find("N: api: stopped", 1, true), "start and stop logged")
-check(log:find("I: unix GET /v1/node/power?nodes=1 200 unix", 1, true), "access line, unix")
-check(log:find("GET /v1/node 401 -", 1, true) and log:find("200 ops", 1, true), "access lines, tcp users")
-check(log:find("GET /v1/board 200 local", 1, true), "access line, the local token's user")
+check(log:find("I: unix GET /api/v1/node/power?nodes=1 200 unix", 1, true), "access line, unix")
+check(log:find("GET /api/v1/node 401 -", 1, true) and log:find("200 ops", 1, true), "access lines, tcp users")
+check(log:find("GET /api/v1/board 200 local", 1, true), "access line, the local token's user")
 check(not log:find(ltok or "-", 1, true), "the local token is not logged")
 check(log:find("N: power: node4 off -> on", 1, true), "events in the server log")
 
@@ -148,7 +148,7 @@ assert(socket.bind(s, { family = socket.AF_UNIX, path = sock }))
 unistd.close(s)
 check(exists(sock), "stale socket prepared")
 pid, errf = start("listen unix:" .. sock)
-check(wait_for(function() return unix_get("/v1") == 200 end), "server up over a stale socket")
+check(wait_for(function() return unix_get("/api/v1") == 200 end), "server up over a stale socket")
 check(read(errf):find("W: api: removed the stale socket", 1, true), "stale socket warned")
 local ltok2 = read(ltf):match("^(%x+)\n$")
 check(ltok2 and ltok2 ~= ltok, "a new local token at the next start")
@@ -165,7 +165,7 @@ os.remove(sock)
 local lport = port + 1
 local lenv = string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_CONN=1 BMCLI_API_MAX_FAIL=2", tokens)
 pid, errf = start(string.format("nosync listen 127.0.0.1:%d", lport), lenv)
-check(wait_for(function() return tcp(lport, "GET", "/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+check(wait_for(function() return tcp(lport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
   "limits: server up")
 -- an idle connection holds the one request slot (until its 10 s timeout);
 -- first the request process of the last check ends
@@ -173,18 +173,18 @@ os.execute("sleep 0.3")
 local idle = assert(socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0))
 assert(socket.connect(idle, { family = socket.AF_INET, addr = "127.0.0.1", port = lport }))
 os.execute("sleep 0.3")
-local st503 = tcp(lport, "GET", "/v1", { authorization = "Bearer tok-apistart-1" })
+local st503 = tcp(lport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" })
 check(st503 == 503, "limits: max_conn reached: 503 at once (got " .. tostring(st503) .. ")")
 unistd.close(idle)
-check(wait_for(function() return tcp(lport, "GET", "/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+check(wait_for(function() return tcp(lport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
   "limits: the slot free again: 200")
 -- max_conn is 1: after each answer the request process needs a moment to end
 os.execute("sleep 0.3")
-check(tcp(lport, "GET", "/v1/node", { authorization = "Bearer wrong-1" }) == 401, "limits: wrong token 401")
+check(tcp(lport, "GET", "/api/v1/node", { authorization = "Bearer wrong-1" }) == 401, "limits: wrong token 401")
 os.execute("sleep 0.3")
-check(tcp(lport, "GET", "/v1/node", { authorization = "Bearer wrong-2" }) == 401, "limits: wrong token 401 again")
+check(tcp(lport, "GET", "/api/v1/node", { authorization = "Bearer wrong-2" }) == 401, "limits: wrong token 401 again")
 os.execute("sleep 0.3")
-local st429, a429 = tcp(lport, "GET", "/v1/node", { authorization = "Bearer tok-apistart-1" })
+local st429, a429 = tcp(lport, "GET", "/api/v1/node", { authorization = "Bearer tok-apistart-1" })
 check(st429 == 429 and a429 and a429.error.kind == "busy", "limits: max_fail reached: 429, a good token too")
 stop(pid)
 log = read(errf)

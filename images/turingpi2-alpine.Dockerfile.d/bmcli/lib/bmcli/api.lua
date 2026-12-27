@@ -26,7 +26,7 @@ api.STATUS = { usage = 400, unsupported = 422, busy = 409, state = 409, notfound
 --- routes ---
 
 -- { [path] = { path, method, call, req, seconds, fields } } from the API
--- marks of the command tables, under /v1; "status" also on the table's
+-- marks of the command tables, under /api/v1; "status" also on the table's
 -- path; tables named in ALIASES skipped
 function api.routes(commands)
   local routes = {}
@@ -47,7 +47,7 @@ function api.routes(commands)
       end
     end
   end
-  walk(commands, "/v1")
+  walk(commands, "/api/v1")
   return routes
 end
 
@@ -150,7 +150,7 @@ local function fail(status, kind, msg, extra)
   return answer(status, { ok = false, error = e })
 end
 
--- GET /v1: the routes and the board's limits
+-- GET /api/v1: the routes and the board's limits
 local function describe(env)
   local ctx, cerr = env.context({})
   if not ctx then return fail(500, "failed", cerr and cerr.errmsg or "no context") end
@@ -170,7 +170,8 @@ local function describe(env)
   } })
 end
 
-local function truthy(v) return v == true or v == "1" or v == "true" or v == "yes" end
+-- a JSON 1 decodes as 1.0 (cjson): numbers compare by value
+local function truthy(v) return v == true or v == 1 or v == "1" or v == "true" or v == "yes" end
 
 -- the state is the server's: problems saving it go to the server's log
 -- (env.log: stderr or syslog), not into the answer's log; the result keeps
@@ -220,7 +221,7 @@ function api.handle(req, env)
   if not cjson_ok then return 500, { ["content-type"] = "text/plain" }, "lua5.4-cjson is missing\n" end
   local path = req.path:gsub("/+$", "")
   if env.auth then
-    if path == "/v1/login" then
+    if path == "/api/v1/login" then
       if req.method ~= "POST" then return fail(405, "usage", "use POST") end
       local params, st, h, b = fields(req, true)
       if not params then return st, h, b end
@@ -234,7 +235,7 @@ function api.handle(req, env)
       for k, v in pairs(hdr or {}) do h[k] = v end
       return s, h, b
     end
-    if path == "/v1/logout" then
+    if path == "/api/v1/logout" then
       if req.method ~= "POST" then return fail(405, "usage", "use POST") end
       local params, st2, h2, b2 = fields(req, true)
       if not params then return st2, h2, b2 end
@@ -242,7 +243,7 @@ function api.handle(req, env)
       return answer(s2, obj, hdr2)
     end
   end
-  if path == "/v1" then
+  if path == "/api/v1" then
     if req.method ~= "GET" then return fail(405, "usage", "use GET", nil) end
     return describe(env)
   end

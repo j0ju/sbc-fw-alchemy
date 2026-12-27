@@ -73,7 +73,7 @@ end
 M.undo = undo
 
 -- the route of an action call with fixed fields matching req: the
--- shortest path (status: /v1/node)
+-- shortest path (status: /api/v1/node)
 local function find_route(routes, call, req)
   local best, bpath
   for path, r in pairs(routes) do

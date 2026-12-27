@@ -505,7 +505,7 @@ also `tgz`, `txz`, `tzst`, `tbz`/`tbz2`). Other files are left out. A
 marked `(shadowed)`. NAME is the path in the SBC dir (`test/try.usbboot.bin`);
 `-v` (before `image` or after `list`) adds the full path. None there:
 `no images found in /mmc` (`/mmc/SBC` with `sbc`). In the REST API as
-`GET /v1/image/list` (`API.md`; `image` alone is CLI only), where SBC and KIND are exact (`RK1`, not `rk1`).
+`GET /api/v1/image/list` (`API.md`; `image` alone is CLI only), where SBC and KIND are exact (`RK1`, not `rk1`).
 Not there yet: adding (uploading) and removing images.
 
 ```
@@ -831,16 +831,16 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
   passwords or tokens). In stderr mode the changes also go to syslog, as
   with the CLI.
 - Login over TCP (the unix socket needs none). Every request but
-  `/v1/login` needs one of:
+  `/api/v1/login` needs one of:
   - Basic auth (`curl -u user`): user and password checked by PAM
     (service `bmcli-api`, `/etc/pam.d/bmcli-api`, `pam_unix`) through
     `/opt/bmcli/libexec/bmcli-checkpassword-pam`; full access. A wrong
     password costs ~3 s.
-  - A session: `POST /v1/login` with `{"user":..,"password":..}` (PAM as
+  - A session: `POST /api/v1/login` with `{"user":..,"password":..}` (PAM as
     above) answers a token and sets the cookie `bmcli_session` (HttpOnly,
     SameSite=Strict, Secure with `api_cookie_secure=yes`); send the cookie
     or `Authorization: Bearer TOKEN`. Expires after 30 min idle, 12 h at
-    most; `POST /v1/logout` ends it. A session also ends as soon as the
+    most; `POST /api/v1/logout` ends it. A session also ends as soon as the
     user's `/etc/shadow` entry changes: a new password, `passwd -l`,
     `userdel`, or its expiry date passing (the session file keeps a hash
     of the password field and the expiry date, checked on every use).
@@ -851,8 +851,8 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
   - A static token (`Authorization: Bearer TOKEN`) from
     `/etc/bmcli/static.token.db` (0600 root, edited by hand, lines
     `user:token:scopes`, `#` comments; scopes comma separated): only the
-    paths below its scopes (`node` = `/v1/node` and below, `board`,
-    `image`, `metrics` = `/metrics`, `*` all; `/v1`, the route list, always), 403
+    paths below its scopes (`node` = `/api/v1/node` and below, `board`,
+    `image`, `metrics` = `/metrics`, `*` all; `/api/v1`, the route list, always), 403
     for the others.
 - Limits over TCP (the unix socket has none): at most `api_max_conn=`
   (16) requests at once, more get 503 at once; an address with
@@ -867,10 +867,10 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
   GROUP` first) and give root no well known password.
 
 ```
-# curl -s --unix-socket /run/bmcli/api.sock http://bmc/v1/node/power?nodes=3
+# curl -s --unix-socket /run/bmcli/api.sock http://bmc/api/v1/node/power?nodes=3
 # curl -s --unix-socket /run/bmcli/api.sock -H Content-Type:application/json \
-    -d '{"nodes":[3]}' http://bmc/v1/node/power/on
-# curl -s -u admin http://tp24:8080/v1/board
+    -d '{"nodes":[3]}' http://bmc/api/v1/node/power/on
+# curl -s -u admin http://tp24:8080/api/v1/board
 ```
 
 A local `bmcli` goes through the server when one answers on
@@ -896,7 +896,7 @@ terminal, else JSON, `-y` YAML: `{"families": [{"name", "type", "help",
 `metrics` (eg. `prometheus:TOKEN:metrics` in `/etc/bmcli/static.token.db`,
 `authorization: { credentials: TOKEN }` in the scrape config).
 
-Routes: `GET /v1` lists them. Answers: `{"ok", "result", "log", "error":
+Routes: `GET /api/v1` lists them. Answers: `{"ok", "result", "log", "error":
 {"kind", "message"}}`; error kinds as HTTP status: usage 400, unauthorized
 401, forbidden 403, notfound 404, busy/state 409, unsupported 422 (eg. msd
 of two nodes on v2.4), failed 500. `dry=1` (query or body) is a dry run.
