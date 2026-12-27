@@ -1,0 +1,407 @@
+From: BolverBlitz <bolverblitz@ebg.pw>
+Subject: [PATCH] net: dsa: rtl8365mb: add Turing Pi 2 port QoS and octet sampling
+
+Expose capped ingress and egress rates, per-port priority, and fast octet
+samples on the Turing Pi 2 with the RTL8370MB-CG. Save the original masked
+registers before each policy trial and restore them after 120 seconds
+unless userspace confirms the trial.
+
+Signed-off-by: BolverBlitz <bolverblitz@ebg.pw>
+---
+diff --git a/drivers/net/dsa/realtek/rtl8365mb_main.c b/drivers/net/dsa/realtek/rtl8365mb_main.c
+--- a/drivers/net/dsa/realtek/rtl8365mb_main.c
++++ b/drivers/net/dsa/realtek/rtl8365mb_main.c
+@@ -749,6 +749,7 @@
+  * Private data for this driver.
+  */
+ struct rtl8365mb {
++	struct tp2_state *tp2;
+ 	struct realtek_priv *priv;
+ 	int irq;
+ 	const struct rtl8365mb_chip_info *chip_info;
+@@ -2095,6 +2096,8 @@
+ 	spin_unlock(&p->stats_lock);
+ }
+ 
++#include "rtl8370mb_tp2.h"
++
+ static void rtl8365mb_stats_setup(struct realtek_priv *priv)
+ {
+ 	struct rtl8365mb *mb = priv->chip_data;
+@@ -2691,6 +2694,7 @@
+ 
+ 	/* Start statistics counter polling */
+ 	rtl8365mb_stats_setup(priv);
++	tp2_setup(priv);
+ 
+ 	/* Without it, VLANs added after the bond joined stay off ge0/ge1. */
+ 	ret = rtl8365mb_lag_vlan_sync_register(priv);
+@@ -2712,6 +2716,7 @@
+ 	struct realtek_priv *priv = ds->priv;
+ 
+ 	rtl8365mb_lag_vlan_sync_unregister(priv);
++	tp2_teardown(priv);
+ 	rtl8365mb_stats_teardown(priv);
+ 	rtl8365mb_irq_teardown(priv);
+ }
+diff --git a/drivers/net/dsa/realtek/rtl8370mb_tp2.h b/drivers/net/dsa/realtek/rtl8370mb_tp2.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/net/dsa/realtek/rtl8370mb_tp2.h
+@@ -0,0 +1,356 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Optional Turing Pi 2 RTL8370MB-CG port policy. Included by rtl8365mb_main.c.
++ * Only touch the six front ports. Never reinitialize the switch or its PHYs.
++ */
++#include <linux/random.h>
++#include <linux/of.h>
++
++static const u8 tp2_port[] = { 0, 1, 2, 3, 5, 6 };
++static const char * const tp2_label[] = {
++	"node1", "node2", "node3", "node4", "ge0", "ge1"
++};
++#define TP2_N ARRAY_SIZE(tp2_port)
++
++struct tp2_policy {
++	u32 in, out, prio;
++};
++
++struct tp2_field {
++	u16 reg, mask, original, before, target;
++};
++
++struct tp2_state {
++	struct mutex lock;
++	struct delayed_work timeout;
++	struct regmap *map;
++	struct tp2_policy saved[TP2_N], active[TP2_N];
++	struct tp2_field fields[64];
++	unsigned int count;
++	unsigned long deadline;
++	u32 id;
++	bool fault;
++};
++
++/* The snapshot is taken before the first change. Masked writes preserve
++ * unrelated bits and a zero policy restores the original silicon settings.
++ */
++static void tp2_field(struct tp2_state *q, u16 reg, u16 mask, u16 value,
++		      bool use_original)
++{
++	struct tp2_field *f = &q->fields[q->count++];
++
++	f->reg = reg;
++	f->mask = mask;
++	f->target = use_original ? f->original : value & mask;
++}
++
++static void tp2_plan(struct tp2_state *q, const struct tp2_policy *p)
++{
++	int i;
++	bool classify = false;
++
++	q->count = 0;
++	for (i = 0; i < TP2_N; i++)
++		classify |= p[i].prio != 0;
++
++	/* Dedicate decision table 1 to port priority. Select eight queues
++	 * with identity mappings, queue 7 highest. Strict scheduling is
++	 * enabled only while a nonzero port priority has been requested.
++	 */
++	tp2_field(q, 0x0885, 0xffff, 1, !classify);
++	for (i = 1; i < 4; i++)
++		tp2_field(q, 0x0885 + i, 0xffff, 0, !classify);
++	tp2_field(q, 0x0912, 0x7777, 0x3210, !classify);
++	tp2_field(q, 0x0913, 0x7777, 0x7654, !classify);
++
++	for (i = 0; i < TP2_N; i++) {
++		u16 n = tp2_port[i], shift = (n % 4) * 4;
++		u16 rx = 0x000f + n * 32, tx = 0x038c + n * 2;
++		u32 in = p[i].in / 8, out = p[i].out / 8;
++
++		/* Input excess is dropped, not propagated as port-wide PAUSE. */
++		tp2_field(q, rx - 1, BIT(11), 0, !in);
++		tp2_field(q, rx, 0xffff, in, !in);
++		tp2_field(q, rx + 1, 7, in >> 16, !in);
++		tp2_field(q, tx, 0xffff, out, !out);
++		tp2_field(q, tx + 1, n == 6 ? 7 : 1, out >> 16, !out);
++		tp2_field(q, 0x0877 + n / 4, 7 << shift,
++			  p[i].prio << shift, !classify);
++		tp2_field(q, 0x0900 + n / 4, 7 << shift, 0, !classify);
++		tp2_field(q, 0x0302 + n / 2, 0xff << ((n % 2) * 8), 0,
++			  !classify);
++	}
++	tp2_field(q, 0x0889, 0x6f, 0x6f, !classify);
++	BUILD_BUG_ON(7 + 8 * TP2_N > ARRAY_SIZE(q->fields));
++}
++
++static int tp2_put(struct tp2_state *q, struct tp2_field *f, u16 target)
++{
++	unsigned int v;
++	int err;
++
++	err = regmap_update_bits(q->map, f->reg, f->mask, target);
++	if (err)
++		return err;
++	err = regmap_read(q->map, f->reg, &v);
++	if (err)
++		return err;
++	return (v & f->mask) == target ? 0 : -EIO;
++}
++
++static int tp2_undo(struct tp2_state *q)
++{
++	int i, err = 0;
++
++	for (i = q->count - 1; i >= 0; i--) {
++		struct tp2_field *f = &q->fields[i];
++
++		if (f->target != f->before && tp2_put(q, f, f->before))
++			err = -EIO;
++	}
++	q->fault = !!err;
++	if (!err) {
++		memcpy(q->active, q->saved, sizeof(q->saved));
++		q->id = 0;
++	} else {
++		/* Keep the snapshot and retry after a transient SMI fault. */
++		q->deadline = jiffies + HZ;
++		mod_delayed_work(system_wq, &q->timeout, HZ);
++	}
++	return err;
++}
++
++static int tp2_apply(struct tp2_state *q, const struct tp2_policy *p)
++{
++	unsigned int i, v;
++	int err;
++
++	if (q->id || q->fault)
++		return -EBUSY;
++	tp2_plan(q, p);
++	for (i = 0; i < q->count; i++) {
++		struct tp2_field *f = &q->fields[i];
++
++		err = regmap_read(q->map, f->reg, &v);
++		if (err)
++			return err;
++		f->before = v & f->mask;
++	}
++	memcpy(q->saved, q->active, sizeof(q->saved));
++	q->id = get_random_u32() ?: 1;
++	for (i = 0; i < q->count; i++) {
++		struct tp2_field *f = &q->fields[i];
++
++		if (f->target == f->before)
++			continue;
++		err = tp2_put(q, f, f->target);
++		if (err) {
++			q->count = i + 1;
++			tp2_undo(q);
++			return err;
++		}
++	}
++	memcpy(q->active, p, sizeof(q->active));
++	q->deadline = jiffies + 120 * HZ;
++	mod_delayed_work(system_wq, &q->timeout, 120 * HZ);
++	return 0;
++}
++
++static void tp2_expire(struct work_struct *work)
++{
++	struct tp2_state *q = container_of(to_delayed_work(work),
++					   struct tp2_state, timeout);
++
++	mutex_lock(&q->lock);
++	if (q->id && time_after_eq(jiffies, q->deadline))
++		tp2_undo(q);
++	mutex_unlock(&q->lock);
++}
++
++static int tp2_parse(char *text, struct tp2_policy *p)
++{
++	unsigned int i, j;
++
++	for (i = 0; i < TP2_N; i++) {
++		char *line = strsep(&text, "\n");
++		u32 *values[] = { &p[i].in, &p[i].out, &p[i].prio };
++
++		if (!line || strcmp(strsep(&line, " "), tp2_label[i]))
++			return -EINVAL;
++		for (j = 0; j < 3; j++) {
++			char *word = strsep(&line, " ");
++
++			if (!word || kstrtou32(word, 10, values[j]))
++				return -EINVAL;
++		}
++		if (line || p[i].in > 1000000 || p[i].out > 1000000 ||
++		    p[i].in % 8 || p[i].out % 8 || p[i].prio > 7)
++			return -EINVAL;
++	}
++	return text && *text ? -EINVAL : 0;
++}
++
++static struct rtl8365mb *tp2_mb(struct device *dev)
++{
++	struct realtek_priv *priv = dev_get_drvdata(dev);
++
++	return priv ? priv->chip_data : NULL;
++}
++
++static ssize_t tp2_qos_show(struct device *dev, struct device_attribute *attr,
++			    char *buf)
++{
++	struct rtl8365mb *mb = tp2_mb(dev);
++	struct tp2_state *q = mb ? mb->tp2 : NULL;
++	int i, len;
++
++	if (!q)
++		return -ENODEV;
++	mutex_lock(&q->lock);
++	if (q->fault) {
++		len = -EIO;
++		goto out;
++	}
++	if (q->id) {
++		unsigned long now = jiffies;
++		unsigned long left = time_before(now, q->deadline) ?
++			q->deadline - now : 0;
++
++		len = sysfs_emit(buf, "pending %lu %u\n", DIV_ROUND_UP(left, HZ), q->id);
++	} else {
++		len = sysfs_emit(buf, "idle\n");
++	}
++	for (i = 0; i < TP2_N; i++) {
++		struct tp2_policy *p = &q->active[i];
++
++		len += sysfs_emit_at(buf, len, "%s %u %u %u\n",
++				     tp2_label[i], p->in, p->out, p->prio);
++	}
++out:
++	mutex_unlock(&q->lock);
++	return len;
++}
++
++static ssize_t tp2_qos_store(struct device *dev, struct device_attribute *attr,
++			     const char *buf, size_t count)
++{
++	struct rtl8365mb *mb = tp2_mb(dev);
++	struct tp2_state *q = mb ? mb->tp2 : NULL;
++	struct tp2_policy next[TP2_N];
++	char text[256];
++	int err;
++	u32 id;
++
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
++	if (!q)
++		return -ENODEV;
++	if (!count || count >= sizeof(text) || memchr(buf, 0, count))
++		return -EINVAL;
++	memcpy(text, buf, count);
++	text[count] = 0;
++	mutex_lock(&q->lock);
++	if (!strncmp(text, "confirm ", 8) || !strncmp(text, "revert ", 7)) {
++		bool confirm = text[0] == 'c';
++
++		err = -ESTALE;
++		if (kstrtou32(text + (confirm ? 8 : 7), 10, &id) ||
++		    !id || q->id != id || q->fault ||
++		    time_after_eq(jiffies, q->deadline))
++			goto out;
++		cancel_delayed_work(&q->timeout);
++		if (confirm) {
++			q->id = 0;
++			err = 0;
++		} else {
++			err = tp2_undo(q);
++		}
++	} else {
++		err = tp2_parse(text, next);
++		if (!err)
++			err = tp2_apply(q, next);
++	}
++out:
++	mutex_unlock(&q->lock);
++	return err ? err : count;
++}
++static DEVICE_ATTR_ADMIN_RW(tp2_qos);
++
++/* One read per sampler tick. Don't rescan the entire MIB or mix raw
++ * octets (including FCS) with Linux's FCS-adjusted cumulative totals. */
++static ssize_t tp2_octets_show(struct device *dev, struct device_attribute *attr,
++			       char *buf)
++{
++	struct rtl8365mb *mb = tp2_mb(dev);
++	const struct rtl8365mb_mib_counter *rx, *tx;
++	int i, err, len = 0;
++
++	if (!mb || !mb->tp2)
++		return -ENODEV;
++	rx = &rtl8365mb_mib_counters[RTL8365MB_MIB_ifInOctets];
++	tx = &rtl8365mb_mib_counters[RTL8365MB_MIB_ifOutOctets];
++	for (i = 0; i < TP2_N; i++) {
++		u64 in, out, when;
++
++		mutex_lock(&mb->mib_lock);
++		err = rtl8365mb_mib_counter_read(mb->priv, tp2_port[i],
++						 rx->offset, rx->length, &in);
++		if (!err)
++			err = rtl8365mb_mib_counter_read(mb->priv, tp2_port[i],
++							 tx->offset, tx->length, &out);
++		when = ktime_get_ns();
++		mutex_unlock(&mb->mib_lock);
++		if (err)
++			return err;
++		len += sysfs_emit_at(buf, len, "%s %llu %llu %llu\n",
++				     tp2_label[i], when, in, out);
++	}
++	return len;
++}
++static DEVICE_ATTR_ADMIN_RO(tp2_octets);
++
++static void tp2_setup(struct realtek_priv *priv)
++{
++	struct rtl8365mb *mb = priv->chip_data;
++	struct tp2_state *q;
++	unsigned int i, v;
++
++	if (!of_machine_is_compatible("turing,pi2") ||
++	    mb->chip_info->chip_id != 0x6368 || mb->chip_info->chip_ver != 0x10)
++		return;
++	q = devm_kzalloc(priv->dev, sizeof(*q), GFP_KERNEL);
++	if (!q)
++		return;
++	q->map = priv->map;
++	mutex_init(&q->lock);
++	INIT_DELAYED_WORK(&q->timeout, tp2_expire);
++	tp2_plan(q, q->active);
++	for (i = 0; i < q->count; i++) {
++		struct tp2_field *f = &q->fields[i];
++
++		if (regmap_read(q->map, f->reg, &v)) {
++			dev_warn(priv->dev, "QoS snapshot failed at %#x\n", f->reg);
++			return;
++		}
++		f->original = v & f->mask;
++	}
++	mb->tp2 = q;
++	if (device_create_file(priv->dev, &dev_attr_tp2_octets))
++		dev_warn(priv->dev, "Fast MIB sampling unavailable\n");
++	if (device_create_file(priv->dev, &dev_attr_tp2_qos))
++		dev_warn(priv->dev, "QoS unavailable\n");
++}
++
++static void tp2_teardown(struct realtek_priv *priv)
++{
++	struct rtl8365mb *mb = priv->chip_data;
++
++	if (!mb->tp2)
++		return;
++	device_remove_file(priv->dev, &dev_attr_tp2_qos);
++	device_remove_file(priv->dev, &dev_attr_tp2_octets);
++	disable_delayed_work_sync(&mb->tp2->timeout);
++	if (mb->tp2->id)
++		tp2_undo(mb->tp2);
++	mb->tp2 = NULL;
++}

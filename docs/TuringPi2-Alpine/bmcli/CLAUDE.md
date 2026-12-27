@@ -950,8 +950,10 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
     `mib_lock`). Not wanted: `tp2_qos` (per port in/out rate registers,
     priority, ingress excess dropped instead of PAUSE, its own 120 s
     try/confirm) and the init script `S93tp2qos`. Never write `tp2_qos`
-    from bmcli; better carry 0020 without the QoS part (0021 needs its
-    header and setup hooks, so split it rather than drop it).
+    from bmcli. DONE (user, 12/2026: the patches complete, the QoS not
+    configured in userland yet): both in
+    `images/turingpi2-buildroot.Workspace.d/patches/linux/` unchanged,
+    without `S93tp2qos`; they apply on 6.18.71 after net-dsa 0019.
   - `net-dsa/0021-...-active-backup-offload.patch`: `.port_lag_join|
     change|leave` -> `rtl8365mb_ab_*`; a LAG with tx_type ACTIVEBACKUP
     offloaded by the MSTI 0 gate of the backup port (the active port by

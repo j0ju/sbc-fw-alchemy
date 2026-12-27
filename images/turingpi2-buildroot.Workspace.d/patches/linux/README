@@ -6,3 +6,14 @@ is applied twice and the kernel (and linux-headers) patch step fails.
 Upstreamed:
   0001-net-dsa-realtek-smi-use-a-mutex-for-the-SMI-command-lock.patch
     BMC-Firmware 44f2abc0, tp2/tpi-smi-mux/0004-*
+
+Not upstream yet:
+  0020-net-dsa-rtl8365mb-add-TP2-port-QoS-and-octet-sampling.patch
+  0021-net-dsa-rtl8365mb-active-backup-offload.patch
+    excavador-turing/BMC-Firmware PR 270 (open), head c0a86c4, its
+    net-dsa/0020 and 0021 unchanged; on top of net-dsa 0001-0019 (0021
+    needs 0014-0016 and 0020). Taken for the octet counters (sysfs
+    tp2_octets) and the active-backup bond offload (tp2_active_backup).
+    The QoS of 0020 (sysfs tp2_qos) is in the kernel but not configured:
+    the PR's init script S93tp2qos (/etc/tp2/qos.conf) is not in the image.
+    Drop both once the BMC-Firmware revision in prepare.sh carries them.
