@@ -884,6 +884,16 @@ function A.board_save(ctx)
     local r, e = ctx.ops:save(nil, { force = true })
     if not r then return nil, e end
     local res = { skipped = r.skipped, path = r.path, flushed = r.flushed }
+    -- the ifupdown-ng files of the switch (ifaces.lua), if it can be read;
+    -- a file that cannot be written (read-only /etc) is a warning
+    if ctx.ops.hal.net_show then
+      local live, le = net.live(ctx.ops)
+      if live then
+        res.ifaces = require("bmcli.ifaces").write(ctx.ops, state.load_saved(ctx.ops.hal) or {}, live)
+      else
+        res.ifaces = { error = le }
+      end
+    end
     if r.flush_err then return res, r.flush_err end
     return res
   end)

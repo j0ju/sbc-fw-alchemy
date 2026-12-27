@@ -34,6 +34,7 @@ export BMCLI_STATE_DEFAULT="$tmp/etc/bmcli/state"
 export BMCLI_STATE_CACHE="$tmp/run/cache/bmcli/state"
 export BMCLI_RUN_DIR="$tmp/run/bmcli"
 export BMCLI_CONF="$tmp/bmcli.conf"
+export BMCLI_IFACES_DIR="$tmp/etc/network/interfaces.d"
 unset BMCLI_AUTOSAVE BMCLI_STAGGER_MS BMCLI_STATE_FLUSH_S
 
 passed=0
@@ -2050,6 +2051,58 @@ node power off all'
   if [ -e "$BMCLI_RUN_DIR/network.pending" ]; then fail "pending file left"; else ok; fi
   if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
   mock file /mock/net_fail ""
+  rm -f "$BMCLI_RUN_DIR/network.pending"
+
+  #--- board save: the ifupdown-ng files of the switch (ifaces.lua)
+  fresh "$BMCLI_BOARD"
+  rm -f "$BMCLI_RUN_DIR/network.pending"
+  seed="$tests_dir/../../273_seed_config.sh.d/etc/network/interfaces.d"
+  run 0 board save
+  expect "network config written to $BMCLI_IFACES_DIR: node1 node2 node3 node4 ge0 ge1 bond0 sw0"
+  # the image's files are what a save of the default writes
+  for f in node1 node2 node3 node4 ge0 ge1 bond0 sw0; do
+    current="board save: $f as the image's seed file"
+    if cmp -s "$seed/$f" "$BMCLI_IFACES_DIR/$f"; then ok; else diff "$seed/$f" "$BMCLI_IFACES_DIR/$f" > "$tmp/out"; fail "differs"; fi
+  done
+  run 0 board save
+  expect "network config in $BMCLI_IFACES_DIR (unchanged)"
+  run 0 node vlan set pvid none 10,20-21 2
+  run 0 board network set mode bond bond balance-xor
+  run 0 board network confirm
+  run 0 board network vlan add 30 bond0
+  run 0 board network confirm
+  run 0 board save
+  expect "network config written to $BMCLI_IFACES_DIR: node2 ge0 ge1 bond0 sw0"
+  expect_file "$BMCLI_IFACES_DIR/node2" "    bridge-vids 10 20 21"
+  if grep -q "bridge-pvid" "$BMCLI_IFACES_DIR/node2"; then fail "node2 has a PVID"; else ok; fi
+  expect_file "$BMCLI_IFACES_DIR/sw0" "    bridge-ports node1 node2 node3 node4 bond0"
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-members ge0 ge1"
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-mode balance-xor"
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-xmit-hash-policy layer2+3"
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-miimon 100"
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bridge-pvid 4094"
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bridge-vids 30"
+  if grep -q "bond-lacp-rate" "$BMCLI_IFACES_DIR/bond0"; then fail "lacp rate without 802.3ad"; else ok; fi
+  expect_file "$BMCLI_IFACES_DIR/ge0" "  # a member of bond0 (bond mode), its VLANs are bond0's"
+  run 0 board network set bond 802.3ad lacp fast
+  run 0 board network confirm
+  run 0 board save
+  expect_file "$BMCLI_IFACES_DIR/bond0" "    bond-lacp-rate fast"
+  # not writable (a read-only /etc): a warning, the state saved
+  chmod 555 "$BMCLI_IFACES_DIR"
+  rm -f "$BMCLI_IFACES_DIR/node3"
+  run 0 node vlan add 9 3
+  if [ "$(id -u)" -ne 0 ]; then
+    run 0 board save
+    expect "W: network config not written to $BMCLI_IFACES_DIR: "
+    expect "saved to "
+  fi
+  chmod 755 "$BMCLI_IFACES_DIR"
+  run 0 board save
+  expect "network config written to $BMCLI_IFACES_DIR: node3"
+  mock clear
+  run 0 -n board save
+  expect_changes 0
   rm -f "$BMCLI_RUN_DIR/network.pending"
 
   #--- node serial: the console speed of the nodes (/dev/ttyS1..4), stored

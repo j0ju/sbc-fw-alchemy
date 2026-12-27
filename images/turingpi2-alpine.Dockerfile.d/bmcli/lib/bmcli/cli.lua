@@ -168,7 +168,11 @@ local USAGE_BOARD = [[
                               inventory (bmcli alone does this too; help,
                               -h, --help, -: this help)
   board save                  save current state to $BMCLI_STATE
-                              (default /var/lib/bmcli/state)
+                              (default /var/lib/bmcli/state), the VLANs and
+                              the network mode also to the ifupdown-ng files
+                              ($BMCLI_IFACES_DIR, default
+                              /etc/network/interfaces.d: node1..4, ge0, ge1,
+                              bond0, sw0), if writable
   board flush                 copy the cached state ($BMCLI_STATE_CACHE,
                               default /run/cache/bmcli/state) to $BMCLI_STATE
                               if it differs; changes go to the cache and are
@@ -1389,8 +1393,20 @@ function boardcmd.save(argv, i, ctx)
   local res, e = ctx.actions.board_save(ctx)
   if not res then return nil, e end
   for _, s in ipairs(res.skipped) do ctx.log:warning("not saved, undefined state: %s", s) end
+  local fi = res.ifaces
+  if fi and fi.error then
+    ctx.log:warning("%snetwork config not written%s: %s", srv(ctx), fi.dir and (" to " .. fi.dir) or "",
+      fi.error.errmsg or "?")
+  end
   if e then return nil, e end
   out("saved to %s%s", res.path, res.flushed and "" or " (unchanged)")
+  if fi and fi.dir then
+    if #fi.written > 0 then
+      out("network config written to %s: %s", fi.dir, table.concat(fi.written, " "))
+    elseif not fi.error then
+      out("network config in %s (unchanged)", fi.dir)
+    end
+  end
   return true
 end
 

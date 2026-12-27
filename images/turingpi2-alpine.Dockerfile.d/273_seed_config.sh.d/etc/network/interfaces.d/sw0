@@ -1,25 +1,21 @@
+# written by bmcli board save (bmcli node vlan, board network), changes here are overwritten
 # switch / bridge interface
 auto sw0
 iface sw0
-  # MUST not add eth0 here
+  # MUST not add eth0 here; the uplinks: bmcli board network
     bridge-ports node1 node2 node3 node4 ge0 ge1
   # enable VLAN awareness
     bridge-vlan-aware yes
   # no IP addresses on this interface
     force-no-l3-address yes
-  # configure default VLAN
-  #  * egress traffic is untagged
-  #  * ingress untagged traffic is put to into VLAN1
-  # allow untagged frames
+  # no default VLAN: a port has only the VLANs of its stanza
     bridge-allow-untagged no
     bridge-default-pvid no
-  # untagged vlans - the mgmt VID needs to be added
-  # mgmt VID is 4094 at the end of the VLAN id range, to vaoid collision with
-  # other VLANs tpycally count from lowest 1
+  # the bridge itself: the mgmt VID (mgmt is VLAN 4094 on sw0)
     bridge-vids 4094
   # enable spanning tree if needed
     bridge-stp off
-  # disable multicast snooping, as it seemas to disrupt IPv6 NDS
+  # disable multicast snooping, as it seems to disrupt IPv6 NDS
     post-up echo 0 > /sys/devices/virtual/net/$IFACE/bridge/multicast_snooping
 
 # vim: ts=2 sw=2 et foldmethod=indent

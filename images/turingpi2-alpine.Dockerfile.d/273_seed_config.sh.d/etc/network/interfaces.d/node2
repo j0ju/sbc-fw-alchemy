@@ -1,7 +1,6 @@
+# written by bmcli board save (bmcli node vlan, board network), changes here are overwritten
+# node port 2, its VLANs: bmcli node vlan
 iface node2
-  # untagged 4094
-  # NOTE: this needs adoption by bmc to configure an untagged VLAN
-  bridge-pvid 4094
-  # tagged VLANS
-  # NOTE: this needs adoption by bmc to configure tagged VLANs
-  bridge-vids # 2 3 5 8 13 21 - currently empty
+    bridge-pvid 4094
+
+# vim: ts=2 sw=2 et foldmethod=indent

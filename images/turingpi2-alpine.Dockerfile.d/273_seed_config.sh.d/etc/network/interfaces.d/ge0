@@ -1,7 +1,8 @@
+# written by bmcli board save (bmcli node vlan, board network), changes here are overwritten
+# uplink port, its VLANs: bmcli board network vlan
 iface ge0
-  # allow untagged frames for eg mgmt
+  # untagged frames for the PVID (eg. mgmt, VID 4094)
     bridge-allow-untagged yes
     bridge-pvid 4094
-  # specify tagged VLANs on port
-  # NOTE: this line need to be adpoted by bmcd for VLAN config
-    bridge-vids # 2 3 5 7 11 13 - currently empty
+
+# vim: ts=2 sw=2 et foldmethod=indent

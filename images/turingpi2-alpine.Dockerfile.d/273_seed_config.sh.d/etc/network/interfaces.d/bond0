@@ -1,0 +1,4 @@
+# written by bmcli board save (bmcli node vlan, board network), changes here are overwritten
+# bridge mode: no bond (bmcli board network set mode bond makes one of ge0 ge1)
+
+# vim: ts=2 sw=2 et foldmethod=indent
