@@ -503,10 +503,13 @@ sub("network", "switch", "Switch", (el) => page(el,
       const link = m.get("bmcd_switch_port_link", { port });
       const speed = m.get("bmcd_switch_port_speed_bits_per_second", { port });
       const rx = m.get("bmcd_switch_port_rx_bytes_total", { port }), tx = m.get("bmcd_switch_port_tx_bytes_total", { port });
+      // the switch's own MIB octets (kernel patch 0020), read at the scrape
+      const orx = m.get("bmcd_switch_port_rx_octets_total", { port }), otx = m.get("bmcd_switch_port_tx_octets_total", { port });
       const l = link !== undefined ? link : v.carrier;
       return card([dot(l ? "on" : ""), port, h("span", { class: "right muted", text: up ? "uplink" : "node" })],
         kv([["link", l === undefined ? "–" : l ? (speed ? speed / 1e6 + " Mb/s" : v.speed ? v.speed + " Mb/s" : "up") : "down"],
           ["rx / tx", rx !== undefined || tx !== undefined ? `${bytes(rx, true)} / ${bytes(tx, true)}` : null],
+          ["switch rx / tx", orx !== undefined || otx !== undefined ? `${bytes(orx, true)} / ${bytes(otx, true)}` : null],
           ["master", v.master], ["PVID", v.active === false ? null : pvidText(v.pvid)],
           ["tagged", v.active === false ? null : vids(v.tagged)]]));
     }));

@@ -1003,11 +1003,18 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
     (bond0 file without hash/lacp), back to bridge. tipi (v2.4, the same
     image) shows the three sysfs files, `tp2_qos` idle; tipi is the link
     between upstream and tp25: no network tests there (user, 12/2026).
-    Open: failover with both uplinks cabled, `tp2_octets` for the
-    uplink/node byte counters (`bmcd_switch_port_*_bytes_total`, GUI
-    Switch page) where the netdev counters are slow or FCS-adjusted (10 s
-    on tipi node4, light traffic: switch in +110 KB / out +89 KB, netdev
-    rx +94 KB / tx +96 KB; check under load).
+    Open: failover with both uplinks cabled (see the bonding TODO).
+  - DONE (12/2026) `tp2_octets` in the metrics:
+    `bmcd_switch_port_{rx,tx}_octets_total{port,kind}` (bmcli only, the
+    `bmcd_` scheme), next to the netdev `..._bytes_total`; rx = ifInOctets
+    = received by the switch on the port (checked on tipi node4: in ~
+    netdev rx_bytes). Read at the scrape (the netdev ones are the
+    driver's poll), FCS included; no file: left out. GUI Switch page:
+    "switch rx / tx". tp25 (12/2026, ~17 min up, light traffic): ge1
+    switch rx 2504100 / tx 49500, netdev rx 1745517 / tx 32932: the
+    switch counts ~1.45x more (FCS alone is 4 bytes a frame: not all of
+    it; the netdev counters may start later or leave frames out). Not
+    explained yet; compare under load.
   - Untested upstream on a board (failover both ways, tagged VLANs,
     LACP, reboot); seen there: an RK1 TX watchdog timeout under a large
     rate mismatch, gone with PAUSE off on the node. Test on the lab's v2.4

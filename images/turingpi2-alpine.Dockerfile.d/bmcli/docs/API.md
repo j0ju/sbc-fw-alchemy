@@ -540,6 +540,7 @@ ports `port="nodeN",kind="node"`. A family without samples is left out.
 | `bmcd_usb_config` | node, mode (`host`, `device`, `flash`, `unknown`), route (`bmc`, `alternative-port`), bus_type (`Single bus`, `Usb hub`); v2.4 the node in the mux, v2.5 every node | yes |
 | `bmcd_switch_port_present`, `bmcd_switch_port_link`, `bmcd_switch_port_speed_bits_per_second` | port, kind (`node1`..`node4` `node`, `ge0`, `ge1` `uplink`) | yes |
 | `bmcd_switch_port_{rx,tx}_{bytes,errors}_total` | port, kind | yes |
+| `bmcd_switch_port_{rx,tx}_octets_total` (the switch's MIB `ifInOctets`/`ifOutOctets`, FCS included, read at the scrape from `tp2_octets` (kernel patch 0020); rx = received by the switch on that port, a node's transmit; without the file left out) | port, kind | bmcli only |
 | `bmcd_uptime_seconds` (`/proc/uptime`) | | yes |
 | `bmcd_load1`, `bmcd_load5`, `bmcd_load15` (`/proc/loadavg`) | | yes |
 | `bmcd_memory_total_bytes`, `bmcd_memory_free_bytes`, `bmcd_memory_available_bytes` (`/proc/meminfo`) | | yes |

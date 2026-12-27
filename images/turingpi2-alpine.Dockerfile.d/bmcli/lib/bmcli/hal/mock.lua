@@ -102,6 +102,10 @@ local function new_world(board)
   w.files["/sys/class/net/ge0/speed"] = "1000\n"
   w.files["/sys/class/net/ge0/statistics/rx_bytes"] = "123456\n"
   w.files["/sys/class/net/ge1/carrier"] = "0\n"
+  -- the switch's own octet counters (kernel patch 0020): label ns in out
+  w.files["/sys/devices/platform/ethernet-switch/tp2_octets"] = "node1 86037039197 0 0\n"
+    .. "node2 86041196969 0 0\nnode3 86045274952 318468 391802\nnode4 86049380309 914725 2032698\n"
+    .. "ge0 86053578622 1807720 642984\nge1 86057673938 456 149012\n"
   w.files["/sys/class/leds/fp::power/brightness"] = "0\n"
   w.files["/sys/class/leds/fp::status/brightness"] = "0\n"
   -- node USB (msd), an RK1 on node 1, a CM4 on node 3

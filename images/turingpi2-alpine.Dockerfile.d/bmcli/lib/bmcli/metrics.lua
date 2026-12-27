@@ -68,6 +68,10 @@
 -- bmcd_node_disk_bytes{node,disk,kind}                (inventory, 1 GB = 1e9)
 -- bmcd_node_inventory_timestamp_seconds{node}
 -- bmcd_switch_port_{rx,tx}_{packets,dropped}_total{port,kind}
+-- bmcd_switch_port_{rx,tx}_octets_total{port,kind}    (the switch's MIB ifInOctets,
+--     ifOutOctets read at the scrape, FCS included: tp2_octets of kernel
+--     patch 0020; rx = received by the switch on that port, so a node's
+--     transmit; no file: left out)
 -- bmcd_clock_max_error_seconds                       (adjtimex maxerror, us -> s)
 -- bmcd_clock_estimated_error_seconds                 (adjtimex esterror, us -> s)
 -- bmcd_scrape_duration_seconds
@@ -177,6 +181,7 @@ end
 local function trim_num(s) return tonumber((tostring(s or "")):match("^%s*(-?%d+)")) end
 
 M.PWM_FAN = "/sys/bus/platform/drivers/pwm-fan"
+M.OCTETS = "/sys/devices/platform/ethernet-switch/tp2_octets"
 M.RTC = "/sys/class/rtc"
 M.UBI = "/sys/class/ubi/ubi0"
 
@@ -420,6 +425,25 @@ local function build(ctx)
       end
       for _, s in ipairs(stats) do
         m.sample("bmcd_switch_port_" .. s[1] .. "_total", l, o, trim_num(hal.read(dir .. "/statistics/" .. s[2])))
+      end
+    end
+    -- the switch's MIB octets, read now (the netdev counters above are
+    -- polled by the driver every few seconds)
+    local oct = {}
+    for line in (hal.read(M.OCTETS) or ""):gmatch("[^\n]+") do
+      local label, rx, tx = line:match("^(%S+)%s+%d+%s+(%d+)%s+(%d+)%s*$")
+      if label then oct[label] = { tonumber(rx), tonumber(tx) } end
+    end
+    m.family("bmcd_switch_port_rx_octets_total", "counter",
+      "Octets the switch received on a port (its MIB ifInOctets, FCS included, read at the scrape).")
+    m.family("bmcd_switch_port_tx_octets_total", "counter",
+      "Octets the switch sent on a port (its MIB ifOutOctets, FCS included, read at the scrape).")
+    for _, port in ipairs(ports) do
+      local x = oct[port.name]
+      if x then
+        local l, o = { port = port.name, kind = port.kind }, { "port", "kind" }
+        m.sample("bmcd_switch_port_rx_octets_total", l, o, x[1])
+        m.sample("bmcd_switch_port_tx_octets_total", l, o, x[2])
       end
     end
   end

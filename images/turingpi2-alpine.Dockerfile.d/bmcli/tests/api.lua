@@ -267,6 +267,11 @@ check(mb:find('bmcd_switch_port_link{port="ge0",kind="uplink"} 1', 1, true)
   and mb:find('bmcd_switch_port_speed_bits_per_second{port="ge0",kind="uplink"} 1000000000', 1, true)
   and mb:find('bmcd_switch_port_rx_bytes_total{port="ge0",kind="uplink"} 123456', 1, true)
   and mb:find('bmcd_switch_port_link{port="ge1",kind="uplink"} 0', 1, true), "metrics: uplink ports")
+check(mb:find('\nbmcd_switch_port_rx_octets_total{port="node4",kind="node"} 914725\n', 1, true)
+  and mb:find('\nbmcd_switch_port_tx_octets_total{port="node4",kind="node"} 2032698\n', 1, true)
+  and mb:find('\nbmcd_switch_port_rx_octets_total{port="ge0",kind="uplink"} 1807720\n', 1, true)
+  and mb:find('\nbmcd_switch_port_tx_octets_total{port="ge1",kind="uplink"} 149012\n', 1, true)
+  and mb:find("# TYPE bmcd_switch_port_rx_octets_total counter", 1, true), "metrics: switch MIB octets")
 -- the BMC itself, the mock as found: v2.4 one zone, no cooling device, one
 -- RTC; v2.5 also the fan and the board's RTC first
 local v25 = board == "v2_5"
@@ -328,6 +333,13 @@ check(mb2:find('\nbmcd_cooling_overridden{device="cooling_device1"} 0\n', 1, tru
 check(mb2:find('\nbmcd_rtc_info{device="rtc0",', 1, true) and mb2:find('\nbmcd_rtc_info{device="rtc1",', 1, true),
   "metrics: rtc info, two")
 for path in pairs(extra) do mhal.ctl_file(path, "") end
+-- a kernel without the switch's octet file: those two families left out
+local oct = mhal.read("/sys/devices/platform/ethernet-switch/tp2_octets")
+mhal.ctl_file("/sys/devices/platform/ethernet-switch/tp2_octets", "")
+local _, _, mb3 = metrics()
+check(not mb3:find("octets_total", 1, true) and mb3:find("bmcd_switch_port_rx_bytes_total", 1, true),
+  "metrics: no tp2_octets, no octet families")
+mhal.ctl_file("/sys/devices/platform/ethernet-switch/tp2_octets", oct)
 -- the NAND: not attached on the boards (booted from SD), then as bmcd
 -- documents one (2040 LEBs, 5 available, 0 bad, 40 reserved)
 check(not mb:find("bmcd_nand_", 1, true), "metrics: no NAND attached, no NAND families")
