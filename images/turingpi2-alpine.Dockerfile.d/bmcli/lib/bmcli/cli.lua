@@ -180,7 +180,23 @@ local USAGE_BOARD = [[
                               default 1000)
   board sync                  drive the en lines to match the rails, set the
                               front panel LEDs from the actual node state,
-                              the node consoles to their speed (node serial)
+                              the node consoles to their speed (node serial),
+                              the stored VLANs and network mode
+  board network [show]        the uplinks of the switch: bridge mode (ge0,
+                              ge1 one by one in sw0) or bond mode (both in
+                              bond0, bond0 in sw0), their VLANs, a pending try
+  board network set [mode bridge|bond] [bond 802.3ad|balance-xor]
+          [hash layer2+3|layer2] [lacp slow|fast] [try SECONDS]
+                              change it: applied at once, reverted after
+                              SECONDS (default 120, 10..3600) unless
+                              confirmed; only these bond modes and hashes are
+                              offloaded to the switch
+  board network vlan add|del|rm|set [pvid VID|none] [VIDS] PORTS [try SECONDS]
+                              the VLANs of the uplinks (PORTS: ge0 ge1 in
+                              bridge mode, bond0 in bond mode), rules as node
+                              vlan, tried as set
+  board network confirm [ID]  keep the tried change (stored in the state)
+  board network revert [ID]   undo it now
   board metrics [-y]          what GET /metrics reports (bmcd's names): a
                               table on a terminal, else JSON; -y, --yaml
                               (before or after the command): YAML
@@ -1222,6 +1238,28 @@ function node.help(_, _, ctx)
   return true
 end
 
+local function bond_text(b)
+  if not b then return "?" end
+  return string.format("%s %s%s", b.mode or "?", b.hash or "?", b.mode == "802.3ad" and (" lacp " .. (b.lacp or "?")) or "")
+end
+
+local function mode_text(mode, bond)
+  if mode == "bond" then return "bond0 " .. bond_text(bond) .. " (ge0 ge1 in bond0, bond0 in sw0)" end
+  return "bridge (ge0 ge1 in sw0)"
+end
+
+local function print_pending(pd)
+  if not pd then return end
+  out("pending: %s (id %s), reverted in %s s unless 'bmcli board network confirm'", pd.what or "?", pd.id,
+    fmt(pd.remaining))
+end
+
+local function print_network_line(r)
+  out("network: %s%s", mode_text(r.mode, r.bond),
+    r.live_mode ~= r.mode and string.format("  ! the switch is in %s mode ('board sync' sets it)", r.live_mode) or "")
+  print_pending(r.pending)
+end
+
 local boardcmd = {}
 
 function boardcmd.status(argv, i, ctx)
@@ -1232,6 +1270,7 @@ function boardcmd.status(argv, i, ctx)
   out("boot: %s%s%s", b.kind == "kexec" and "kexec" or "u-boot (no kexec marker)",
     b.loaded and os.date("!, loaded %Y-%m-%dT%H:%M:%SZ", b.loaded) or "",
     b.uptime_s and string.format(", up %ds", b.uptime_s) or "")
+  if res.network then print_network_line(res.network) end
   print_status(ctx, res)
   return true
 end
@@ -1408,6 +1447,17 @@ function boardcmd.sync(argv, i, ctx)
       out("node%d: vlan (unchanged)", x.node)
     end
   end
+  if r.net then
+    if r.net.pending then
+      ctx.log:warning("network: a try (id %s) is pending, left to its confirm or revert", r.net.pending)
+    elseif r.net.error then
+      ctx.log:warning("network: %s", r.net.error.errmsg or "?")
+    else
+      for _, st in ipairs(r.net.steps or {}) do out("network: %s (set)", st) end
+      for p, d in pairs(r.net.vlans or {}) do out("%s: vlan %s (set)", p, table.concat(d, ", ")) end
+      if not r.net.changed then out("network: (unchanged)") end
+    end
+  end
   print_saved(ctx, r.saved)
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
@@ -1420,8 +1470,165 @@ function boardcmd.sync(argv, i, ctx)
   return true
 end
 
+--- board network: the uplinks (net.lua) ---
+
+local network = {
+  PRIORITY = { "show", "status" },
+  ARGS = { set = { "mode", "bond", "hash", "lacp", "try" } },
+  VALUES = { mode = { "bridge", "bond" }, bond = net.BOND_MODES, hash = net.HASHES, lacp = net.LACP_RATES, try = true },
+}
+
+local function network_show(argv, i, ctx)
+  if argv[i] then return err("unexpected '" .. argv[i] .. "'") end
+  local r, e = ctx.actions.net_show(ctx, request(ctx))
+  if not r then return nil, e end
+  print_network_line(r)
+  out("")
+  out("%-5s %-5s %-16s %-7s %-10s %s", "PORT", "PVID", "TAGGED", "SOURCE", "LINK", "SWITCH NOW")
+  for _, x in ipairs(r.uplinks) do
+    local link = x.carrier == nil and "-" or (x.carrier and ("up" .. (x.speed and (" " .. x.speed) or "")) or "down")
+    local now
+    if not x.active then
+      now = "not in use (" .. r.mode .. " mode)"
+    elseif not x.live then
+      now = "not in sw0  ! ('board sync' sets it)"
+    elseif x.differs then
+      now = string.format("pvid %s, tagged %s  ! not as set ('board sync' sets it)",
+        x.live.pvid and tostring(x.live.pvid) or "none", net.format_vids(x.live.tagged))
+    else
+      now = "as set"
+    end
+    out("%-5s %-5s %-16s %-7s %-10s %s", x.port, x.pvid and tostring(x.pvid) or "none",
+      #x.tagged > 0 and net.format_vids(x.tagged) or "-", x.set and "set" or "switch", link, now)
+  end
+  return true
+end
+network.show = network_show
+network.status = network_show
+network.DEFAULT = network_show
+
+-- what a try did: the steps with -v, the confirm hint
+local function print_try(ctx, r, what)
+  if not r.changed then
+    out("network: %s (unchanged)", what)
+    return
+  end
+  if r.id then
+    out("network: %s, applied (id %s)", what, r.id)
+    out("network: confirm within %d s ('bmcli board network confirm'), else it is reverted", r.seconds)
+  else
+    out("network: %s, would be applied, reverted after %d s unless confirmed", what, r.seconds or 0)
+  end
+end
+
+-- KEY VALUE pairs of words (CLI.match on keys and values); "try" seconds
+local function kv_args(argv, i, keys, values)
+  local req = {}
+  while argv[i] do
+    local k, me = CLI.match(keys, argv[i])
+    if me then return nil, me end
+    if not k then return err("unexpected '" .. argv[i] .. "', expected " .. table.concat(keys, ", ")) end
+    local v = argv[i + 1]
+    if v == nil then return err(k .. ": expected a value") end
+    if type(values[k]) == "table" then
+      local m, ve = CLI.match(values[k], v)
+      if ve then return nil, ve end
+      v = m or v
+    end
+    req[k] = v
+    i = i + 2
+  end
+  return req
+end
+
+function network.set(argv, i, ctx)
+  local req, e = kv_args(argv, i, network.ARGS.set, network.VALUES)
+  if not req then return nil, e end
+  local r, ae = ctx.actions.net_set(ctx, req)
+  if not r then return nil, ae end
+  print_try(ctx, r, r.what ~= "" and r.what or "set")
+  return true
+end
+
+function network.confirm(argv, i, ctx)
+  if argv[i + 1] then return err("unexpected '" .. argv[i + 1] .. "'") end
+  local r, e = ctx.actions.net_confirm(ctx, { id = argv[i] })
+  if not r then return nil, e end
+  out("network: %s (id %s) confirmed, stored", r.what or "change", r.id)
+  print_saved(ctx, r.saved)
+  return true
+end
+
+function network.revert(argv, i, ctx)
+  if argv[i + 1] then return err("unexpected '" .. argv[i + 1] .. "'") end
+  local r, e = ctx.actions.net_revert(ctx, { id = argv[i] })
+  if not r then return nil, e end
+  if r.nothing then
+    out("network: nothing to revert")
+    return true
+  end
+  out("network: %s (id %s) reverted", r.what or "change", r.id)
+  return true
+end
+
+-- board network vlan add|del|set [pvid VID|none] [VIDS] PORTS [try S]
+local nvlan = {
+  ARGS = { add = { "pvid", "try" }, del = { "pvid", "try" }, set = { "pvid", "try" } },
+  VALUES = { pvid = { "none" }, try = true },
+  HIDDEN = { remove = true, rm = true },
+  COMPLETE = {},
+}
+local function nvlan_change(action)
+  return function(argv, i, ctx)
+    local req = { action = action }
+    local ports, vt = {}, {}
+    local j = i
+    while argv[j] do
+      local w = argv[j]
+      if w == "pvid" then
+        if action == "del" then
+          req.pvid = true
+        else
+          if argv[j + 1] == nil then return err("pvid: expected a VID" .. (action == "set" and " or none" or "")) end
+          req.pvid = argv[j + 1]
+          j = j + 1
+        end
+      elseif w == "try" then
+        if argv[j + 1] == nil then return err("try: expected seconds") end
+        req.try = argv[j + 1]
+        j = j + 1
+      elseif net.UPLINK_PORTS[1] == w or net.UPLINK_PORTS[2] == w or net.UPLINK_PORTS[3] == w then
+        ports[#ports + 1] = w
+      else
+        vt[#vt + 1] = w
+      end
+      j = j + 1
+    end
+    req.ports = table.concat(ports, " ")
+    req.vids = #vt > 0 and table.concat(vt, ",") or nil
+    local r, ae = ctx.actions.net_vlan(ctx, req)
+    if not r then return nil, ae end
+    for _, x in ipairs(r.ports or {}) do
+      for _, w in ipairs(x.warnings or {}) do ctx.log:warning("%s%s", srv(ctx), w) end
+      out("%s: vlan pvid %s, tagged %s", x.port, pvid_text(x.pvid), vids_text(x.tagged))
+    end
+    print_try(ctx, r, r.what)
+    return true
+  end
+end
+nvlan.add = nvlan_change("add")
+nvlan.del = nvlan_change("del")
+nvlan.set = nvlan_change("set")
+nvlan.remove = nvlan.del
+nvlan.rm = nvlan.del
+for _, a in ipairs({ "add", "del", "set" }) do
+  nvlan.COMPLETE[a] = function() return { "ge0", "ge1", "bond0" } end
+end
+network.vlan = nvlan
+
 boardcmd.ARGS = { restore = { "stagger" } }
 boardcmd.VALUES = { stagger = true }
+boardcmd.network = network
 
 --- images ---
 
@@ -1531,6 +1738,18 @@ vlan.API = {
   set = { method = "POST", call = "vlan_change", req = { action = "set" }, fields = { "vids", "pvid" } },
 }
 boardcmd.API = { status = { method = "GET", call = "board_status" } }
+network.API = {
+  status = { method = "GET", call = "net_show" },
+  show = { method = "GET", call = "net_show" },
+  set = { method = "POST", call = "net_set", fields = { "mode", "bond", "hash", "lacp", "try" } },
+  confirm = { method = "POST", call = "net_confirm", fields = { "id" } },
+  revert = { method = "POST", call = "net_revert", fields = { "id" } },
+}
+nvlan.API = {
+  add = { method = "POST", call = "net_vlan", req = { action = "add" }, fields = { "ports", "vids", "pvid", "try" } },
+  del = { method = "POST", call = "net_vlan", req = { action = "del" }, fields = { "ports", "vids", "pvid", "try" } },
+  set = { method = "POST", call = "net_vlan", req = { action = "set" }, fields = { "ports", "vids", "pvid", "try" } },
+}
 -- TODO: image add|upload (a streamed body: over the 64 KiB body limit of
 -- http.lua; or scp to /mmc/<SBC>), image del|rm (a switch: the board
 -- lock, never an image a node is booting from)

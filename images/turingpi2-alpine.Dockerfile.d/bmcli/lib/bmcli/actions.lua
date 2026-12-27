@@ -608,6 +608,233 @@ function A.vlan_change(ctx, req, each)
   end)
 end
 
+--- the board network: the uplink mode, the uplink VLANs (net.lua) ---
+
+local function trimmed(s) return s and (s:gsub("%s+$", "")) end
+
+-- the network config, effective (state over live), the live one and a
+-- pending try: { mode, mode_set, live_mode, bond = { mode, hash, lacp },
+-- live_bond, uplinks = { { port, pvid, tagged, set, active, master, up,
+-- carrier, speed, live = { pvid, tagged }, differs } }, pending = { id,
+-- what, remaining, deadline, mode } }
+function A.net_show(ctx)
+  local o = ctx.ops
+  local live, e = net.live(o)
+  if not live then return nil, e end
+  local t = state.load_saved(o.hal) or {}
+  local c = net.config(t, live)
+  local active = {}
+  for _, p in ipairs(net.uplink_ports(c.mode)) do active[p] = true end
+  local res = { mode = c.mode, mode_set = c.stored.mode, live_mode = live.mode, bond = c.bond, live_bond = live.bond,
+    uplinks = {} }
+  for _, p in ipairs(net.UPLINK_PORTS) do
+    local x = c.ports[p]
+    local l, lp = live.links[p], live.ports[p]
+    local item = { port = p, pvid = x.pvid, tagged = x.tagged, set = c.stored[p], active = active[p] or false }
+    if l then item.master, item.up = l.master, l.up or false end
+    local car = trimmed(o.hal.read("/sys/class/net/" .. p .. "/carrier"))
+    if car then item.carrier = car == "1" end
+    local sp = tonumber(trimmed(o.hal.read("/sys/class/net/" .. p .. "/speed")) or "")
+    if sp and sp > 0 then item.speed = sp end
+    if lp then
+      item.live = { pvid = lp.pvid, tagged = lp.tagged }
+      item.differs = not net.equal_port(x, lp)
+    elseif active[p] then
+      item.differs = true
+    end
+    res.uplinks[#res.uplinks + 1] = item
+  end
+  local pd = net.pending(o)
+  if pd then
+    res.pending = { id = pd.id, what = pd.what, remaining = pd.remaining, deadline = pd.deadline, mode = pd.new.mode }
+  end
+  return res
+end
+
+local function pick(v, list, what)
+  for _, x in ipairs(list) do if v == x then return x end end
+  return err(string.format("%s: expected %s, got '%s'", what, table.concat(list, ", "), tostring(v)))
+end
+
+local function try_seconds(v)
+  if v == nil then return net.TRY_S.default end
+  local n = tonumber(v)
+  n = n and math.tointeger(n)
+  if not n or n < net.TRY_S.min or n > net.TRY_S.max then
+    return err(string.format("try: expected seconds %d..%d, got '%s'", net.TRY_S.min, net.TRY_S.max, tostring(v)))
+  end
+  return n
+end
+
+local function cfg_copy(c)
+  local n = { mode = c.mode, bond = { mode = c.bond.mode, hash = c.bond.hash, lacp = c.bond.lacp }, ports = {} }
+  for p, x in pairs(c.ports) do
+    local tg = {}
+    for i, v in ipairs(x.tagged) do tg[i] = v end
+    n.ports[p] = { pvid = x.pvid, tagged = tg }
+  end
+  return n
+end
+
+local function cfg_same(a, b)
+  local ka, kb = net.cfg_to_state({}, a), net.cfg_to_state({}, b)
+  for k, v in pairs(ka) do if kb[k] ~= v then return false end end
+  return true
+end
+
+-- old -> new tried (applied, reverted by a timer unless confirmed); in a
+-- dry run only shown. { what, changed, id, seconds, deadline, steps,
+-- vlans, mode, bond } | nil, err
+local function net_try(ctx, live, old, new, secs, what)
+  local res = { what = what, mode = new.mode, bond = new.bond, changed = not cfg_same(old, new) }
+  if not res.changed then return res end
+  if ctx.dry then
+    local r, e = net.apply(ctx.ops, new, live)
+    if not r then return nil, e end
+    res.steps, res.vlans, res.seconds = r.steps, r.vlans, secs
+    return res
+  end
+  local r, e = net.try(ctx.ops, old, new, secs, what)
+  if not r then return nil, e end
+  res.id, res.seconds, res.deadline = r.id, r.seconds, r.deadline
+  res.steps, res.vlans = r.applied.steps, r.applied.vlans
+  return res
+end
+
+-- req.mode bridge|bond, req.bond (bond mode), req.hash, req.lacp, req.try
+-- (seconds until it is reverted, default 120): tried, see net_try
+function A.net_set(ctx, req)
+  local mode, bond, hash, lacp, e
+  if req.mode ~= nil then mode, e = pick(req.mode, { "bridge", "bond" }, "mode"); if not mode then return nil, e end end
+  if req.bond ~= nil then bond, e = pick(req.bond, net.BOND_MODES, "bond"); if not bond then return nil, e end end
+  if req.hash ~= nil then hash, e = pick(req.hash, net.HASHES, "hash"); if not hash then return nil, e end end
+  if req.lacp ~= nil then lacp, e = pick(req.lacp, net.LACP_RATES, "lacp"); if not lacp then return nil, e end end
+  if not (mode or bond or hash or lacp) then
+    return err("network set: give mode bridge|bond, bond " .. table.concat(net.BOND_MODES, "|") .. ", hash "
+      .. table.concat(net.HASHES, "|") .. " or lacp " .. table.concat(net.LACP_RATES, "|"))
+  end
+  local secs, se = try_seconds(req.try)
+  if not secs then return nil, se end
+  return locked(ctx, "board network set", function()
+    local live, le = net.live(ctx.ops)
+    if not live then return nil, le end
+    local old = net.config(state.load_saved(ctx.ops.hal) or {}, live)
+    local new = cfg_copy(old)
+    new.mode = mode or new.mode
+    new.bond.mode, new.bond.hash, new.bond.lacp = bond or new.bond.mode, hash or new.bond.hash, lacp or new.bond.lacp
+    local words = {}
+    if mode then words[#words + 1] = "mode " .. mode end
+    if bond then words[#words + 1] = "bond " .. bond end
+    if hash then words[#words + 1] = "hash " .. hash end
+    if lacp then words[#words + 1] = "lacp " .. lacp end
+    return net_try(ctx, live, old, new, secs, table.concat(words, " "))
+  end)
+end
+
+-- the ports of a request: a list or words ("ge0 ge1", "ge0,ge1")
+local function parse_ports(v)
+  local list, seen = {}, {}
+  local function add(w)
+    local p = pick(w, net.UPLINK_PORTS, "ports")
+    if not p then return false end
+    if not seen[p] then seen[p] = true; list[#list + 1] = p end
+    return true
+  end
+  local words = {}
+  if type(v) == "table" then
+    for _, x in ipairs(v) do words[#words + 1] = tostring(x) end
+  elseif type(v) == "string" then
+    for w in v:gmatch("[^,%s]+") do words[#words + 1] = w end
+  end
+  for _, w in ipairs(words) do
+    if not add(w) then return pick(w, net.UPLINK_PORTS, "ports") end
+  end
+  if #list == 0 then return err("give the ports: " .. table.concat(net.UPLINK_PORTS, ", ")) end
+  return list
+end
+
+-- req.action add|del|set, req.ports, req.vids, req.pvid, req.try: the
+-- VLANs of uplink ports (the ones of the mode: ge0 ge1 | bond0), the rules
+-- of node vlan; tried as net_set (+ ports = { { port, pvid, tagged,
+-- previous, warnings } })
+function A.net_vlan(ctx, req)
+  local action = req.action
+  if action ~= "add" and action ~= "del" and action ~= "set" then
+    return err("network vlan: expected add, del or set, got '" .. tostring(action) .. "'")
+  end
+  local ports, pe = parse_ports(req.ports)
+  if not ports then return nil, pe end
+  local vids, pvid
+  if req.vids ~= nil then
+    local v, ve = net.parse_vids(req.vids)
+    if not v then return nil, ve end
+    if #v == 0 and action ~= "set" then return err("network vlan " .. action .. ": none only goes with set") end
+    vids = v
+  end
+  if req.pvid ~= nil and req.pvid ~= false then
+    if action == "del" then
+      pvid = true
+    else
+      local p, ppe = net.parse_pvid(req.pvid, action == "set")
+      if p == nil then return nil, ppe end
+      pvid = p
+    end
+  elseif req.pvid == false and action == "set" then
+    pvid = false
+  end
+  if not vids and pvid == nil then return err("network vlan " .. action .. ": give VIDs or pvid") end
+  local secs, se = try_seconds(req.try)
+  if not secs then return nil, se end
+  return locked(ctx, "board network vlan " .. action, function()
+    local live, le = net.live(ctx.ops)
+    if not live then return nil, le end
+    local old = net.config(state.load_saved(ctx.ops.hal) or {}, live)
+    local active = {}
+    for _, p in ipairs(net.uplink_ports(old.mode)) do active[p] = true end
+    local new, items = cfg_copy(old), {}
+    for _, p in ipairs(ports) do
+      if not active[p] then
+        return err(string.format("network vlan: %s is not in use in %s mode, the uplinks are %s", p, old.mode,
+          table.concat(net.uplink_ports(old.mode), " ")))
+      end
+      local np, w = net.change(old.ports[p], action, vids, pvid, p)
+      if not np then return nil, w end
+      new.ports[p] = np
+      items[#items + 1] = { port = p, pvid = np.pvid, tagged = np.tagged, warnings = w,
+        previous = { pvid = old.ports[p].pvid, tagged = old.ports[p].tagged } }
+    end
+    local res, te = net_try(ctx, live, old, new, secs, "vlan " .. action .. " " .. table.concat(ports, ","))
+    if not res then return nil, te end
+    res.ports = items
+    return res
+  end)
+end
+
+-- req.id: only this try (nil: the pending one). The tried config into
+-- the state: { id, what, saved } | nil, err (state: nothing pending)
+function A.net_confirm(ctx, req)
+  return locked(ctx, "board network confirm", function()
+    local t = state.load_saved(ctx.ops.hal) or {}
+    t.board = ctx.ops.p.name
+    local r, e = net.confirm(ctx.ops, req.id, t)
+    if not r then return nil, e end
+    local res = { id = r.id, what = r.what }
+    if not ctx.dry then res.saved = state_result(state.save(ctx.ops.hal, t)) end
+    return res
+  end)
+end
+
+-- req.id: only this try (the timer's call; a late one finds nothing).
+-- { id, what, steps, vlans } | { nothing = true }
+function A.net_revert(ctx, req)
+  return locked(ctx, "board network revert", function()
+    local r, e = net.revert(ctx.ops, req.id, req.id ~= nil)
+    if not r then return nil, e end
+    if r.nothing then return { nothing = true } end
+    return { id = r.id, what = r.what, steps = r.applied.steps, vlans = r.applied.vlans }
+  end)
+end
+
 --- board ---
 
 -- { board, model, boot = ops:boot_info(), + A.status }
@@ -639,6 +866,8 @@ function A.board_status(ctx, req)
   local res = A.status(ctx, req)
   res.board, res.model = ctx.ops.p.name, ctx.ops.p.model
   res.boot = ctx.ops:boot_info()
+  -- the network, if it can be read
+  if ctx.ops.hal.net_show then res.network = A.net_show(ctx) end
   return res
 end
 
@@ -699,7 +928,23 @@ function A.board_sync(ctx)
     -- the node consoles to their speed (a missing tty: nothing to set)
     r.serial = ctx.ops:serial_sync()
     -- the stored node VLANs (nodes without stored ones: left as they are)
-    r.vlan = net.sync_nodes(ctx.ops, state.load_saved(ctx.ops.hal) or {})
+    local t = state.load_saved(ctx.ops.hal) or {}
+    r.vlan = net.sync_nodes(ctx.ops, t)
+    -- the stored network config (no keys stored: left as it is; a try
+    -- pending: left to its confirm or revert)
+    local stored = false
+    for k in pairs(t) do
+      if k:find("^net_") or k:find("^uplink_") then stored = true end
+    end
+    local pd = stored and net.pending(ctx.ops)
+    if pd then
+      r.net = { pending = pd.id }
+    elseif stored then
+      local live, le = net.live(ctx.ops)
+      local na, ne
+      if live then na, ne = net.apply(ctx.ops, net.config(t, live), live) else ne = le end
+      r.net = na and { steps = na.steps, vlans = na.vlans, changed = na.changed } or { error = ne }
+    end
     if not ctx.dry and os.getenv("BMCLI_AUTOSAVE") ~= "0" then
       local s, se = ctx.ops:save()
       if s then

@@ -187,6 +187,9 @@ node vlan rm pvid 21 99 2
 node vlan set pvid 7 none 2
 node vlan 2
 node 2
+board network
+board network set mode foo
+board network vlan add 30 bond0
 board
 board sync
 image
@@ -1918,6 +1921,137 @@ node power off all'
   expect_file "$BMCLI_STATE_CACHE" "node1_vlan_tagged=3,30,40,88"
   mock file /mock/net_fail ""
 
+  #--- board network: the uplinks (bridge | bond), their VLANs, the try
+  fresh "$BMCLI_BOARD"
+  rm -f "$BMCLI_RUN_DIR/network.pending"
+  pending_id() { sed -n 's/^id=//p' "$BMCLI_RUN_DIR/network.pending" 2> /dev/null; }
+  run 0 board network
+  expect "network: bridge (ge0 ge1 in sw0)"
+  expect "ge0   4094  -                switch  up 1000    as set"
+  expect "ge1   4094  -                switch  down       as set"
+  expect "bond0 4094  -                switch  -          not in use (bridge mode)"
+  run 0 board
+  expect "network: bridge (ge0 ge1 in sw0)"
+  # a try: applied, a timer, a pending file; nothing stored yet
+  mock clear
+  run 0 board network set mode bond
+  expect "network: mode bond, applied (id "
+  expect "network: confirm within 120 s ('bmcli board network confirm'), else it is reverted"
+  id="$(pending_id)"
+  if [ -n "$id" ]; then ok; else fail "no pending id"; fi
+  if mock log | grep -q "^timer [0-9]*: 120s BMCLI_LOCK_WAIT=60 /opt/bmcli/bin/bmcli -L board network revert $id$"; then ok
+  else mock log > "$tmp/out"; fail "no timer"; fi
+  if mock net | grep -qx "bond0 master=sw0 kind=bond up bond=802.3ad/layer2+3/slow vlans=4094PU"; then ok
+  else mock net > "$tmp/out"; fail "no bond0"; fi
+  if grep -q "^net_mode=" "$BMCLI_STATE_CACHE" 2> /dev/null; then fail "stored before the confirm"; else ok; fi
+  run 0 board network
+  expect "network: bond0 802.3ad layer2+3 lacp slow (ge0 ge1 in bond0, bond0 in sw0)"
+  expect "pending: mode bond (id $id), reverted in "
+  expect "ge0   4094  -                switch  up 1000    not in use (bond mode)"
+  expect "bond0 4094  -                switch  -          as set"
+  run 0 board
+  expect "pending: mode bond (id $id)"
+  # one try at a time
+  run 2 board network set hash layer2
+  expect "waits for 'board network confirm' or 'revert'"
+  # the timer's call with another id: nothing; with its id: reverted
+  run 0 board network revert 0000
+  expect "network: nothing to revert"
+  mock clear
+  run 0 board network revert "$id"
+  expect "network: mode bond (id $id) reverted"
+  if mock log | grep -q "kill timer"; then fail "the timer killed itself"; else ok; fi
+  if mock net | grep -q "^bond0"; then fail "bond0 left"; else ok; fi
+  if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
+  run 0 board network revert
+  expect "network: nothing to revert"
+  # confirm: stored, the timer stopped
+  run 0 board network set mode bond bond balance-xor hash layer2 try 60
+  expect "network: mode bond bond balance-xor hash layer2, applied"
+  expect "confirm within 60 s"
+  id="$(pending_id)"
+  mock clear
+  run 0 board network confirm
+  expect "network: mode bond bond balance-xor hash layer2 (id $id) confirmed, stored"
+  if mock log | grep -q "^kill timer "; then ok; else fail "timer not killed"; fi
+  expect_file "$BMCLI_STATE_CACHE" "net_mode=bond"
+  expect_file "$BMCLI_STATE_CACHE" "net_bond_mode=balance-xor"
+  expect_file "$BMCLI_STATE_CACHE" "net_bond_hash=layer2"
+  expect_file "$BMCLI_STATE_CACHE" "uplink_bond0_vlan_pvid=4094"
+  run 2 board network confirm
+  expect "no network change waits for a confirm"
+  run 0 board network
+  expect "network: bond0 balance-xor layer2 (ge0 ge1 in bond0, bond0 in sw0)"
+  expect "bond0 4094  -                set     -          as set"
+  run 0 board network set mode bond
+  expect "network: mode bond (unchanged)"
+  # uplink VLANs: the ports of the mode, the rules of node vlan
+  run 1 board network vlan add 30 ge0
+  expect "ge0 is not in use in bond mode, the uplinks are bond0"
+  run 2 board network vlan add pvid 5 bond0
+  expect "bond0 has PVID 4094 already"
+  run 1 board network vlan add 30
+  expect "give the ports"
+  run 0 board network vlan add 30-31 bond0 try 30
+  expect "bond0: vlan pvid 4094, tagged 30,31"
+  expect "network: vlan add bond0, applied"
+  run 0 board network confirm
+  expect_file "$BMCLI_STATE_CACHE" "uplink_bond0_vlan_tagged=30,31"
+  run 0 board network vlan rm 31 99 bond0
+  expect "W: bond0: VID 99 is not there"
+  id="$(pending_id)"
+  run 0 board network revert
+  expect "network: vlan del bond0 (id $id) reverted"
+  if mock net | grep -q "^bond0 .*vlans=30,31,4094PU$"; then ok; else mock net > "$tmp/out"; fail "bond0 VLANs not back"; fi
+  # board sync: the stored config after the switch was reset (BMC reboot)
+  mock net reset
+  run 0 board network
+  expect "! the switch is in bridge mode ('board sync' sets it)"
+  mock clear
+  run 0 board sync
+  expect "network: link add bond0 type bond mode balance-xor xmit_hash_policy layer2 miimon 100 (set)"
+  expect "bond0: vlan add 30, add 31, add 4094 pvid untagged (set)"
+  run 0 board sync
+  expect "network: (unchanged)"
+  # sync leaves a pending try alone
+  run 0 board network set mode bridge
+  mock clear
+  run 0 board sync
+  expect "W: network: a try (id $(pending_id)) is pending, left to its confirm or revert"
+  expect_changes 0
+  run 0 board network revert
+  # back to bridge, confirmed: ge0/ge1 with their stored VLANs, bond0 gone
+  run 0 board network set mode bridge
+  run 0 board network confirm
+  if mock net | grep -q "^bond0"; then fail "bond0 left"; else ok; fi
+  run 0 board network vlan set 7 ge1
+  expect "ge1: vlan pvid 4094, tagged 7"
+  run 0 board network confirm
+  expect_file "$BMCLI_STATE_CACHE" "uplink_ge1_vlan_tagged=7"
+  # refused values, dry run
+  run 1 board network set mode foo
+  expect "mode: expected bridge, bond, got 'foo'"
+  run 1 board network set bond active-backup
+  expect "bond: expected 802.3ad, balance-xor, got 'active-backup'"
+  run 1 board network set hash layer3+4
+  run 1 board network set mode bond try 5
+  expect "try: expected seconds 10..3600, got '5'"
+  run 1 board network set
+  mock clear
+  run 0 -n board network set mode bond
+  expect "would: ip link add bond0 type bond mode balance-xor xmit_hash_policy layer2 miimon 100"
+  expect "would be applied, reverted after 120 s unless confirmed"
+  expect_changes 0
+  if [ -e "$BMCLI_RUN_DIR/network.pending" ]; then fail "pending file in a dry run"; else ok; fi
+  # a failing step: put back at once
+  mock file /mock/net_fail "master bond0"
+  run 2 board network set mode bond
+  expect "(reverted)"
+  if [ -e "$BMCLI_RUN_DIR/network.pending" ]; then fail "pending file left"; else ok; fi
+  if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
+  mock file /mock/net_fail ""
+  rm -f "$BMCLI_RUN_DIR/network.pending"
+
   #--- node serial: the console speed of the nodes (/dev/ttyS1..4), stored
   # as nodeN_serial_speed, applied by board sync and set
   fresh "$BMCLI_BOARD"
@@ -2196,6 +2330,10 @@ complete "boot erase flash help inventory msd power serial status usb vlan 1 2 3
 complete "add del list set status 1 2 3 4 all " bmcli node vlan
 complete "pvid 1 2 3 4 all " bmcli node vlan add
 complete "none " bmcli node vlan set pvid
+# board network
+complete "mode bond hash lacp try " bmcli board network set
+complete "802.3ad balance-xor " bmcli board network set bond
+complete "pvid try ge0 ge1 bond0 " bmcli board network vlan add
 complete "off on reset shutdown status " bmcli node power
 complete "off on reset shutdown status " bmcli n p
 complete "delay 1 2 3 4 all " bmcli node power reset
@@ -2208,7 +2346,7 @@ complete "1 2 3 4 all " bmcli node msd start
 complete "1 2 3 4 all " bmcli node msd 3
 complete "list refresh show status up 1 2 3 4 all " bmcli node inventory
 complete "1 2 3 4 all " bmcli node msd stop
-complete "flush metrics restore save status sync " bmcli board
+complete "flush metrics network restore save status sync " bmcli board
 complete "speed status 1 2 3 4 all " bmcli node serial
 complete "set status 1 2 3 4 all " bmcli node serial speed
 complete "default 300 600 1200 2400 4800 9600 19200 38400 57600 115200 230400 460800 500000 576000 921600 1000000 1152000 1500000 2000000 2500000 3000000 1 2 3 4 all " bmcli node serial speed set
