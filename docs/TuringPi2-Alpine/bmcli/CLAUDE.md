@@ -938,6 +938,35 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   dmesg), try -> rollback with mgmt lost, confirm, a reboot while pending.
 - Status rows: PVID and VLANS columns; VLANS is 9 wide, a longer list
   pushes MSD to the right (seen: `10,20,22,23`).
+- TODO (user, 12/2026): kernel patches of excavador-turing/BMC-Firmware
+  PR 270 ("Add RTL8370MB-CG switch QoS and fast port counters", open,
+  base `hive`, head c0a86c4; target 6.18.67, after net-dsa 0001-0019),
+  for the byte counters and active-backup bonding, not to enforce QoS:
+  - `net-dsa/0020-...-add-TP2-port-QoS-and-octet-sampling.patch`: header
+    `rtl8370mb_tp2.h`, `tp2_setup`/`tp2_teardown` around the stats setup,
+    gated on `turing,pi2` + chip 0x6368 ver 0x10. Wanted: `tp2_octets`
+    (sysfs, root, read only: per port node1..4, ge0, ge1 `label ns in
+    out`, raw `ifInOctets`/`ifOutOctets` of the MIB, read under
+    `mib_lock`). Not wanted: `tp2_qos` (per port in/out rate registers,
+    priority, ingress excess dropped instead of PAUSE, its own 120 s
+    try/confirm) and the init script `S93tp2qos`. Never write `tp2_qos`
+    from bmcli; better carry 0020 without the QoS part (0021 needs its
+    header and setup hooks, so split it rather than drop it).
+  - `net-dsa/0021-...-active-backup-offload.patch`: `.port_lag_join|
+    change|leave` -> `rtl8365mb_ab_*`; a LAG with tx_type ACTIVEBACKUP
+    offloaded by the MSTI 0 gate of the backup port (the active port by
+    `lag_tx_enabled`), hash LAGs as before; `tp2_active_backup` sysfs
+    (always 1) to detect it. Needs 0014-0016 and 0020.
+  - bmcli then: `active-backup` in `net.BOND_MODES` only when
+    `tp2_active_backup` exists (hal read, the mock gets it), no hash/LACP
+    for it (`miimon` 100, maybe `primary ge0`), ifaces.lua writes it,
+    Hardware.md; `tp2_octets` for the uplink/node byte counters
+    (`bmcd_switch_port_*_bytes_total`, GUI Switch page) where the netdev
+    counters are slow or FCS-adjusted.
+  - Untested upstream on a board (failover both ways, tagged VLANs,
+    LACP, reboot); seen there: an RK1 TX watchdog timeout under a large
+    rate mismatch, gone with PAUSE off on the node. Test on the lab's v2.4
+    board only.
 
 ## Web GUI and docs (12/2026, branch bmcli-net-gui)
 
