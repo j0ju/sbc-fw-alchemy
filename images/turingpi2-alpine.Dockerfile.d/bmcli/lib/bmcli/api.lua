@@ -212,13 +212,78 @@ local function fields(req, post)
   return params
 end
 
+--- static files: the GUI and the docs ---
+
+api.WWW = "/opt/bmcli/www"
+api.STATIC = { gui = true, docs = true }
+api.TYPES = {
+  html = "text/html; charset=utf-8", css = "text/css; charset=utf-8",
+  js = "text/javascript; charset=utf-8", svg = "image/svg+xml", png = "image/png",
+  json = "application/json", txt = "text/plain; charset=utf-8",
+}
+local STATIC_HEADERS = {
+  ["content-security-policy"] = "default-src 'self'",
+  ["x-content-type-options"] = "nosniff",
+  ["x-frame-options"] = "DENY",
+  ["cache-control"] = "no-cache",
+}
+
+local function plain(status, text, extra)
+  local h = { ["content-type"] = "text/plain; charset=utf-8" }
+  for k, v in pairs(STATIC_HEADERS) do h[k] = v end
+  for k, v in pairs(extra or {}) do h[k] = v end
+  return status, h, text .. "\n"
+end
+
+-- "/" -> /gui/, /gui/... and /docs/... from root (api_www=): GET and HEAD,
+-- no login (no board data in them). req.path is decoded (http.lua): only
+-- [%w._/-], no "." or ".." segment, regular files, no symlinks; a
+-- directory serves its index.html. returns status, headers, body | nil (not a static path)
+function api.static(req, root)
+  local path = req.path
+  if path == "/" then return plain(302, "see /gui/", { location = "/gui/" }) end
+  local top = path:match("^/([^/]+)")
+  if not top or not api.STATIC[top] then return nil end
+  if req.method ~= "GET" and req.method ~= "HEAD" then
+    return plain(405, "use GET", { allow = "GET, HEAD" })
+  end
+  local function nf() return plain(404, "not found: " .. path) end
+  if not root then return nf() end
+  if not path:find("^[%w._/-]+$") then return nf() end
+  for seg in path:gmatch("[^/]+") do
+    if seg == "." or seg == ".." then return nf() end
+  end
+  if path:find("//", 1, true) then return nf() end
+  local stat = require("posix.sys.stat")
+  local file = root .. path
+  local st = stat.lstat(file)
+  if st and stat.S_ISDIR(st.st_mode) ~= 0 then
+    -- relative links need the slash
+    if not path:find("/$") then return plain(301, "see " .. path .. "/", { location = path .. "/" }) end
+    file = file .. "index.html"
+    st = stat.lstat(file)
+  end
+  if not st or stat.S_ISREG(st.st_mode) == 0 then return nf() end
+  local fh = io.open(file, "rb")
+  if not fh then return nf() end
+  local data = fh:read("a") or ""
+  fh:close()
+  local h = { ["content-type"] = api.TYPES[file:match("%.(%w+)$") or ""] or "application/octet-stream",
+    ["content-length"] = tostring(#data) }
+  for k, v in pairs(STATIC_HEADERS) do h[k] = v end
+  if req.method == "HEAD" then return 200, h, "" end
+  return 200, h, data
+end
+
 -- env: routes (api.routes), context(opts) -> ctx | nil, err (a fresh ctx
 -- per request; opts: dry, dry_out), auth (auth.lua object: check, login,
 -- logout; nil: no authentication), log (the server's logger: state save
--- problems). Sets req.user.
+-- problems), www (the root of /gui/ and /docs/, nil: none). Sets req.user.
 -- returns status, headers, body
 function api.handle(req, env)
   if not cjson_ok then return 500, { ["content-type"] = "text/plain" }, "lua5.4-cjson is missing\n" end
+  local sst, sh, sb = api.static(req, env.www)
+  if sst then return sst, sh, sb end
   local path = req.path:gsub("/+$", "")
   if env.auth then
     if path == "/api/v1/login" then

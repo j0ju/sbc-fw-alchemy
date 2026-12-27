@@ -422,6 +422,70 @@ check(not ctx0.ops:power_on_list()[3] and not select(3, metrics()):find("bmcd_no
 local pst, ph = api.handle(preq, env)
 check(pst == 405 and ph.allow == "GET", "POST /metrics: 405")
 
+-- static files: /gui/, /docs/, / -> /gui/; no login (an auth that refuses all)
+do
+  local www = tmp .. "/www"
+  os.execute("mkdir -p '" .. www .. "/gui/sub' '" .. www .. "/docs' && ln -sfn /etc/passwd '" .. www .. "/gui/link.txt'")
+  local function put(p, data)
+    local f = assert(io.open(www .. p, "wb")); f:write(data); f:close()
+  end
+  put("/gui/index.html", "<p>gui</p>")
+  put("/gui/app.js", "export {}")
+  put("/gui/app.css", "body{}")
+  put("/gui/logo.svg", "<svg/>")
+  put("/gui/sub/index.html", "sub")
+  put("/gui/data.bin", "\0")
+  put("/docs/index.html", "<p>docs</p>")
+  put("/secret.txt", "secret")
+  local refused = 0
+  local senv = { routes = env.routes, context = context, www = www,
+    auth = { check = function() refused = refused + 1; return nil, 401, "no" end } }
+  -- the target as a client sends it, the path decoded as http.lua does
+  local function get(target, method)
+    local req = { method = method or "GET", target = target, path = http.urldecode(target:match("^[^?]*")),
+      query = {}, headers = {}, body = "" }
+    return api.handle(req, senv)
+  end
+  local st, h, b = get("/")
+  check(st == 302 and h.location == "/gui/", "GET /: 302 to /gui/")
+  st, h = get("/gui")
+  check(st == 301 and h.location == "/gui/", "GET /gui: 301 to /gui/")
+  st, h, b = get("/gui/")
+  check(st == 200 and b == "<p>gui</p>" and h["content-type"]:find("^text/html"), "GET /gui/: index.html")
+  check(h["content-security-policy"] == "default-src 'self'" and h["x-content-type-options"] == "nosniff"
+    and h["x-frame-options"] == "DENY" and h["cache-control"] == "no-cache", "static: security headers")
+  for p, ty in pairs({ ["/gui/app.js"] = "^text/javascript", ["/gui/app.css"] = "^text/css",
+    ["/gui/logo.svg"] = "^image/svg%+xml", ["/gui/data.bin"] = "^application/octet%-stream",
+    ["/docs/index.html"] = "^text/html" }) do
+    st, h = get(p)
+    check(st == 200 and h["content-type"]:find(ty), "static: content type of " .. p)
+  end
+  st, h = get("/gui/sub")
+  check(st == 301 and h.location == "/gui/sub/", "static: a directory without slash: 301")
+  st, h, b = get("/gui/sub/")
+  check(st == 200 and b == "sub", "static: a sub directory's index.html")
+  st, h, b = get("/gui/app.js", "HEAD")
+  check(st == 200 and b == "" and h["content-length"] == "9", "static: HEAD, length without body")
+  st, h = get("/gui/app.js", "POST")
+  check(st == 405 and h.allow == "GET, HEAD", "static: POST 405")
+  for _, p in ipairs({ "/gui/../secret.txt", "/gui/%2e%2e/secret.txt", "/gui/%2E%2E/secret.txt",
+    "/docs/..", "/gui/./app.js", "/gui//app.js", "/gui/missing.js", "/gui/a%00b", "/gui/a b",
+    "/gui/link.txt", "/docs/missing/" }) do
+    st, h, b = get(p)
+    check(st == 404 and b ~= "secret" and not (b or ""):find("root:"), "static: 404 for " .. p)
+  end
+  check(refused == 0, "static: no login asked")
+  st = get("/api/v1/node")
+  check(st == 401 and refused == 1, "static: the API still asks for a login")
+  st = get("/guide")
+  check(st == 401, "static: only whole segments (/guide is no /gui)")
+  senv.www = nil
+  st = get("/gui/")
+  check(st == 404, "static: no www root: 404")
+  st, h = get("/")
+  check(st == 302, "static: / redirects without a www root, too")
+end
+
 -- JSON of node maps
 check(api.encode({ [1] = "a", [3] = "b" }):find('"3":"b"'), "sparse node map as object")
 check(api.encode({ "a", "b" }) == '["a","b"]', "array stays an array")

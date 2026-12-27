@@ -178,6 +178,7 @@ static token).
 | POST | `/api/v1/board/network/confirm`, `.../revert` | `board network confirm\|revert` | id |
 | GET | `/api/v1/image/list` | `image list` (`image`) | sbc, kind |
 | GET | `/metrics` | | |
+| GET, HEAD | `/`, `/gui/...`, `/docs/...` | | static files, no login |
 
 Not in the API (local CLI only): `board save|flush|restore|sync`, `node
 boot`, `node flash`, `node erase`, `api start`. TODO: `image add|upload`,
@@ -491,6 +492,19 @@ image` alone is `image list` on the CLI, `GET /api/v1/image` is 404.
 
 `?sbc=rk1`: 400, `sbc: expected RK1, CM4, CM5, got 'rk1'` (the CLI matches
 case and abbreviations, the API not).
+
+### Static files: `/`, `/gui/...`, `/docs/...`
+
+The web GUI and the docs, files below `api_www=` (default
+`/opt/bmcli/www`), served without a login: they hold no board data, the
+GUI logs in through `POST /api/v1/login` itself. `/` answers 302 to
+`/gui/`, a directory without the trailing slash 301 to it, a directory
+serves its `index.html`. GET and HEAD only (else 405). Only paths of
+`[A-Za-z0-9._/-]` after decoding, no `.` or `..` segment, regular files,
+no symlinks: anything else is 404. Headers: `Content-Security-Policy:
+default-src 'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options:
+DENY`, `Cache-Control: no-cache`; the type by extension (html, css, js,
+svg, png, json, txt, else `application/octet-stream`).
 
 ### `GET /metrics`
 

@@ -239,7 +239,9 @@ local USAGE_API = [[
                               api_auth_cmd=, api_cookie_secure=,
                               api_max_conn= (16 TCP requests at once),
                               api_max_fail= (10 failed logins per address
-                              and minute, then 429 for that minute)]]
+                              and minute, then 429 for that minute),
+                              api_www= (/opt/bmcli/www: /gui/, /docs/,
+                              no login; / leads to /gui/)]]
 
 local USAGE_CLIENT = [[
 When an API server answers on $BMCLI_RUN_DIR/api.sock (bmcli api start,
@@ -1902,6 +1904,7 @@ function apicmd.start(argv, i, ctx)
 
   local env = {
     routes = api.routes(M.commands),
+    www = config.get(conf, "api_www", "BMCLI_API_WWW", api.WWW),
     auth = A,
     log = slog,
     context = function(opts)
