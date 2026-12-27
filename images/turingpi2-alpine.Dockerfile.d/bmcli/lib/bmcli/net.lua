@@ -452,6 +452,29 @@ function net.apply(o, c, live)
   return r
 end
 
+-- board sync: the node ports with stored VLANs to them (the others are
+-- left as they are). { { node, changes } | { node, error } }, only nodes
+-- with stored VLANs; no switch to read: { { error } }
+function net.sync_nodes(o, t)
+  local live, e = net.live(o)
+  if not live then return { { error = e } } end
+  local res = {}
+  for n = 1, o.p.nodes do
+    local want, lp, stored = net.node_port(t, live, n)
+    if stored then
+      local item = { node = n, port = "node" .. n }
+      if not lp then
+        item.error = { errmsg = item.port .. " is no port of the switch", exitcode = 2 }
+      else
+        local d, ae = net.port_apply(o, item.port, want, lp)
+        if d then item.changes = d else item.error = ae end
+      end
+      res[#res + 1] = item
+    end
+  end
+  return res
+end
+
 --- the try: applied now, reverted by a timer unless confirmed ---
 
 function net.pending_path(o)

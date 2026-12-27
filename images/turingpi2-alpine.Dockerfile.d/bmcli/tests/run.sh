@@ -180,6 +180,13 @@ node serial speed set 1500000 2
 node serial speed 2
 node serial speed set 1234 2
 node serial speed set default 2
+node vlan
+node vlan add 10,20-22 2
+node vlan add pvid 100 2,3
+node vlan rm pvid 21 99 2
+node vlan set pvid 7 none 2
+node vlan 2
+node 2
 board
 board sync
 image
@@ -865,9 +872,9 @@ node power off all'
     current="msd delay_use restored"
     if [ "$(mock get /sys/module/usb_storage/parameters/delay_use)" = 1 ]; then ok; else fail "$(mock get /sys/module/usb_storage/parameters/delay_use)"; fi
     run 0 -v node 1
-    expect "node1 on       on    1   device 0    115200  rockusb"
+    expect "node1 on       on    1   device 0    115200  4094 -         rockusb"
     run 0 -v board
-    expect "node1 on       on    1   device 0    115200  rockusb"
+    expect "node1 on       on    1   device 0    115200  4094 -         rockusb"
     expect_not "node2 off      off   0    msd"
     # the line the mdev hook takes the node in msd from
     run 0 node
@@ -923,7 +930,7 @@ node power off all'
     run 0 node msd start 3
     expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
     run 0 -v node 3
-    expect "node3 on       on    1   device 0    115200  rpiboot"
+    expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     if mock log | tr '\n' ' ' | grep -q "gpiochip0:193=1 gpioset gpiochip0:194=1 gpioset gpiochip0:192=0 gpioset gpiochip0:195=0 .*node3-rpiboot=1 .*rpiboot -d /opt/rpiboot/share/rpiboot/msd"; then ok; else
       current="msd cm4"; fail "$(mock log | tr '\n' ' ')"; fi
     if mock log | grep -q rkdeveloptool; then current="msd cm4 rkdeveloptool"; fail "rkdeveloptool called"; else ok; fi
@@ -935,7 +942,7 @@ node power off all'
     BMCLI_RPIBOOT_DIR="$tmp/mass-storage-gadget64" run 0 node msd start 3
     expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
     run 0 -v node 3
-    expect "node3 on       on    1   device 0    115200  rpiboot"
+    expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 0 node msd stop 3
     # CM4: the mass-storage-gadget64 bootfiles.bin is preferred if present,
     # linked into the run dir; BMCLI_CM4_MSG64="" uses the legacy firmware
@@ -1153,7 +1160,7 @@ node power off all'
     fresh "$BMCLI_BOARD"
     run 0 node msd
     expect "USB: hub to the USB-C port, node 1 on the hub"
-    expect "node1 off      -      0    115200  -"
+    expect "node1 off      -      0    115200  4094 -         -"
     mock sata 3 1
     : > "$tmp/msg64.bin"
     : > "$tmp/RK1.mass-storage-gadget64.bin"
@@ -1182,8 +1189,8 @@ node power off all'
     # both in msd, each with its disks
     run 0 node msd
     expect "USB: hub 2-1 to the BMC, node 1 on the hub"
-    expect "node1 on       -      0    115200  rockusb 1d6b:0104, 1 disk"
-    expect "node3 on       -      0    115200  rpiboot 0a5c:0104, 2 disks"
+    expect "node1 on       -      0    115200  4094 -         rockusb 1d6b:0104, 1 disk"
+    expect "node3 on       -      0    115200  4094 -         rpiboot 0a5c:0104, 2 disks"
     expect "node1 /dev/sda  mmcblk0    mmc  31.3 GB   1d6b:0104"
     expect "node3 /dev/sdf  sda        sata 500.1 GB  0a5c:0104"
     run 0 node msd status 3
@@ -1198,7 +1205,7 @@ node power off all'
     expect "node1: msd stopped (power off)"
     expect "node3: msd stopped (power off)"
     run 0 node msd
-    expect "node1 off      -      0    115200  -"
+    expect "node1 off      -      0    115200  4094 -         -"
     expect_not "disk"
     # several nodes in one call, one after the other
     run 0 node msd start 1,3
@@ -1227,8 +1234,8 @@ node power off all'
     BMCLI_RK1_GADGET="" run 0 node msd 1
     expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
     run 0 node msd
-    expect "node1 on       -      0    115200  rockusb 2207:350b, 1 disk"
-    expect "node4 on       -      0    115200  rockusb 1d6b:0104, 1 disk"
+    expect "node1 on       -      0    115200  4094 -         rockusb 2207:350b, 1 disk"
+    expect "node4 on       -      0    115200  4094 -         rockusb 1d6b:0104, 1 disk"
     run 0 node msd stop 1,4
     mock module 4 none
     mock sata 3 0
@@ -1247,20 +1254,20 @@ node power off all'
     fresh "$BMCLI_BOARD"
     run 0 node msd
     expect "USB: to the USB-A port, no node selected (USB-A port power"
-    expect "node1 off      host   0    115200  -"
+    expect "node1 off      host   0    115200  4094 -         -"
     expect_not "EXPORT"
     mock sata 3 1
     : > "$tmp/msg64.bin"
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 3
         run 0 node msd
     expect "USB: to the BMC, node3 selected (USB-A port power disabled)"
-    expect "node3 on       device 0    115200  rpiboot 0a5c:0104, 2 disks"
+    expect "node3 on       device 0    115200  4094 -         rpiboot 0a5c:0104, 2 disks"
     expect "node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000a1b2c3d4, config ACM+MSD;rev=d03141"
-    expect "node1 off      device 0    115200  -"
+    expect "node1 off      device 0    115200  4094 -         -"
     expect "node3 /dev/sda  mmcblk0    mmc  63.9 GB   0a5c:0104  -                    mmcblk0"
     expect "node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  -                    sda"
     run 0 -v node
-    expect "node3 on       on    1   device 0    115200  rpiboot"
+    expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 0 node msd status 3
     expect "node3 /dev/sdb  sda"
     expect_not "node1"
@@ -1270,13 +1277,13 @@ node power off all'
     expect_not "/dev/sdb"
     run 0 node msd stop 3
     run 0 node msd
-    expect "node3 off      device 0    115200  routed, no USB boot device"
+    expect "node3 off      device 0    115200  4094 -         routed, no USB boot device"
     expect_not "/dev/sda"
     mock sata 3 0
     # RK1: one disk, its name from the driver
     run 0 node msd start 1
     run 0 node msd status 1
-    expect "node1 on       device 0    115200  rockusb 2207:350b, 1 disk"
+    expect "node1 on       device 0    115200  4094 -         rockusb 2207:350b, 1 disk"
     expect "node1: USB 2207:350b, RockChip / USB-MSC, serial rockchip"
     expect "node1 /dev/sda  mmcblk0    -    31.3 GB   2207:350b  -                    Rockusb device"
     run 0 node msd stop 1
@@ -1437,7 +1444,7 @@ node power off all'
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
     expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:63.9GB:mmc,sda:500.1GB:sata"
     run 0 -v node 3
-    expect "node3 on       on    1   device 0    115200  rpiboot"
+    expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 2 node inventory refresh 1
     expect "node3 is in msd; Turing Pi 2 (v2.4) routes one node at a time"
     run 0 node msd stop 3
@@ -1594,7 +1601,7 @@ node power off all'
     if [ -n "$t" ] && [ "$t" -lt 1000 ]; then ok; else current="msd: no fixed waits"; fail "took ${t}ms: $(cat "$tmp/out")"; fi
     expect "(rockusb)"
     run 0 node msd
-    expect "node1 on       device 0    115200  rockusb 1d6b:0104, 2 disks"
+    expect "node1 on       device 0    115200  4094 -         rockusb 1d6b:0104, 2 disks"
     expect "node1: USB 1d6b:0104, Turing Machines / RK1 storage gadget, serial 8f3c2a1b5d6e7f80, config ACM+MSD;soc=rk3588;mem=16063212"
     expect "node1 /dev/sdb  nvme0n1"
     expect "1d6b:0104  -                    nvme0n1"
@@ -1798,17 +1805,118 @@ node power off all'
   fresh "$BMCLI_BOARD"
   for c in "node" "node status" "node power status" "node msd status" "node msd" "board"; do
     run 0 $c
-    expect "NODE  POWER    USB    BOOT BAUD    MSD"
+    expect "NODE  POWER    USB    BOOT BAUD    PVID VLANS     MSD"
     expect_not "RAIL"
     run 0 -v $c
     if [ "$BMCLI_BOARD" = v2_5 ]; then
-      expect "NODE  POWER    RAIL  EN  LATCH USB    BOOT BAUD    MSD"
-      expect "node1 off      off   0   off   -      0    115200  -"
+      expect "NODE  POWER    RAIL  EN  LATCH USB    BOOT BAUD    PVID VLANS     MSD"
+      expect "node1 off      off   0   off   -      0    115200  4094 -         -"
     else
-      expect "NODE  POWER    RAIL  EN  USB    BOOT BAUD    MSD"
-      expect "node1 off      off   0   host   0    115200  -"
+      expect "NODE  POWER    RAIL  EN  USB    BOOT BAUD    PVID VLANS     MSD"
+      expect "node1 off      off   0   host   0    115200  4094 -         -"
     fi
   done
+
+  #--- node vlan: the VLANs of the node ports (net.lua), stored as
+  # nodeN_vlan_pvid, nodeN_vlan_tagged, applied at once and by board sync
+  fresh "$BMCLI_BOARD"
+  run 0 node vlan
+  expect "NODE  PVID  TAGGED           SOURCE  SWITCH NOW"
+  expect "node1 4094  -                switch  as set"
+  mock clear
+  run 0 node vlan add 10,20-22 2
+  expect "node2: vlan pvid 4094, tagged 10,20-22 (add 10, add 20, add 21, add 22)"
+  expect_changes 4
+  expect_file "$BMCLI_STATE_CACHE" "node2_vlan_pvid=4094"
+  expect_file "$BMCLI_STATE_CACHE" "node2_vlan_tagged=10,20-22"
+  run 0 node vlan add 22 2
+  expect "node2: vlan pvid 4094, tagged 10,20-22 (unchanged)"
+  # VIDS and NODES: the last node ids are the nodes, one word stays a VID
+  mock clear
+  run 0 node vlan add 3 1
+  expect "node1: vlan pvid 4094, tagged 3 (add 3)"
+  run 0 node vlan add 1-3 4
+  expect "node4: vlan pvid 4094, tagged 1-3 (add 1, add 2, add 3)"
+  run 0 node vlan add 30 40 1 3
+  expect "node1: vlan pvid 4094, tagged 3,30,40"
+  expect "node3: vlan pvid 4094, tagged 30,40"
+  # add pvid: only without a PVID, checked for all nodes before a change
+  mock clear
+  run 2 node vlan add pvid 100 2
+  expect "E: node2 has PVID 4094 already: use 'set pvid VID' or 'del pvid' first"
+  run 0 node vlan del pvid 2
+  expect "node2: vlan pvid none, tagged 10,20-22 (del 4094)"
+  mock clear
+  run 2 node vlan add pvid 100 2,3
+  expect "E: node3 has PVID 4094 already"
+  expect_changes 0
+  run 0 node vlan add pvid 100 2
+  expect "node2: vlan pvid 100, tagged 10,20-22 (add 100 pvid untagged)"
+  # del, remove, rm; missing VIDs a warning
+  run 0 node vlan remove 21 2
+  expect "node2: vlan pvid 100, tagged 10,20,22 (del 21)"
+  run 0 node vlan rm 22 99 2
+  expect "node2: vlan pvid 100, tagged 10,20 (del 22)"
+  expect "W: node2: VID 99 is not there"
+  run 0 node vlan del 10 2
+  expect "node2: vlan pvid 100, tagged 20 (del 10)"
+  # set: what is not given is kept, none empties
+  run 0 node vlan set none 2
+  expect "node2: vlan pvid 100, tagged - (del 20)"
+  run 0 node vlan set pvid none 5,6 2
+  expect "node2: vlan pvid none, tagged 5,6"
+  expect_file "$BMCLI_STATE_CACHE" "node2_vlan_pvid=none"
+  # refused
+  run 1 node vlan add 4095 1
+  expect "invalid VID '4095'"
+  run 1 node vlan add 5 1 2 3 4 0
+  run 1 node vlan set pvid 5 5 2
+  expect "VID 5 can't be the PVID and tagged at once"
+  run 1 node vlan add pvid none 2
+  expect "pvid: expected a VID 1..4094, got 'none'"
+  run 1 node vlan add none 2
+  expect "none only goes with set"
+  run 1 node vlan add 10
+  expect "give the nodes"
+  run 1 node vlan add 2
+  expect "give the nodes"
+  # the status views
+  run 0 node 2
+  expect "node2 off      "
+  expect "115200  none 5,6       -"
+  run 0 node vlan 2
+  expect "node2 none  5,6              set     as set"
+  # the switch reset (eg. a BMC reboot): differs, board sync sets it
+  mock net reset
+  run 0 node vlan 2,3
+  expect "node2 none  5,6              set     pvid 4094, tagged none  ! not as set ('board sync' sets it)"
+  run 0 node 2
+  expect "4094 -         -  ! vlan not as set ('board sync' sets it)"
+  mock clear
+  run 0 board sync
+  expect "node2: vlan del 4094, add 5, add 6 (set)"
+  expect "node3: vlan add 30, add 40 (set)"
+  run 0 board sync
+  expect "node2: vlan (unchanged)"
+  # dry run: nothing changed, nothing stored
+  mock clear
+  run 0 -n node vlan add 77 4
+  expect "would: bridge vlan add dev node4 vid 77"
+  expect_changes 0
+  if grep -q "node4_vlan_tagged=.*77" "$BMCLI_STATE_CACHE"; then fail "stored in a dry run"; else ok; fi
+  # no switch to read: refused, the status views without the VLANs
+  mock file /mock/net_fail show
+  run 2 node vlan
+  expect "network: ip/bridge (iproute2) failed"
+  run 0 node 2
+  expect "115200  -    -         -"
+  mock file /mock/net_fail ""
+  # a command failing: stored, reported
+  mock file /mock/net_fail "vid 88"
+  run 2 node vlan add 88 1
+  expect "E: node1: bridge vlan add dev node1 vid 88: RTNETLINK answers: Operation not supported (mock)"
+  expect_file "$BMCLI_STATE_CACHE" "node1_vlan_tagged=3,30,40,88"
+  mock file /mock/net_fail ""
 
   #--- node serial: the console speed of the nodes (/dev/ttyS1..4), stored
   # as nodeN_serial_speed, applied by board sync and set
@@ -1835,8 +1943,8 @@ node power off all'
   run 0 node serial speed 2
   expect "node2 /dev/ttyS2 1500000 set     1500000 raw"
   run 0 node 2
-  expect "0    1500000 -"
-  expect "BOOT BAUD    MSD"
+  expect "0    1500000 4094 -         -"
+  expect "BOOT BAUD    PVID VLANS     MSD"
   # with the inventory (a speed alone is none: no inventory row)
   expect_not "node2 -      -"
   run 1 node inventory show 2
@@ -2082,8 +2190,12 @@ complete "listen log loglevel nosync " bmcli api start
 complete "" bmcli api start listen
 # options before the object are left out
 complete "api board help image img node " bmcli -v
-complete "boot erase flash help inventory msd power serial status usb 1 2 3 4 all " bmcli node
-complete "boot erase flash help inventory msd power serial status usb 1 2 3 4 all " bmcli -v node
+complete "boot erase flash help inventory msd power serial status usb vlan 1 2 3 4 all " bmcli node
+complete "boot erase flash help inventory msd power serial status usb vlan 1 2 3 4 all " bmcli -v node
+# node vlan: del, not its other names; pvid offered
+complete "add del list set status 1 2 3 4 all " bmcli node vlan
+complete "pvid 1 2 3 4 all " bmcli node vlan add
+complete "none " bmcli node vlan set pvid
 complete "off on reset shutdown status " bmcli node power
 complete "off on reset shutdown status " bmcli n p
 complete "delay 1 2 3 4 all " bmcli node power reset
@@ -2105,7 +2217,7 @@ complete "1 2 3 4 all " bmcli n se sp set 2 default
 complete "stagger " bmcli board restore
 complete "" bmcli help
 complete "" bmcli frob
-complete "boot erase flash help inventory msd power serial status usb 1 2 3 4 all " Node
+complete "boot erase flash help inventory msd power serial status usb vlan 1 2 3 4 all " Node
 complete "off on reset shutdown status " Node power
 complete "start status stop 1 2 3 4 all " Node msd
 complete "sbc 1 2 3 4 all " bmcli node boot
@@ -2205,7 +2317,7 @@ done
 cat > "$md/bmcli" << EOS
 #!/bin/sh
 echo "USB: to the BMC, node1 selected (USB-A port power disabled)"
-echo "NODE  POWER    USB    BOOT BAUD    MSD"
+echo "NODE  POWER    USB    BOOT BAUD    PVID VLANS     MSD"
 if [ -n "\$MSD_DEV" ]; then
   echo "node1 on       device 0    115200  rockusb 2207:350b, 1 disk"
 else
@@ -2688,7 +2800,7 @@ for BMCLI_BOARD in v2_4 v2_5; do
     expect_not "power"
     run 0 node 1
     expect "USB: to the BMC, no node selected"
-    expect "node1 on       device 0    115200  -"
+    expect "node1 on       device 0    115200  4094 -         -"
     if [ -s "$BMCLI_RUN_DIR/msd" ]; then current="usb release: msd mark"; fail "$(cat "$BMCLI_RUN_DIR/msd")"; else ok; fi
     # another node may go into msd now
     run 0 node msd 3

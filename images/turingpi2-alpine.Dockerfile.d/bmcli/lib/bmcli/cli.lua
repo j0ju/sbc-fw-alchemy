@@ -14,6 +14,7 @@ local ops_mod = require("bmcli.ops")
 local log = require("bmcli.log")
 local syslog = require("bmcli.syslog")
 local state = require("bmcli.state")
+local net = require("bmcli.net")
 
 local M = {}
 
@@ -139,6 +140,21 @@ local USAGE_NODE = [[
                               inventory) and set their ttys to it, raw, no
                               echo; board sync sets them all (BMC start).
                               SPEED: 300 .. 3000000, the standard rates
+  @@@@ vlan [list] [NODES]      the VLANs of the node ports on the switch:
+                              PVID (untagged) and tagged VIDs, stored or as
+                              the switch has them
+  @@@@ vlan add [pvid VID] VIDS NODES
+                              add tagged VIDs (10,20-23); pvid VID only on a
+                              port without a PVID (else set or del it first)
+  @@@@ vlan del|remove|rm [pvid] [VIDS] NODES
+                              remove tagged VIDs, pvid: the PVID
+  @@@@ vlan set [pvid VID|none] [VIDS|none] NODES
+                              replace them (what is not given is kept);
+                              applied at once and stored (state
+                              nodeN_vlan_pvid, nodeN_vlan_tagged), board
+                              sync applies the stored ones. VIDS and NODES:
+                              the last words that are node ids are the
+                              nodes ('vlan add 3 2': VID 3 on node 2)
 
   NODES: 1..4, all, lists and ranges like 1,3 or 2-4, several words allowed.
   DATA and NODES go in any order after the action. Names can be abbreviated
@@ -403,13 +419,14 @@ local function print_status(ctx, res)
   end
   out("")
   local function usbmode(x) if x == 1 then return "device" elseif x == 0 then return "host" end return "-" end
-  local function row(n, power, rail, en, lt, usb, boot, baud, msd)
+  local function row(n, power, rail, en, lt, usb, boot, baud, pvid, vlans, msd)
     local mid = v and string.format("%-5s %-3s %s", rail, en, latch and string.format("%-5s ", lt) or "") or ""
-    return string.format("%-5s %-8s %s%-6s %-4s %-7s %s", n, power, mid, usb, boot, baud, msd)
+    return string.format("%-5s %-8s %s%-6s %-4s %-7s %-4s %-9s %s", n, power, mid, usb, boot, baud, pvid, vlans, msd)
   end
   local all = st.msd or {}
   local serial = res.serial or {}
-  out("%s", (row("NODE", "POWER", "RAIL", "EN", "LATCH", "USB", "BOOT", "BAUD", "MSD"):gsub("%s+$", "")))
+  local vl = res.vlan or {}
+  out("%s", (row("NODE", "POWER", "RAIL", "EN", "LATCH", "USB", "BOOT", "BAUD", "PVID", "VLANS", "MSD"):gsub("%s+$", "")))
   for _, n in ipairs(list) do
     local s = st.nodes[n]
     local u = r.nodes[n] or {}
@@ -421,10 +438,17 @@ local function print_status(ctx, res)
       note = "routed, no USB boot device"
     end
     if s.mismatch then note = note .. "  ! " .. s.mismatch end
+    -- the VLANs as the switch has them, a note when not as stored
+    local x, pvid, vlans = vl[n], "-", "-"
+    if x and x.live then
+      pvid = x.live.pvid and tostring(x.live.pvid) or "none"
+      vlans = #x.live.tagged > 0 and net.format_vids(x.live.tagged) or "-"
+      if x.differs then note = note .. "  ! vlan not as set ('board sync' sets it)" end
+    end
     local en = fmt(s.en) .. ((s.en ~= nil and not s.en_driven) and "*" or "")
     local rail = fmt(s.rail) .. (s.inherited and "*" or "")
     out("%s", row("node" .. n, s.power, rail, en, fmt(s.latch), usbmode(u.device), fmt(u.boot),
-      fmt(serial[n] and serial[n].baud), note))
+      fmt(serial[n] and serial[n].baud), pvid, vlans, note))
     if s.en_err and v then ctx.log:warning("node%s: %s", n, s.en_err) end
   end
   if v then
@@ -1046,6 +1070,108 @@ local serial = {
 serial.status = serial_show
 serial.DEFAULT = serial_show
 
+-- "node vlan [list] [NODES]": the VLANs of the node ports; "node vlan
+-- add|del|set [pvid VID|none] [VIDS] NODES": changed, applied, stored.
+-- VIDS and NODES: the trailing words that are node ids are the nodes, but
+-- one word stays for the VIDs when no pvid is given ("vlan add 3 2": VID 3
+-- on node 2); "pvid" takes the next word (del: none)
+local vlan = {
+  PRIORITY = { "list", "status" },
+  ARGS = { add = { "pvid" }, del = { "pvid" }, set = { "pvid" } },
+  VALUES = { pvid = { "none" } },
+  NODES = true,
+  DEFAULT_NODES = true,
+  -- other names of del: no completion, no API route
+  HIDDEN = { remove = true, rm = true },
+}
+
+local function pvid_text(p) if p == nil then return "-" end return p and tostring(p) or "none" end
+local function vids_text(l) return (l and #l > 0) and net.format_vids(l) or "-" end
+
+local function vlan_show(argv, i, ctx)
+  local opts, e = parse_args(argv, i, ctx)
+  if not opts then return nil, e end
+  local res, ae = ctx.actions.vlan_list(ctx, request(ctx))
+  if not res then return nil, ae end
+  out("%-5s %-5s %-16s %-7s %s", "NODE", "PVID", "TAGGED", "SOURCE", "SWITCH NOW")
+  for _, x in ipairs(res.nodes) do
+    local now
+    if x.missing then
+      now = "no port " .. x.port
+    elseif x.differs then
+      now = string.format("pvid %s, tagged %s%s  ! not as set ('board sync' sets it)", pvid_text(x.live.pvid),
+        net.format_vids(x.live.tagged), x.live.untagged and (", untagged " .. net.format_vids(x.live.untagged)) or "")
+    else
+      now = "as set"
+    end
+    out("%-5s %-5s %-16s %-7s %s", "node" .. x.node, pvid_text(x.pvid), vids_text(x.tagged),
+      x.set and "set" or "switch", now)
+  end
+  return true
+end
+vlan.list = vlan_show
+vlan.status = vlan_show
+vlan.DEFAULT = vlan_show
+
+-- a node spec ("2", "1,3", "2-4", "all") without touching ctx
+local function is_node_spec(tok, max)
+  local ok, e = parse_ids(tok, {}, max)
+  return ok and not e
+end
+
+local function vlan_change(action)
+  return function(argv, i, ctx)
+    local toks, pvid = {}, nil
+    local j = i
+    while argv[j] do
+      local w = argv[j]
+      if w == "pvid" then
+        if action == "del" then
+          pvid = true
+        else
+          if argv[j + 1] == nil then return err("pvid: expected a VID" .. (action == "set" and " or none" or "")) end
+          pvid = argv[j + 1]
+          j = j + 1
+        end
+      else
+        toks[#toks + 1] = w
+      end
+      j = j + 1
+    end
+    local k = #toks
+    local keep = pvid == nil and 1 or 0
+    while k > keep and is_node_spec(toks[k], ctx.ops.p.nodes) do k = k - 1 end
+    for m = k + 1, #toks do
+      local ok, pe = parse_ids(toks[m], ctx, ctx.ops.p.nodes)
+      if pe then return nil, pe end
+      if not ok then return err("unexpected '" .. toks[m] .. "'") end
+    end
+    local vt = {}
+    for m = 1, k do vt[#vt + 1] = toks[m] end
+    local vids = #vt > 0 and table.concat(vt, ",") or nil
+    local res, ae = ctx.actions.vlan_change(ctx, request(ctx, { action = action, vids = vids, pvid = pvid }),
+      function(x)
+        for _, w in ipairs(x.warnings or {}) do ctx.log:warning("%s%s", srv(ctx), w) end
+        if x.error then
+          ctx.log:err("%snode%d: %s", srv(ctx), x.node, x.error.errmsg or "?")
+          return
+        end
+        local did = {}
+        if x.changes and #x.changes > 0 then did[#did + 1] = table.concat(x.changes, ", ") end
+        if x.stored and not (x.changes and #x.changes > 0) then did[#did + 1] = "stored" end
+        out("node%d: vlan pvid %s, tagged %s%s%s", x.node, pvid_text(x.pvid), vids_text(x.tagged),
+          #did > 0 and (" (" .. table.concat(did, "; ") .. ")") or "", x.changed and "" or " (unchanged)")
+      end)
+    if res then print_saved(ctx, res.saved) end
+    return done(res, ae)
+  end
+end
+vlan.add = vlan_change("add")
+vlan.del = vlan_change("del")
+vlan.set = vlan_change("set")
+vlan.remove = vlan.del
+vlan.rm = vlan.del
+
 local node = {
   PRIORITY = { "status", "power", "msd", "inventory", "usb", "serial" },
   NODES = true,
@@ -1057,6 +1183,7 @@ local node = {
   erase = erase,
   inventory = inventory,
   serial = serial,
+  vlan = vlan,
   -- completion: boot's DATA word sbc and its values; the image names
   -- (COMPLETE, from the files); flash/erase: image and dev, their values
   -- found by a function (VALUES)
@@ -1082,7 +1209,7 @@ function node.DEFAULT(argv, i, ctx)
         return err(string.format("the nodes go last now: '%s %s %s'",
           ctx.prog_node or "node", table.concat(rest, " "), table.concat(ids, " ")))
       end
-      return err(string.format("unknown class '%s', expected status, power, msd, boot, flash, erase, inventory, usb, serial or nodes", argv[j]))
+      return err(string.format("unknown class '%s', expected status, power, msd, boot, flash, erase, inventory, usb, serial, vlan or nodes", argv[j]))
     end
     j = j + 1
   end
@@ -1272,6 +1399,15 @@ function boardcmd.sync(argv, i, ctx)
       out("node%d: serial %s %d raw (unchanged)", x.node, x.tty, x.baud)
     end
   end
+  for _, x in ipairs(r.vlan or {}) do
+    if x.error then
+      ctx.log:warning("%svlan: %s", x.node and ("node" .. x.node .. ": ") or "", x.error.errmsg or "?")
+    elseif #x.changes > 0 then
+      out("node%d: vlan %s (set)", x.node, table.concat(x.changes, ", "))
+    else
+      out("node%d: vlan (unchanged)", x.node)
+    end
+  end
   print_saved(ctx, r.saved)
   for _, s in ipairs(r.status.nodes) do
     if s.power ~= "on" and s.power ~= "off" then
@@ -1386,6 +1522,13 @@ serial.API = { status = { method = "GET", call = "serial_speed" } }
 speed.API = {
   status = { method = "GET", call = "serial_speed" },
   set = { method = "POST", call = "serial_speed_set", fields = { "speed" } },
+}
+vlan.API = {
+  status = { method = "GET", call = "vlan_list" },
+  list = { method = "GET", call = "vlan_list" },
+  add = { method = "POST", call = "vlan_change", req = { action = "add" }, fields = { "vids", "pvid" } },
+  del = { method = "POST", call = "vlan_change", req = { action = "del" }, fields = { "vids", "pvid" } },
+  set = { method = "POST", call = "vlan_change", req = { action = "set" }, fields = { "vids", "pvid" } },
 }
 boardcmd.API = { status = { method = "GET", call = "board_status" } }
 -- TODO: image add|upload (a streamed body: over the 64 KiB body limit of
@@ -1697,7 +1840,9 @@ function M.complete(words)
       else return {} end
     end
     if not only_ids then
-      for _, k in ipairs(CLI.keys(t)) do c[#c + 1] = k end
+      for _, k in ipairs(CLI.keys(t)) do
+        if not (t.HIDDEN and t.HIDDEN[k]) then c[#c + 1] = k end
+      end
     elseif t.ARGS and t.ARGS.DEFAULT then
       for _, w in ipairs(t.ARGS.DEFAULT) do c[#c + 1] = w end
     end

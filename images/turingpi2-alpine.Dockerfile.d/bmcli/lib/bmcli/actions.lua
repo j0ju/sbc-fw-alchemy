@@ -21,6 +21,7 @@
 
 local lock = require("bmcli.lock")
 local state = require("bmcli.state")
+local net = require("bmcli.net")
 
 local A = {}
 
@@ -175,6 +176,20 @@ local function switch(ctx, list, what, fn, each)
   return res
 end
 
+-- a node's VLANs: effective (stored over live), stored or not, the live
+-- ones and whether they differ
+local function vlan_item(t, live, n)
+  local eff, lp, stored = net.node_port(t, live, n)
+  local item = { node = n, port = "node" .. n, pvid = eff.pvid, tagged = eff.tagged, set = stored }
+  if lp then
+    item.live = { pvid = lp.pvid, tagged = lp.tagged, untagged = #lp.untagged > 0 and lp.untagged or nil }
+    item.differs = not net.equal_port(eff, lp)
+  else
+    item.missing = true
+  end
+  return item
+end
+
 --- node status ---
 
 -- the status view of the nodes: USB routing, power, USB mode, boot pin,
@@ -194,7 +209,15 @@ function A.status(ctx, req)
   local inv, known = ctx.ops:inventory_list(), {}
   local sl, serial = ctx.ops:serial_list(), {}
   for _, n in ipairs(list) do known[n], serial[n] = inv[n], sl[n] end
-  return { nodes = list, status = st, inventory = known, serial = serial }
+  -- the VLANs of each node port, as they are (no switch: left out)
+  local vlan
+  local live = ctx.ops.hal.net_show and net.live(ctx.ops)
+  if live then
+    local t = state.load_saved(ctx.ops.hal) or {}
+    vlan = {}
+    for _, n in ipairs(list) do vlan[n] = vlan_item(t, live, n) end
+  end
+  return { nodes = list, status = st, inventory = known, serial = serial, vlan = vlan }
 end
 
 --- power ---
@@ -484,6 +507,107 @@ function A.serial_speed_set(ctx, req, each)
   end)
 end
 
+--- node VLANs (net.lua) ---
+
+local function state_result(r, se)
+  if r then
+    return { changed = r.changed, cache = r.cache, path = r.path, flushed = r.flushed, why = r.why,
+      flush_error = r.flush_err }
+  end
+  return { error = se or { errmsg = "?" } }
+end
+
+-- { nodes = { { node, port, pvid (VID | false), tagged, set, live = {
+-- pvid, tagged, untagged }, differs } | { ..., missing = true } } }
+function A.vlan_list(ctx, req)
+  local list = A.nodes(ctx, req)
+  local live, e = net.live(ctx.ops)
+  if not live then return nil, e end
+  local t = state.load_saved(ctx.ops.hal) or {}
+  local res = { nodes = {} }
+  for _, n in ipairs(list) do res.nodes[#res.nodes + 1] = vlan_item(t, live, n) end
+  return res
+end
+
+-- req.action add|del|set, req.vids (VIDs: "10,20-23", a list; "none" for
+-- set), req.pvid (add: a VID; set: a VID or "none"; del: true). Checked for
+-- all nodes first (add pvid on a node with a PVID: kind state, nothing
+-- changed), then applied and stored. { action, nodes = { { node, port,
+-- pvid, tagged, previous = { pvid, tagged }, changes, warnings, stored,
+-- changed } | { node, ..., error } }, saved }
+function A.vlan_change(ctx, req, each)
+  local action = req.action
+  if action ~= "add" and action ~= "del" and action ~= "set" then
+    return err("vlan: expected add, del or set, got '" .. tostring(action) .. "'")
+  end
+  local list, le = nodes_given(ctx, req, "vlan " .. action)
+  if not list then return nil, le end
+  local vids, pvid
+  if req.vids ~= nil then
+    local v, ve = net.parse_vids(req.vids)
+    if not v then return nil, ve end
+    if #v == 0 and action ~= "set" then return err("vlan " .. action .. ": none only goes with set") end
+    vids = v
+  end
+  if req.pvid ~= nil and req.pvid ~= false then
+    if action == "del" then
+      pvid = true
+    else
+      local p, pe = net.parse_pvid(req.pvid, action == "set")
+      if p == nil then return nil, pe end
+      pvid = p
+    end
+  elseif req.pvid == false and action == "set" then
+    pvid = false
+  end
+  if not vids and pvid == nil then
+    return err("vlan " .. action .. ": give VIDs (eg. 10,20-23) or pvid" .. (action == "set" and " VID|none" or
+      (action == "add" and " VID" or "")))
+  end
+  return locked(ctx, "node vlan " .. action .. " " .. ids(list), function()
+    local live, e = net.live(ctx.ops)
+    if not live then return nil, e end
+    local t = state.load_saved(ctx.ops.hal) or {}
+    t.board = ctx.ops.p.name
+    -- all nodes checked before anything is changed
+    local plan = {}
+    for _, n in ipairs(list) do
+      local eff, lp = net.node_port(t, live, n)
+      local new, w = net.change(eff, action, vids, pvid, "node" .. n)
+      if not new then return nil, w end
+      plan[#plan + 1] = { n = n, eff = eff, lp = lp, new = new, warn = w }
+    end
+    local res, dirty, first_err = { action = action, nodes = {} }, false, nil
+    for _, x in ipairs(plan) do
+      local port = "node" .. x.n
+      local item = { node = x.n, port = port, pvid = x.new.pvid, tagged = x.new.tagged,
+        previous = { pvid = x.eff.pvid, tagged = x.eff.tagged }, warnings = x.warn }
+      if not x.lp then
+        item.error = { errmsg = port .. " is no port of the switch", exitcode = 2, kind = "failed" }
+      else
+        local d, ae = net.port_apply(ctx.ops, port, x.new, x.lp)
+        if d then item.changes = d else item.error = ae end
+      end
+      first_err = first_err or item.error
+      local kp = "node" .. x.n .. "_vlan_pvid"
+      local kt = "node" .. x.n .. "_vlan_tagged"
+      local before = (t[kp] or "") .. "|" .. (t[kt] or "")
+      net.port_to_state(t, net.node_prefix(x.n), x.new)
+      item.stored = before ~= t[kp] .. "|" .. t[kt]
+      dirty = dirty or item.stored
+      item.changed = item.stored or (item.changes ~= nil and #item.changes > 0)
+      res.nodes[#res.nodes + 1] = item
+      if each then each(item) end
+    end
+    if dirty and not ctx.dry then res.saved = state_result(state.save(ctx.ops.hal, t)) end
+    if first_err then
+      return res, { errmsg = "vlan stored, not all ports set", exitcode = first_err.exitcode,
+        kind = A.kind(first_err) }
+    end
+    return res
+  end)
+end
+
 --- board ---
 
 -- { board, model, boot = ops:boot_info(), + A.status }
@@ -574,6 +698,8 @@ function A.board_sync(ctx)
     if not r then return nil, e end
     -- the node consoles to their speed (a missing tty: nothing to set)
     r.serial = ctx.ops:serial_sync()
+    -- the stored node VLANs (nodes without stored ones: left as they are)
+    r.vlan = net.sync_nodes(ctx.ops, state.load_saved(ctx.ops.hal) or {})
     if not ctx.dry and os.getenv("BMCLI_AUTOSAVE") ~= "0" then
       local s, se = ctx.ops:save()
       if s then
