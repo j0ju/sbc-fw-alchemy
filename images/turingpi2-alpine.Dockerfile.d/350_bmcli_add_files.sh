@@ -38,6 +38,12 @@ done
 for f in "$BMCLI_SRC"/lib/bmcli/hal/linux.lua "$BMCLI_SRC"/lib/bmcli/hal/dryrun.lua; do
   install -m 0644 "$f" "/target$BMCLI_PREFIX/lib/bmcli/hal/"
 done
+# the web GUI, static files served by the API server below /gui/
+# (api_www=, default /opt/bmcli/www); /docs/ next to it comes from 150
+mkdir -p "/target$BMCLI_PREFIX/www/gui"
+for f in "$BMCLI_SRC"/www/gui/*; do
+  install -m 0644 "$f" "/target$BMCLI_PREFIX/www/gui/"
+done
 # user callables in PATH: relative symlinks in /usr/local/bin
 mkdir -p /target/usr/local/bin
 for f in bmcli Node; do

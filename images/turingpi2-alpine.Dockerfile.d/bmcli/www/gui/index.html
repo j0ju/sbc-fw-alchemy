@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>bmcli</title>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<!-- (C) 2026 Joerg Jungermann, GPLv2 see LICENSE
+     The bmcli web GUI: plain ES module, no build step, no CDN. Talks to
+     the API below /api/v1 with the session cookie of POST /api/v1/login. -->
+<div id="app">
+  <aside id="side">
+    <div class="brand">
+      <button id="menu" class="icon" type="button" aria-label="menu" aria-expanded="false">&#9776;</button>
+      <span class="logo">bmcli</span>
+      <span id="board" class="muted"></span>
+    </div>
+    <nav id="nav" aria-label="sections"></nav>
+    <section id="lastlog" aria-label="last actions">
+      <h3>Last actions</h3>
+      <ol id="actions"></ol>
+    </section>
+  </aside>
+  <main id="main">
+    <header id="bar">
+      <h1 id="title">bmcli</h1>
+      <span id="who" class="muted"></span>
+    </header>
+    <div id="pending" class="banner" hidden></div>
+    <div id="content"></div>
+  </main>
+</div>
+<dialog id="confirm">
+  <form method="dialog">
+    <p id="confirm-text"></p>
+    <menu>
+      <button value="no" type="submit">Cancel</button>
+      <button value="yes" type="submit" class="danger" id="confirm-yes">OK</button>
+    </menu>
+  </form>
+</dialog>
+<div id="toasts" aria-live="polite"></div>
+<noscript>The bmcli GUI needs JavaScript. The CLI and the REST API (/docs/) work without.</noscript>
+</body>
+</html>

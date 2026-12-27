@@ -73,7 +73,7 @@ reformatted, long lists cut (`...`).
 | HTTP | `kind` | when |
 |---|---|---|
 | 400 | `usage` | unknown field, bad node, bad seconds, malformed JSON, nodes missing on a switch, a bad `target`, `sbc` or `kind` |
-| 401 | `unauthorized` | TCP without credentials, wrong ones, expired session (with `WWW-Authenticate: Basic realm=...`) |
+| 401 | `unauthorized` | TCP without credentials, wrong ones, expired session (with `WWW-Authenticate: Basic realm=...`, not for a request with `X-Requested-With`: a script, eg. the GUI, shows its own login instead of the browser's dialog) |
 | 403 | `forbidden` | a static token whose scopes do not cover the path |
 | 404 | `notfound` | no such route (CLI only commands too: `board save`, ...) |
 | 405 | `usage` | wrong method (`Allow:` names the right one) |
@@ -172,6 +172,7 @@ static token).
 | GET | `/api/v1/node/vlan`, `.../status`, `.../list` | `node vlan` | nodes |
 | POST | `/api/v1/node/vlan/add`, `.../del`, `.../set` | `node vlan add\|del\|set` | nodes (required), vids, pvid |
 | GET | `/api/v1/board`, `/api/v1/board/status` | `board` | |
+| GET | `/api/v1/board/metrics` | `board metrics` | |
 | GET | `/api/v1/board/network`, `.../status`, `.../show` | `board network` | |
 | POST | `/api/v1/board/network/set` | `board network set` | mode, bond, hash, lacp, try |
 | POST | `/api/v1/board/network/vlan/add`, `.../del`, `.../set` | `board network vlan ...` | ports, vids, pvid, try |
@@ -445,6 +446,14 @@ at a time: a second one is 409 (kind `busy`). Answer: `what`, `changed`,
 `changed: false` when the config is already so (nothing tried). With
 `dry`: the steps, nothing tried. `revert` undoes the try at once (`nothing:
 true` when none is pending).
+
+### `GET /api/v1/board/metrics`
+
+The samples of `GET /metrics` as JSON, as `bmcli board metrics` prints
+them when stdout is no terminal: `{ families = [ { name, type, help,
+samples = [ { labels = [ [KEY, VALUE], ... ], value } ] } ] }`. Read only,
+no lock; scope `board` (the web GUI's health tiles), `/metrics` stays the
+scrapers' with scope `metrics`.
 
 ### `GET /api/v1/board`, `/api/v1/board/status`
 

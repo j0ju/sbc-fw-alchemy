@@ -298,6 +298,9 @@ function api.handle(req, env)
       local s, h, b = fail(st or 401, st == 403 and "forbidden" or (st == 503 and "failed" or "unauthorized"),
         msg or "authentication required")
       for k, v in pairs(hdr or {}) do h[k] = v end
+      -- a script (the GUI: X-Requested-With) shows its own login: no
+      -- browser dialog
+      if (req.headers or {})["x-requested-with"] then h["www-authenticate"] = nil end
       return s, h, b
     end
     if path == "/api/v1/logout" then

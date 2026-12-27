@@ -691,8 +691,14 @@ function hal.size(path)
   return real.size(path)
 end
 
+-- the mdev hook (board/common.lua usb.link_hook): there when simulated
+-- (mockctl.lua mdev 1), never the one of the host (an image with bmcli
+-- has it: msd would wait for links nobody makes)
+local LINK_HOOK = "/etc/mdev.d/node-storage"
+
 function hal.exists(path)
   local w = load()
+  if path == LINK_HOOK then return w.mdev ~= nil end
   if latch_file(path) or w.files[path] ~= nil or (w.ttys or {})[path] then return true end
   if w.dirs and (w.dirs[path] or w.links[path]) then return true end
   return real.exists(path)

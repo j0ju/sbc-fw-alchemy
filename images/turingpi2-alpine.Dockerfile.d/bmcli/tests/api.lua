@@ -55,6 +55,13 @@ local R = env.routes
 check(R["/api/v1/node"] and R["/api/v1/node"].method == "GET", "route GET /api/v1/node")
 check(R["/api/v1/node/power/on"] and R["/api/v1/node/power/on"].method == "POST", "route POST /api/v1/node/power/on")
 check(R["/api/v1/board"] and R["/api/v1/board/status"], "route /api/v1/board")
+do
+  local st, a = call("GET", "/api/v1/board/metrics")
+  local names = {}
+  for _, f in ipairs(a and a.result and a.result.families or {}) do names[f.name] = f end
+  check(st == 200 and names.bmcd_build_info and names.bmcd_board_info, "GET /api/v1/board/metrics: the families")
+  check(call("POST", "/api/v1/board/metrics", "{}") == 405, "POST /api/v1/board/metrics: 405")
+end
 check(not R["/api/v1/board/save"] and not R["/api/v1/board/sync"] and not R["/api/v1/node/inventory/up"], "CLI only: not routed")
 check(R["/api/v1/image/list"] and R["/api/v1/image/list"].call == "image_list", "route GET /api/v1/image/list")
 check(not R["/api/v1/image"] and not R["/api/v1/img"] and not R["/api/v1/img/list"] and not R["/api/v1/image/ls"]
@@ -477,6 +484,12 @@ do
   check(refused == 0, "static: no login asked")
   st = get("/api/v1/node")
   check(st == 401 and refused == 1, "static: the API still asks for a login")
+  senv.auth.check = function() return nil, 401, "no", { ["www-authenticate"] = 'Basic realm="x"' } end
+  st, h = get("/api/v1/node")
+  check(st == 401 and h["www-authenticate"], "401: WWW-Authenticate")
+  st, h = api.handle({ method = "GET", target = "/api/v1/node", path = "/api/v1/node", query = {},
+    headers = { ["x-requested-with"] = "bmcli-gui" }, body = "" }, senv)
+  check(st == 401 and not h["www-authenticate"], "401 with X-Requested-With: no WWW-Authenticate (no browser dialog)")
   st = get("/guide")
   check(st == 401, "static: only whole segments (/guide is no /gui)")
   senv.www = nil

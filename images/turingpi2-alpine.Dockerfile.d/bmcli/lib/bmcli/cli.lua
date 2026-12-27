@@ -1715,7 +1715,7 @@ image.DEFAULT = image.list
 -- fields (req), DATA words in seconds (seconds: <word>_ms in the request),
 -- fields passed on as they are (fields). "status" also answers on the
 -- table's own path (/api/v1/node/power). Not listed, CLI only: board save,
--- flush, restore, sync, metrics (GET /metrics is the API's); inventory up (= refresh); aliases of a table
+-- flush, restore, sync; inventory up (= refresh); aliases of a table
 -- (M.commands.ALIASES: img); image ls (= list); image alone (= list,
 -- the CLI's DEFAULT: the API has /api/v1/image/list only).
 local GET_STATUS = { method = "GET", call = "status" }
@@ -1755,7 +1755,11 @@ vlan.API = {
   del = { method = "POST", call = "vlan_change", req = { action = "del" }, fields = { "vids", "pvid" } },
   set = { method = "POST", call = "vlan_change", req = { action = "set" }, fields = { "vids", "pvid" } },
 }
-boardcmd.API = { status = { method = "GET", call = "board_status" } }
+boardcmd.API = {
+  status = { method = "GET", call = "board_status" },
+  -- the samples of GET /metrics as JSON (the GUI's health tiles)
+  metrics = { method = "GET", call = "board_metrics" },
+}
 network.API = {
   status = { method = "GET", call = "net_show" },
   show = { method = "GET", call = "net_show" },
