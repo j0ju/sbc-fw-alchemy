@@ -1,4 +1,4 @@
-To change kenrel config steps inside of the container:
+To change the kernel config, inside the container:
  * `IRun turingpi2-buildroot.Workspace.d`
  * `cd /workspace/bmc-firmware/buildroot`
  * `make linux-menuconfig`
@@ -8,7 +8,7 @@ To change kenrel config steps inside of the container:
  * `make linux-update-defconfig` (BR2_LINUX_KERNEL_CUSTOM_CONFIG_FILE=...)
  * `cp /workspace/bmc-firmware/tp2bmc/board/tp2bmc/linux_defconfig /src/images/turingpi2-buildroot.Workspace.d/linux_defconfig`
 
-To change buildroots pakcage config
+To change buildroot's package config:
 From https://buildroot.org/downloads/manual/customize-configuration.txt :
 
  > ...

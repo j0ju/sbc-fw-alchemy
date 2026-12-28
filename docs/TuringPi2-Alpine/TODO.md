@@ -26,21 +26,14 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
     * (/) `pwr`, `on`, `off` (one multicall script): on `bmcli node power`,
       steps left to right (`pwr off 3 on 3`), modes on, off, reset,
       shutdown; tests in `bmcli/tests/run.sh`
-    * `msd`: `tpi advanced -n N msd` -> `bmcli node msd start N`
-    * `intusb N` (`tpi usb -n N -b device`) -> `bmcli node usb route bmc N`
-    * `extusb`, `intusb`, `otg` (`tpi usb -n N device|host [-b]`: node as
-      USB device to the USB-A port or to the BMC, node as host): bmcli has
-      no command for the USB routing alone yet: the options per revision
-      and CLI proposals for `bmcli board usb` are in
-      [TuringPi2-USB-Routing.md](TuringPi2-USB-Routing.md).
-      v2.4: one node via the mux, its role by `nodeN-usbotg-dev`; v2.5:
-      every node on the hub to the BMC or the USB-C port, only node 1 to
-      its USB-A port, no role line (but node 1's)
-    * `FlashNode`, `PatchNode`: call `msd`, then find the disk by its SCSI
-      vendor `Rockchip` / `RPi-MSD-` (the old loaders only); the storage
-      gadgets have the disk name there (`mmcblk0`, `nvme0n1`, `sda`) and
-      several disks per node: take `/dev/nodeN/<disk>` (mdev hook), with an
-      option for the target disk; their `on`/`off` calls work (`pwr`)
+    * (/) `msd`: `tpi advanced -n N msd` -> `bmcli node msd N` (and
+      `msd stop N`, `msd`); tests in `bmcli/tests/run.sh`
+    * (-) `intusb`, `extusb`, `otg` (`tpi usb -n N device|host [-b]`)
+      removed (12/2026): to the BMC is `bmcli node usb route bmc N`; USB-A
+      and USB-C routing (node as device or host) has no bmcli command yet:
+      the options per revision and CLI proposals for `bmcli board usb` are
+      in [TuringPi2-USB-Routing.md](TuringPi2-USB-Routing.md)
+    * `FlashNode`, `PatchNode`: to fix, see below
     * `RK1-Boot-from-eMMC`: only calls `on`, works; check that U-Boot's
       `autoboot:` prompt still reaches the console in time
     * `SN`: no change
@@ -49,11 +42,29 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
     `100_install_rkdevloptool.sh` ("install bmcd" comment), `Makefile.ext`
     (bmcd tarball target, `build_bmcd.sh`); `interfaces.d/ge0`, `ge1` see
     VLANs above
-* [README.md](README.md): `flash IMG NODE` is documented, the image has
-  `FlashNode` (other options); `PatchNode` still "TBD"; check
-  `MMC` against `OS` (both in the overlay recipe)
+* fix `FlashNode` and `PatchNode` (in `273_seed_config.sh.d/usr/local/bin`),
+  broken since bmcli's storage gadgets replaced the old msd loaders:
+  * they call `msd` (now `bmcli node msd`, works), then find the disk by
+    its SCSI vendor `Rockchip` / `RPi-MSD-` (`FlashNode`'s
+    `find_usb_device`): the old loaders only; the storage gadgets have the
+    disk name there (`mmcblk0`, `nvme0n1`, `sda`) and several disks per
+    node
+  * take `/dev/nodeN/<disk>` (mdev hook) instead, with an option for the
+    target disk (default: the eMMC); the SBC type (RK1, CM4: boot dir
+    `boot` or `boot/firmware`) from `bmcli node inventory` or the gadget
+  * their `on`/`off` calls work (`pwr`)
+  * or drop them where bmcli covers it: `bmcli node flash image` writes an
+    image; missing there: a root filesystem tarball onto a fresh
+    filesystem (`FlashNode`), patch directories (`PatchNode`)
+  * tests with the mock, as for `msd` and `pwr` in `bmcli/tests/run.sh`
+
+* (/) [README.md](README.md) (12/2026): split into usage (README) and
+  design ([ReadOnly-Rootfs-Overlay.md](ReadOnly-Rootfs-Overlay.md),
+  [Rootfs-Compression-Evaluation.md](Rootfs-Compression-Evaluation.md),
+  [NAND.md](NAND.md), [uboot.md](uboot.md)); documents `FlashNode`,
+  `PatchNode`, `OS` (`MMC` is a link to it)
 * (/) chrony
-  * start with no ressource and add them dynamically via chronyc ?
+  * start with no sources and add them dynamically via chronyc?
 * add basic firewall (iptables is installed, no rules: all ACCEPT)
 
 * idea, slimmer image (12/2026): can dbus go?
@@ -76,3 +87,12 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
   on v2.4 and v2.5.1 boards) and ideas (big image with the gadget blobs,
   remote API client, rescue boot) are in
   [bmcli/CLAUDE.md](bmcli/CLAUDE.md), "Next" and "Ideas, not done"
+
+* ideas (from the old README):
+  * snapshots, backup, restore: (/) `OS snapshot` (create, rollback, dump,
+    `/mmc/TP2`) and `OS dump`; to check on the Turing Pi 2 image
+  * factory reset without losing the config? (eg. a fresh overlay, the
+    old one kept as a snapshot)
+  * gotty (or similar) as web terminal server for the node consoles
+  * users node1 to node4, SSH login only to view the serial console of
+    their node
