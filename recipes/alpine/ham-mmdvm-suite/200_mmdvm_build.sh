@@ -10,7 +10,8 @@ PS4="> ${0##*/}: "
 for repo in $REPOS; do
   project="${repo##*/}"
   project="${project%.git}"
-chroot /target /bin/sh <<EOchroot
+# -e: a failed build stops here, not at the install of its binary
+chroot /target /bin/sh -e <<EOchroot
   umask 022
   PS4="${PS4%: }::chroot::$project: "
   #set -x

@@ -39,8 +39,10 @@ chroot /target sh -eu <<EOchroot
   
   cp -a $PREFIX/src/MMDVMCal/MMDVMCal /opt/mmdvm/bin
   
-  cp -a $PREFIX/src/MMDVMHost/MMDVMHost /opt/mmdvm/bin
-  cp -a $PREFIX/src/MMDVMHost/RemoteCommand /opt/mmdvm/bin
+  # master builds MMDVM-Host (was MMDVMHost), RemoteCommand is gone (MQTT);
+  # MMDVMHost stays the name of the service and of its /etc/MMDVMHost.ini
+  cp -a $PREFIX/src/MMDVMHost/MMDVM-Host /opt/mmdvm/bin
+  ln -s MMDVM-Host /opt/mmdvm/bin/MMDVMHost
   
   cp -a $PREFIX/src/MMDVM_CM/DMR2YSF/DMR2YSF /opt/mmdvm/bin
   
