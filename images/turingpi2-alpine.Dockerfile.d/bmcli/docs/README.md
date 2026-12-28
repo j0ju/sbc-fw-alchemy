@@ -920,8 +920,9 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
   client's, not the proxy's. A connection without one is closed (a
   warning). Loopback addresses only: the header is trusted.
 - HTTPS (the image, `BMC_TLS=yes` in `/etc/conf.d/bmc`, default): the
-  `bmc` service runs hitch (TLS proxy, `/etc/bmcli/hitch.conf`, port 443)
-  in front of the API. On start it checks the certificate in hitch's
+  `bmc` service runs hitch (TLS proxy, `/etc/bmcli/hitch.conf`, port 443,
+  TLS 1.3 only, key exchange X25519MLKEM768 first) in front of the API.
+  On start it checks the certificate in hitch's
   `pem-file` (`/etc/ssl/bmcli/bmcli.pem`) and makes a self-signed one
   (EC P-256, 10 years, SAN: the hostname, `HOSTNAME.local`, the global
   addresses up then; `/overlay` made writable for it) when it is missing,
