@@ -74,3 +74,6 @@ grep -qx "prog=\"$PREFIX/bin/svxlink\"" /target/etc/init.d/SVXLink || {
   exit 1
 }
 [ -x "/target/$PREFIX/bin/svxlink" ]
+
+! [ -x /target/usr/local/sbin/update-rc ] || \
+  chroot /target /usr/local/sbin/update-rc 1> /dev/null
