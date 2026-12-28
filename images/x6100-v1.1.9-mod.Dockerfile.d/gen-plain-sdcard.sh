@@ -27,7 +27,9 @@ while [ -n "$1" ]; do
 done
 
 #--- calculate image size
-USAGE_KB="$(du -sk /target | { read kb _; echo $kb; })"
+# --apparent-size: du of the blocks is the compressed size on a compressing
+# docker storage (zfs), half of what the ext4 of the image needs
+USAGE_KB="$(du -sk --apparent-size /target | { read kb _; echo $kb; })"
 
 
 MIN_FREE_SPACE_KB="$(( MIN_FREE * 1024 ))" # 0.5GB in KB
