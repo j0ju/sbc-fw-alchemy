@@ -1,5 +1,17 @@
 #!/bin/sh
 # (C) 2023-2026 Joerg Jungermann, GPLv2 see LICENSE
+#
+# msd NODE         the node's disks as block devices on the BMC
+#                  (/dev/nodeN/...), by its storage gadget (bmcli node msd)
+# msd stop NODE    out of msd again (node off)
+# msd              status of the nodes
+# The rest as bmcli takes it, see bmcli node msd help. BMCLI: the bmcli to
+# call (default bmcli).
+: "${BMCLI:=bmcli}"
 
-set -ex
-tpi advanced -n $1 msd
+case "${1:-}" in
+  -h | --help ) sed -n '3,9p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+esac
+exec $BMCLI node msd "$@"
+
+# vim: ts=2 sw=2 et foldmethod=indent ft=sh

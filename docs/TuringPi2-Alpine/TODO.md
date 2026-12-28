@@ -28,12 +28,11 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
       shutdown; tests in `bmcli/tests/run.sh`
     * (/) `msd`: `tpi advanced -n N msd` -> `bmcli node msd N` (and
       `msd stop N`, `msd`); tests in `bmcli/tests/run.sh`
-    * (-) `intusb`, `extusb`, `otg` (`tpi usb -n N device|host [-b]`)
-      removed (12/2026): to the BMC is `bmcli node usb route bmc N`; USB-A
-      and USB-C routing (node as device or host) has no bmcli command yet:
-      the options per revision and CLI proposals for `bmcli board usb` are
-      in [TuringPi2-USB-Routing.md](TuringPi2-USB-Routing.md)
-    * `FlashNode`, `PatchNode`: to fix, see below
+    * `FlashNode`, `PatchNode`: call `msd`, then find the disk by its SCSI
+      vendor `Rockchip` / `RPi-MSD-` (the old loaders only); the storage
+      gadgets have the disk name there (`mmcblk0`, `nvme0n1`, `sda`) and
+      several disks per node: take `/dev/nodeN/<disk>` (mdev hook), with an
+      option for the target disk; their `on`/`off` calls work (`pwr`)
     * `RK1-Boot-from-eMMC`: only calls `on`, works; check that U-Boot's
       `autoboot:` prompt still reaches the console in time
     * `SN`: no change

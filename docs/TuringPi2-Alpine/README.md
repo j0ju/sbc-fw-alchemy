@@ -141,8 +141,9 @@ call `bmcli node power` (one multicall script).
  * `off NODES`
  * `pwr MODE NODES [MODE NODES ...]` - MODE on, off, reset, shutdown;
    left to right, eg. `pwr off 3 on 3` power cycles node 3
- * `msd NODE` - still calls tpi (gone), use `bmcli node msd start NODE`:
-   the node's storage as block devices on the BMC (`/dev/nodeN/...`)
+ * `msd NODE` - `bmcli node msd NODE`: the node's disks as block devices
+   on the BMC (`/dev/nodeN/...`), see [Storage-Gadget.md](Storage-Gadget.md);
+   `msd stop NODE` ends it (node off), `msd` shows the status
 
 `extusb`, `intusb`, `otg` still call tpi (gone) as well; bmcli has no
 command for the USB routing alone yet, see [TODO.md](TODO.md).
@@ -327,5 +328,5 @@ When copying or dumping an overlay by hand, keep ACLs and xattrs
 
  * No OTA update as in the original firmware (bmcd web UI, tpi): update
    with `OS update`, see [Update](#update).
- * `msd`, `extusb`, `intusb`, `otg`, `FlashNode`, `PatchNode` still expect
-   tpi or the old msd loaders, see [TODO.md](TODO.md).
+ * `extusb`, `intusb`, `otg`, `FlashNode`, `PatchNode` still expect tpi
+   or the old msd loaders, see [TODO.md](TODO.md).

@@ -3106,6 +3106,23 @@ expect "E: multi-call script"
 export BMCLI_BOARD=v2_5
 if sh -n "$helpers/pwr"; then ok; else current="helper pwr: syntax"; fail "sh -n"; fi
 
+#--- helper script msd on top of bmcli node msd
+ln -sf "$helpers/msd" "$tmp/helpers/msd"
+export BMCLI_BOARD=v2_4
+fresh v2_4
+helper 0 msd 1
+expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+helper 0 msd
+expect "node1: USB 2207:350b"
+helper 2 msd 3
+expect "node1 is in msd"
+helper 0 msd stop 1
+expect "node1: msd stopped (power off)"
+helper 1 msd --help
+expect "msd stop NODE"
+export BMCLI_BOARD=v2_5
+if sh -n "$helpers/msd"; then ok; else current="helper msd: syntax"; fail "sh -n"; fi
+
 echo "passed: $passed, failed: $failed"
 [ "$failed" -eq 0 ]
 
