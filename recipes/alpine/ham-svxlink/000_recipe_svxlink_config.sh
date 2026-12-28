@@ -5,7 +5,7 @@ PS4="> ${0##*/}: "
 #set -x
 
 # common parameters for SVXLink build and install
-TAG=25.05.1
+TAG=26.05.2
 PREFIX="/opt/svxlink-$TAG"
 KEEP_SOURCE=no # yes
 NCPU=$(cat /proc/cpuinfo | grep -c ^processor) || NCPU=2

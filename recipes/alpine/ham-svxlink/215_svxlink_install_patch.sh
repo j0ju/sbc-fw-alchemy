@@ -67,3 +67,10 @@ find . ! -type d | \
       fi
     fi
 done
+
+# the init script names the versioned binary: fail on a TAG bump without it
+grep -qx "prog=\"$PREFIX/bin/svxlink\"" /target/etc/init.d/SVXLink || {
+  echo "E: /etc/init.d/SVXLink: prog is not $PREFIX/bin/svxlink" >&2
+  exit 1
+}
+[ -x "/target/$PREFIX/bin/svxlink" ]

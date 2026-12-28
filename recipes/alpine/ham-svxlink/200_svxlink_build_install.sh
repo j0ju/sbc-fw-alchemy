@@ -23,7 +23,10 @@ chroot /target /bin/sh -eu << EOF
   # prepare directory and build
   mkdir -p ../svxlink-build
   cd  ../svxlink-build
+  # -include cstdint: eg. trx/DtmfDecoderTest.cpp uses int16_t, but does not
+  # include <cstdint>, which the libstdc++ of gcc >= 13 no longer brings along
   cmake -DCMAKE_INSTALL_PREFIX="$PREFIX" -DSYSCONF_INSTALL_DIR=/etc -DLOCAL_STATE_DIR=/var -DUSE_QT=NO -DWITH_SYSTEMD=no -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_FLAGS="-include cstdint" \
     ../svxlink-git/src \
     #
   # build

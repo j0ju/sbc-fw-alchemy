@@ -8,7 +8,7 @@ command=/bin/sh
 command_args="/etc/init.d/${RC_SVCNAME} daemonize"
 command_background=true
 
-prog="/opt/svxlink-25.05.1/bin/svxlink"
+prog="/opt/svxlink-26.05.2/bin/svxlink"
 configfile="/etc/svxlink/svxlink.conf"
 user=svxlink
 runtimedir=/run/svxlink
