@@ -75,7 +75,6 @@ PKGS="$PKGS
 
 PKGS="$PKGS
   alsa-utils alsa-tools
-    alsa-tools-gui
     alsa-topology-conf
     alsa-plugins
     alsa-ucm-conf
