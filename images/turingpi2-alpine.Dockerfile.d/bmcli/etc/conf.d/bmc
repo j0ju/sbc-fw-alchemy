@@ -28,6 +28,23 @@
 #BMC_API_OPTS="log syslog"
 #BMC_API_WAIT=30
 
+# HTTPS by the API itself (with BMC_API=yes, default yes; luasec, TLS 1.3).
+# On start: the certificate BMC_TLS_PEM (key and chain in one PEM) checked,
+# a self-signed one made when missing, expired or made for another hostname
+# (/overlay made writable for that); a certificate of your own (no
+# BMC_TLS_PEM.self-signed marker) is used as it is. The API listens on
+# BMC_TLS_LISTEN and the unix sockets of api_listen: no plain HTTP, Secure
+# cookies. If that fails: a warning, api_listen as it is (port 80, plain
+# HTTP). New certificate: rm it, "rc-service bmc restart"; your own: put
+# it in place, "rc-service bmc reload" (the API executes itself again and
+# reads it).
+#BMC_TLS=yes
+#BMC_TLS_LISTEN=tls::443
+#BMC_TLS_PEM=/etc/ssl/bmcli/bmcli.pem
+# the self-signed one: days valid, the key (openssl req -newkey ...)
+#BMC_TLS_DAYS=3650
+#BMC_TLS_KEY="ec -pkeyopt ec_paramgen_curve:prime256v1"
+
 # where the state is kept: changes go to the cache (tmpfs), copied to the
 # persistent file when it is missing or the two are BMCLI_STATE_FLUSH_S
 # seconds apart, and on stop; the read-only default shipped with the image

@@ -19,6 +19,12 @@
 # socket /run/bmcli/api.sock; a local bmcli goes through it). The server
 # owns the state. On stop the daemon is stopped first. reload: SIGUSR1, the
 # daemon executes itself again (new code, same pid), synced again.
+# BMC_TLS=yes (default, with BMC_API=yes): HTTPS by the API itself
+# (luasec): the certificate checked, a self-signed one made when missing
+# (again when the hostname changed or it expired), the API started with its
+# TCP listeners replaced by BMC_TLS_LISTEN (tls::443): no plain HTTP. When
+# that fails (no luasec, a bad certificate, the port taken): a warning, the
+# API started again with the listeners of bmcli.conf (plain HTTP, port 80).
 # bmcli itself keeps no line requested.
 
 description="Turing Pi 2 board management (bmcli)"
@@ -38,11 +44,18 @@ description_reload="BMC_API=yes: the API daemon executes itself again (SIGUSR1)"
 : "${BMC_API_WAIT:=30}"
 api_pidfile=/run/bmcli/api.pid
 api_errfile=/run/bmcli/api.err
+: "${BMC_TLS:=yes}"
+: "${BMC_TLS_LISTEN:=tls::443}"
+: "${BMC_TLS_PEM:=/etc/ssl/bmcli/bmcli.pem}"
+# the self-signed certificate: days valid, key (openssl req -newkey)
+: "${BMC_TLS_DAYS:=3650}"
+: "${BMC_TLS_KEY:=ec -pkeyopt ec_paramgen_curve:prime256v1}"
+: "${BMCLI_CONF:=/etc/bmcli/bmcli.conf}"
 export BMCLI_LOCK_WAIT="$BMC_LOCK_WAIT"
 
 depend() {
   need sysfs dev localmount
-  after modules mdev hwdrivers kexec-load
+  after modules mdev hwdrivers kexec-load mmc hostname
   use logger
 }
 
@@ -73,15 +86,146 @@ start_pre() {
     yes|no ) ;;
     * ) eerror "BMC_API '$BMC_API', expected yes or no"; return 1 ;;
   esac
+  case "$BMC_TLS" in
+    yes|no ) ;;
+    * ) eerror "BMC_TLS '$BMC_TLS', expected yes or no"; return 1 ;;
+  esac
+}
+
+#--- TLS: HTTPS by the API (tls: listeners, luasec) ---
+
+# a writable /overlay for the certificate: an ro one is made writable
+# (/etc/init.d/mmc rw), tls_ro_again makes it ro again; as stop_pre in
+# /etc/conf.d/bmc
+tls_rw() {
+  tls_made_rw=
+  [ -x "${BMC_MMC_INIT:-/etc/init.d/mmc}" ] || return 0
+  awk '$2 == "/overlay" { split($4, o, ","); r = o[1] } END { exit r != "ro" }' \
+    "${BMC_MOUNTS:-/proc/mounts}" || return 0
+  "${BMC_MMC_INIT:-/etc/init.d/mmc}" rw > /dev/null && tls_made_rw=1
+}
+tls_ro_again() {
+  [ -n "$tls_made_rw" ] || return 0
+  "${BMC_MMC_INIT:-/etc/init.d/mmc}" ro > /dev/null || \
+    ewarn "/overlay not read-only again (/etc/init.d/mmc ro)"
+}
+
+# the subjectAltName of a new self-signed certificate: the hostname, its
+# .local (avahi), the global addresses up now
+tls_san() {
+  local h="$1" a san
+  san="DNS:$h,DNS:$h.local"
+  for a in $(ip -o addr show scope global 2> /dev/null | \
+      awk '$3 == "inet" || $3 == "inet6" { sub("/.*", "", $4); print $4 }'); do
+    san="$san,IP:$a"
+  done
+  printf '%s\n' "$san"
+}
+
+# makes a self-signed certificate for this host in $1 (key and certificate,
+# mode 0600, root), the marker $1.self-signed holds the hostname
+tls_make_cert() {
+  local pem="$1" h dir tmp rc
+  h="$(hostname)"
+  dir="${pem%/*}"
+  tmp="$pem.new.$$"
+  ebegin "Making a self-signed certificate for $h"
+  tls_rw
+  mkdir -p "$dir" && \
+  ( umask 077
+    openssl req -x509 -newkey $BMC_TLS_KEY -nodes -days "$BMC_TLS_DAYS" \
+      -subj "/CN=$h" -addext "subjectAltName=$(tls_san "$h")" \
+      -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" \
+      -keyout "$tmp.key" -out "$tmp.crt" 2> "$tmp.err" && \
+    cat "$tmp.key" "$tmp.crt" > "$tmp" ) && \
+  chmod 0600 "$tmp" && \
+  mv -f "$tmp" "$pem" && printf '%s\n' "$h" > "$pem.self-signed"
+  rc=$?
+  [ "$rc" -eq 0 ] || eerror "openssl: $(cat "$tmp.err" 2> /dev/null)"
+  rm -f "$tmp" "$tmp.key" "$tmp.crt" "$tmp.err"
+  sync
+  tls_ro_again
+  eend $rc "no certificate in $pem"
+}
+
+# the certificate in $1: made when missing; a self-signed one ($1.self-signed)
+# made again when the hostname changed or it expired; one of your own is
+# only checked (key and certificate belong together; expired: a warning)
+tls_cert() {
+  local pem="$1"
+  if [ ! -s "$pem" ]; then
+    tls_make_cert "$pem"
+    return
+  fi
+  if [ -f "$pem.self-signed" ]; then
+    if [ "$(cat "$pem.self-signed")" != "$(hostname)" ] || \
+        ! openssl x509 -noout -checkend 86400 -in "$pem" > /dev/null 2>&1; then
+      tls_make_cert "$pem"
+      return
+    fi
+  fi
+  if [ "$(openssl x509 -noout -pubkey -in "$pem" 2> /dev/null)" != \
+      "$(openssl pkey -pubout -in "$pem" 2> /dev/null)" ]; then
+    eerror "$pem: the key and the certificate do not belong together"
+    return 1
+  fi
+  openssl x509 -noout -checkend 0 -in "$pem" > /dev/null 2>&1 || \
+    ewarn "$pem: the certificate has expired"
+  return 0
+}
+
+# the API's listeners with TLS: $BMC_TLS_LISTEN first (it fails before
+# the unix socket appears), then the unix ones of bmcli.conf
+# (BMCLI_API_LISTEN first); as "listen X" words
+tls_listen_opts() {
+  local l="$BMCLI_API_LISTEN" spec t
+  if [ -z "$l" ]; then
+    l="$(sed -n -E 's/^[[:space:]]*api_listen[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p' \
+      "$BMCLI_CONF" 2> /dev/null | tail -n 1 | tr -d "\"'")"
+  fi
+  [ -n "$l" ] || l="unix:${BMCLI_RUN_DIR:-/run/bmcli}/api.sock"
+  for t in $BMC_TLS_LISTEN; do printf 'listen %s ' "$t"; done
+  for spec in $l; do
+    case "$spec" in
+      unix:* ) printf 'listen %s ' "$spec" ;;
+    esac
+  done
+  echo
+}
+
+# BMC_TLS=yes: the certificate and luasec there; sets tls_opts | fails (a
+# warning: plain HTTP)
+tls_prepare() {
+  tls_opts=
+  if ! lua5.4 -e 'require("ssl")' > /dev/null 2>&1; then
+    ewarn "TLS: no luasec (lua5.4-sec), plain HTTP"
+    return 1
+  fi
+  if ! tls_cert "$BMC_TLS_PEM"; then
+    ewarn "TLS: no certificate, plain HTTP"
+    return 1
+  fi
+  tls_opts="$(tls_listen_opts)"
 }
 
 # the API daemon (it syncs the board first); its early errors (before its
 # logger) in $api_errfile. Waits for the socket at most $BMC_API_WAIT s.
+# BMC_TLS=yes: with tls_opts first (api_try), plain when that fails.
 api_start() {
-  ebegin "Starting the bmcli API (board sync first)"
+  if [ "$BMC_TLS" = yes ] && tls_prepare; then
+    api_try $tls_opts && return 0
+    ewarn "TLS: the API did not start with $BMC_TLS_LISTEN, plain HTTP"
+  fi
+  api_try
+}
+
+# the API started with these options added; waits for its unix socket
+api_try() {
+  ebegin "Starting the bmcli API (board sync first)${*:+, $*}"
   mkdir -p /run/bmcli
+  BMCLI_API_TLS_CERT="${BMCLI_API_TLS_CERT:-$BMC_TLS_PEM}" \
   start-stop-daemon --start --background --make-pidfile --pidfile "$api_pidfile" \
-    --stderr "$api_errfile" --wait 1000 --exec "$BMCLI" -- api start $BMC_API_OPTS
+    --stderr "$api_errfile" --wait 1000 --exec "$BMCLI" -- api start $BMC_API_OPTS "$@"
   eend $? "bmcli api start failed: $(cat "$api_errfile" 2> /dev/null)" || return 1
   local sock="${BMCLI_RUN_DIR:-/run/bmcli}/api.sock" i=0 pid
   pid="$(cat "$api_pidfile" 2> /dev/null)"
@@ -92,6 +236,7 @@ api_start() {
   done
   if ! kill -0 "$pid" 2> /dev/null; then
     eerror "bmcli api start exited: $(cat "$api_errfile" 2> /dev/null)"
+    rm -f "$api_pidfile"
     return 1
   fi
   [ -S "$sock" ] || ewarn "no socket $sock after ${BMC_API_WAIT}s (api_listen without it?)"

@@ -232,13 +232,17 @@ local USAGE_API = [[
                               (login: Basic or session via PAM, or a static
                               token; from loopback also the local token,
                               new at every start, in
-                              /var/run/bmcli/local-token, root only);
+                              /var/run/bmcli/local-token, root only), with
+                              tls: before them HTTPS (TLS 1.3, luasec;
+                              api_tls_cert=, api_tls_key=, default
+                              /etc/ssl/bmcli/bmcli.pem, key and chain);
                               log: default stderr (syslog: ident
                               bmcli-api); loglevel: default notice (info: a
                               line per request); config: api_listen=,
                               api_log=, api_log_level=, api_tokens_file=,
                               api_local_token= (file or no),
-                              api_auth_cmd=, api_cookie_secure=,
+                              api_auth_cmd=, api_cookie_secure= (default
+                              yes with a tls: listener),
                               api_max_conn= (16 TCP requests at once),
                               api_max_fail= (10 failed logins per address
                               and minute, then 429 for that minute),
@@ -1877,7 +1881,10 @@ function apicmd.start(argv, i, ctx)
 
   local auth = require("bmcli.auth")
   local cmd = words(config.get(conf, "api_auth_cmd", "BMCLI_API_AUTH_CMD", ""))
-  local secure = config.get(conf, "api_cookie_secure", "BMCLI_API_COOKIE_SECURE", "no")
+  -- Secure cookies: default with a tls: listener
+  local has_tls = false
+  for _, l in ipairs(o.listen) do if l:find("^tls:") then has_tls = true end end
+  local secure = config.get(conf, "api_cookie_secure", "BMCLI_API_COOKIE_SECURE", has_tls and "yes" or "no")
   local A = auth.new({
     auth_cmd = #cmd > 0 and cmd or nil,
     tokens_file = config.get(conf, "api_tokens_file", "BMCLI_API_TOKENS", auth.DEFAULTS.tokens_file),
@@ -1957,8 +1964,10 @@ function apicmd.start(argv, i, ctx)
   end
   require("posix.stdlib").setenv("BMCLI_API_REEXEC", nil)
   while true do
+    local tls_cert = config.get(conf, "api_tls_cert", "BMCLI_API_TLS_CERT", "/etc/ssl/bmcli/bmcli.pem")
     local r, e = api.run({ listen = o.listen, log = slog, env = env, max_conn = limits.max_conn,
-      max_fail = limits.max_fail })
+      max_fail = limits.max_fail, tls_cert = tls_cert,
+      tls_key = config.get(conf, "api_tls_key", "BMCLI_API_TLS_KEY", tls_cert) })
     if r ~= "reexec" then return r, e end
     local why = reexec()
     slog:err("api: executing itself failed (%s), serving on", why)

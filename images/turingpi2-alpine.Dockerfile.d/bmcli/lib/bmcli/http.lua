@@ -4,6 +4,9 @@
 -- A minimal HTTP/1.1 subset over a luaposix socket fd, for the API server
 -- and its client: one request per connection (Connection: close), the body
 -- by Content-Length only (no chunked transfer), headers as lower case keys.
+-- The server side also takes a connection object in place of the fd (TLS,
+-- tls.lua): c:recv(max, left_ms) -> data | "" (closed) | nil, why;
+-- c:send(s) -> true | nil, err.
 
 local socket = require("posix.sys.socket")
 local poll = require("posix.poll")
@@ -47,9 +50,13 @@ local function read_until(fd, buf, pred, max, deadline, now_ms)
     if #buf > max then return nil, "too large" end
     local left = deadline - now_ms()
     if left <= 0 then return nil, "timeout" end
-    local r = poll.rpoll(fd, left)
-    if r == 0 then return nil, "timeout" end
-    local chunk, e = socket.recv(fd, 16384)
+    local chunk, e
+    if type(fd) == "table" then
+      chunk, e = fd:recv(16384, left)
+    else
+      if poll.rpoll(fd, left) == 0 then return nil, "timeout" end
+      chunk, e = socket.recv(fd, 16384)
+    end
     if not chunk then return nil, tostring(e) end
     if chunk == "" then return nil, "closed" end
     buf = buf .. chunk
@@ -65,6 +72,7 @@ M.now_ms = now_ms
 
 -- sends all of s
 function M.send_all(fd, s)
+  if type(fd) == "table" then return fd:send(s) end
   local i = 1
   while i <= #s do
     local n, e = socket.send(fd, s:sub(i))

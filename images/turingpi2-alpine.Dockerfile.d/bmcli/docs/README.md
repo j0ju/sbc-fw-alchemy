@@ -912,8 +912,26 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
   default `unix:/run/bmcli/api.sock` (mode 0600, root only: no login).
   TCP: `ADDR:PORT`, `[ADDR6]:PORT`, `:PORT` (all addresses), eg.
   `api_listen=unix:/run/bmcli/api.sock :80`, the image's setting in its
-  `/etc/bmcli/bmcli.conf` (GUI and API on port 80). Plain HTTP: put a TLS proxy
-  in front (and `api_cookie_secure=yes`).
+  `/etc/bmcli/bmcli.conf` (GUI and API on port 80, plain HTTP). HTTPS:
+  `tls:` before them (`tls::443`): TLS 1.3 only, through luasec
+  (`lua5.4-sec`), key exchange X25519MLKEM768 first (OpenSSL's default);
+  the certificate `api_tls_cert=`, its key `api_tls_key=` (default both
+  `/etc/ssl/bmcli/bmcli.pem`), read at start and reload; the handshake runs in
+  the request process. Cookies are `Secure` then (`api_cookie_secure=`).
+  Too many requests at once on a TLS listener: closed without an answer
+  (no 503: that needs a handshake).
+- HTTPS (the image, `BMC_TLS=yes` in `/etc/conf.d/bmc`, default): the
+  `bmc` service checks the certificate `BMC_TLS_PEM`
+  (`/etc/ssl/bmcli/bmcli.pem`) and makes a self-signed one (EC P-256, 10
+  years, SAN: the hostname, `HOSTNAME.local`, the global addresses up
+  then; `/overlay` made writable for it) when it is missing, expired or
+  made for another hostname (the marker `bmcli.pem.self-signed` holds it).
+  A certificate of your own (key and chain in one PEM, mode 0600, no
+  marker) is only checked: key and certificate must belong together;
+  `rc-service bmc reload` reads it (the API executes itself again). The API then serves `tls::443` and its
+  unix sockets only: no plain HTTP. When anything fails (no luasec, a bad
+  certificate, port 443 taken) a warning and `api_listen` as it is (plain
+  HTTP on port 80), so the GUI stays reachable.
 - A socket left by a killed server is removed at start (a warning); one a
   server still answers on is refused. SIGTERM removes the socket.
 - Log: `log stderr` (default) or `syslog` (ident `bmcli-api`), `loglevel`
@@ -961,7 +979,7 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
 # curl -s --unix-socket /run/bmcli/api.sock http://bmc/api/v1/node/power?nodes=3
 # curl -s --unix-socket /run/bmcli/api.sock -H Content-Type:application/json \
     -d '{"nodes":[3]}' http://bmc/api/v1/node/power/on
-# curl -s -u admin http://bmc/api/v1/board
+# curl -s -k -u admin https://bmc/api/v1/board
 ```
 
 A local `bmcli` goes through the server when one answers on

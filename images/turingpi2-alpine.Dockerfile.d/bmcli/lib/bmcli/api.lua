@@ -399,17 +399,20 @@ local socket = require("posix.sys.socket")
 local unistd = require("posix.unistd")
 
 -- "unix:/run/bmcli/api.sock", "[::]:8080", "0.0.0.0:8080", ":8080" (all
--- addresses) -> { unix = path } | { host, port } | nil, err
+-- addresses), "tls::443", "tls:ADDR:PORT", "tls:[ADDR6]:PORT" (HTTPS, the
+-- certificate from api_tls_cert=) -> { unix = path } | { host, port, tls }
+-- | nil, err
 function api.parse_listen(s)
   local p = s:match("^unix:(.+)$")
   if p then return { unix = p } end
-  local h, port = s:match("^%[([^%]]*)%]:(%d+)$")
-  if not h then h, port = s:match("^([^:]*):(%d+)$") end
+  local rest = s:match("^tls:(.+)$")
+  local h, port = (rest or s):match("^%[([^%]]*)%]:(%d+)$")
+  if not h then h, port = (rest or s):match("^([^:]*):(%d+)$") end
   if not port or tonumber(port) > 65535 then
-    return nil, { errmsg = "listen: expected unix:PATH, ADDR:PORT, [ADDR6]:PORT or :PORT, got '" .. s .. "'",
-      exitcode = 1, kind = "usage" }
+    return nil, { errmsg = "listen: expected unix:PATH, [tls:]ADDR:PORT, [tls:][ADDR6]:PORT or [tls:]:PORT, got '"
+      .. s .. "'", exitcode = 1, kind = "usage" }
   end
-  return { host = (h ~= "" and h or "::"), port = tonumber(port) }
+  return { host = (h ~= "" and h or "::"), port = tonumber(port), tls = rest and true or nil }
 end
 
 -- spec (api.parse_listen) -> fd | nil, err; a unix socket gets mode
@@ -468,9 +471,10 @@ local function peer_name(addr)
   return tostring(addr.addr) .. ":" .. tostring(addr.port)
 end
 
--- one connection, in the forked process
-local function connection(fd, peer, opts)
-  local t0 = http.now_ms()
+-- one connection, in the forked process (fd: the socket, or a TLS
+-- connection of tls.lua)
+local function connection(fd, peer, opts, t0)
+  t0 = t0 or http.now_ms()
   local req, st, msg = http.read_request(fd, { timeout_ms = opts.timeout_ms, max_body = opts.max_body })
   local status, user = st, "-"
   if req then
@@ -510,10 +514,34 @@ api.FAIL_WINDOW_S = 60
 -- a short answer without a fork (limits); closing at once with the
 -- client's request unread would reset the connection and lose the answer:
 -- half closed now (the client reads to EOF), closed by the caller later
-local function refuse_now(fd, status, msg)
+local function busy(fd, status, msg)
   http.write_response(fd, status, { ["content-type"] = "application/json", ["retry-after"] = "60" },
     api.encode({ ok = false, error = { kind = "busy", message = msg } }) .. "\n")
+end
+local function refuse_now(fd, status, msg)
+  busy(fd, status, msg)
   socket.shutdown(fd, socket.SHUT_WR)
+end
+
+-- a TLS connection, in the forked process: the handshake, then the request
+-- as any; locked: its address has too many failed logins, 429 (after the
+-- request is read: an unread one would reset the connection)
+local function tls_connection(fd, peer, opts, locked)
+  local t0 = http.now_ms()
+  local c, why = require("bmcli.tls").accept(opts.tls_ctx, fd, opts.handshake_ms)
+  if not c then
+    opts.log:info("api: %s: TLS %s", peer, why)
+    return 0
+  end
+  local r = 0
+  if locked then
+    http.read_request(c, { timeout_ms = 2000, max_body = opts.max_body })
+    busy(c, 429, "too many failed logins, try again later")
+  else
+    r = connection(c, peer, opts, t0)
+  end
+  c:close()
+  return r
 end
 
 local function peer_host(addr)
@@ -524,7 +552,8 @@ end
 -- (returns "reexec": the caller execs itself again). opts: handle(req) ->
 -- status, headers, body; log (bmcli.log logger: access lines at info);
 -- unix (paths to remove at the end); timeout_ms, max_body; on_ready();
--- max_conn, max_fail (TCP, default api.MAX_CONN, api.MAX_FAIL)
+-- max_conn, max_fail (TCP, default api.MAX_CONN, api.MAX_FAIL); tls (fd ->
+-- true: the tls: listeners), tls_ctx (tls.context)
 function api.serve(fds, opts)
   local poll = require("posix.poll")
   local signal = require("posix.signal")
@@ -577,15 +606,26 @@ function api.serve(fds, opts)
         if p.revents and p.revents.IN then
           local cfd, addr = socket.accept(fd)
           local host = addr and addr.family ~= socket.AF_UNIX and peer_host(addr) or nil
-          if cfd and host and recent(host) >= max_fail then
+          local tls = opts.tls and opts.tls[fd]
+          local locked = false
+          if cfd and host and tls and tcp_children >= max_conn then
+            -- no answer without a handshake, none in the server: closed
+            unistd.close(cfd)
+            cfd = nil
+          elseif cfd and host and recent(host) >= max_fail then
             if (warned[host] or 0) < os.time() then
               opts.log:warning("api: %s: %d failed logins within %ds, refused for now", host, max_fail,
                 api.FAIL_WINDOW_S)
               warned[host] = os.time() + api.FAIL_WINDOW_S
             end
-            refuse_now(cfd, 429, "too many failed logins, try again later")
-            refused(cfd)
-            cfd = nil
+            if tls then
+              -- the 429 over TLS: in the request process
+              locked = true
+            else
+              refuse_now(cfd, 429, "too many failed logins, try again later")
+              refused(cfd)
+              cfd = nil
+            end
           elseif cfd and host and tcp_children >= max_conn then
             refuse_now(cfd, 503, "too many requests at once, try again")
             refused(cfd)
@@ -598,7 +638,12 @@ function api.serve(fds, opts)
               signal.signal(signal.SIGTERM, signal.SIG_DFL)
               signal.signal(signal.SIGINT, signal.SIG_DFL)
               signal.signal(signal.SIGUSR1, signal.SIG_DFL)
-              local ok, e = pcall(connection, cfd, peer_name(addr), opts)
+              local ok, e
+              if tls then
+                ok, e = pcall(tls_connection, cfd, peer_name(addr), opts, locked)
+              else
+                ok, e = pcall(connection, cfd, peer_name(addr), opts)
+              end
               if not ok then opts.log:err("connection: %s", tostring(e)) end
               unistd.close(cfd)
               unistd._exit(ok and e or 0)
@@ -625,12 +670,13 @@ end
 -- takes them; parent dirs of unix sockets made 0755; stale sockets
 -- removed), writes a new local token (auth.lua, o.env.auth), then serves
 -- until SIGTERM / SIGINT, removes its sockets and the token file.
--- o: listen, log (server logger), env (api.handle's), on_ready
+-- o: listen, log (server logger), env (api.handle's), on_ready, tls_cert,
+-- tls_key (tls: listeners)
 -- returns true | "reexec" (SIGUSR1) | nil, err (nothing could be opened,
 -- all closed again)
 function api.run(o)
   local stat = require("posix.sys.stat")
-  local fds, unix = {}, {}
+  local fds, unix, tls, tls_ctx = {}, {}, {}, nil
   local function undo(e)
     for _, fd in ipairs(fds) do unistd.close(fd) end
     for _, p in ipairs(unix) do os.remove(p) end
@@ -640,6 +686,13 @@ function api.run(o)
   for _, s in ipairs(o.listen) do
     local spec, pe = api.parse_listen(s)
     if not spec then return undo(pe) end
+    -- the certificate first, once (read as root, the request processes
+    -- inherit the context); a bad one: no server
+    if spec.tls and not tls_ctx then
+      local ce
+      tls_ctx, ce = require("bmcli.tls").context({ cert = o.tls_cert, key = o.tls_key })
+      if not tls_ctx then return undo({ errmsg = "api: " .. ce, exitcode = 2, kind = "failed" }) end
+    end
     if spec.unix then
       local dir = spec.unix:match("^(.+)/[^/]*$")
       if dir and not stat.stat(dir) then stat.mkdir(dir, tonumber("755", 8)) end
@@ -651,6 +704,7 @@ function api.run(o)
     if not fd then return undo(le) end
     fds[#fds + 1] = fd
     if spec.unix then unix[#unix + 1] = spec.unix end
+    if spec.tls then tls[fd] = true end
   end
   -- before the first request process is forked: they inherit it
   local A = o.env and o.env.auth
@@ -660,7 +714,7 @@ function api.run(o)
   end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
   local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
-    on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail })
+    on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail, tls = tls, tls_ctx = tls_ctx })
   if A and A.remove_local_token then A:remove_local_token() end
   if r == "reexec" then
     o.log:notice("api: SIGUSR1, executing itself again")

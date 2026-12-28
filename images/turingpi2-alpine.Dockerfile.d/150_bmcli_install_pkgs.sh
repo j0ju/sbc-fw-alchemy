@@ -16,6 +16,11 @@ chroot-apk /target add lua5.4 lua5.4-posix lua5.4-cjson libgpiod
 chroot /target sh -c 'command -v gpioset > /dev/null' || \
   chroot-apk /target add libgpiod-tools
 
+# HTTPS by the API (tls: listeners): luasec (lua5.4-sec, it brings
+# lua5.4-socket along, not loaded); openssl (certificate) comes with
+# recipes/alpine/SBC-base
+chroot-apk /target add lua5.4-sec
+
 # node flash: zstdcat for .zst images (zcat, xzcat, bzcat, lzcat are busybox;
 # wipefs and blockdev of node erase come with util-linux, 110_add_packages.sh)
 chroot-apk /target add zstd

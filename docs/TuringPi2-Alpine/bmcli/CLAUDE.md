@@ -77,6 +77,22 @@ singlestep build sees only the snippets' `.d` dirs). Code:
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 
+## HTTPS, native (12/2026, branch bmcli-tls-native)
+
+- `tls:` listeners in the API server itself, luasec (`tls.lua`): luasec
+  wraps the luaposix fd through a small luasocket like object (getfd,
+  setfd); luasocket is not loaded (the package comes along). The context
+  (key read as root) is made once in the server, the handshake in the
+  request process. Non-blocking `receive(n)` gives `nil, "wantread",
+  partial`: poll the fd only when `s:dirty()` is false.
+- TLS 1.3 only (`protocol = "tlsv1_3"`), groups OpenSSL's default:
+  X25519MLKEM768 first.
+- The bmc service: certificate logic as on branch bmcli-tls (hitch);
+  `tls::443` first in the listen options (it fails before the unix socket
+  appears), the API started again plain when it does not come up.
+- To compare with branch bmcli-tls (hitch + PROXY): size, complexity, free
+  memory (user, 12/2026).
+
 ## Metrics plan (12/2026, bmcd families still missing)
 
 Smallest first. Each: hardware behaviour into `hal/mock.lua` first, every

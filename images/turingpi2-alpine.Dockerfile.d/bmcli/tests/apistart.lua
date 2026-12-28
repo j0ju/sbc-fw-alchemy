@@ -191,6 +191,60 @@ log = read(errf)
 check(log:find("W: api: failed login from 127.0.0.1:%d+ as a token"), "limits: failed login warned")
 check(log:find("W: api: 127.0.0.1: 2 failed logins within 60s, refused for now", 1, true), "limits: lockout warned")
 
+-- tls: listeners (luasec; openssl and curl make the certificate and the
+-- requests); skipped without them
+local tspec = api.parse_listen("tls::8443")
+check(tspec and tspec.tls and tspec.host == "::" and tspec.port == 8443, "tls: listener spec")
+tspec = api.parse_listen("tls:[::1]:8443")
+check(tspec and tspec.tls and tspec.host == "::1", "tls: v6 listener spec")
+check(not api.parse_listen("tls:"), "tls: without a port refused")
+local have_tls = require("bmcli.tls").lib() ~= nil and sh("command -v curl && command -v openssl") == 0
+if not have_tls then
+  print("SKIP: tls: listeners (no luasec, curl or openssl)")
+else
+  local pem = tmp .. "/apistart.tls.pem"
+  rc = sh(string.format("openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 "
+    .. "-subj /CN=localhost -keyout %s.key -out %s.crt && cat %s.key %s.crt > %s", pem, pem, pem, pem, pem))
+  check(rc == 0, "tls: test certificate made")
+  local tport = port + 3
+  local tenv = string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_FAIL=2 BMCLI_API_TLS_CERT=%s", tokens, pem)
+  pid, errf = start(string.format("nosync loglevel info listen tls:127.0.0.1:%d listen unix:%s", tport, sock), tenv)
+  local base = string.format("https://127.0.0.1:%d", tport)
+  local function curl(args)
+    local _, o = sh("curl -s -k --max-time 10 -o /dev/null -w '%{http_code}' " .. args)
+    return tonumber(o)
+  end
+  check(wait_for(function() return curl("-H 'Authorization: Bearer tok-apistart-1' " .. base .. "/api/v1") == 200 end),
+    "tls: server up, static token 200")
+  check(curl(base .. "/api/v1/node") == 401, "tls: 401 without login")
+  check(curl(string.format("-H 'Authorization: Bearer tok-apistart-1' -H content-type:application/json "
+    .. "-d '{\"nodes\":[4],\"dry\":true}' %s/api/v1/node/power/on", base)) == 200, "tls: POST with a body")
+  local _, big = sh(string.format("curl -s -k --max-time 10 -H 'Authorization: Bearer tok-apistart-1' "
+    .. "%s/api/v1/node | wc -c", base))
+  check(tonumber(big) and tonumber(big) > 100, "tls: an answer read whole")
+  check(curl(string.format("http://127.0.0.1:%d/api/v1", tport)) ~= 200, "tls: plain HTTP on the TLS port: no answer")
+  local _, o12 = sh(string.format("echo | openssl s_client -connect 127.0.0.1:%d -tls1_2", tport))
+  check(o12:find("alert protocol version", 1, true), "tls: TLS 1.2 refused")
+  local _, o13 = sh(string.format("echo | openssl s_client -connect 127.0.0.1:%d -tls1_3", tport))
+  check(o13:find("TLSv1.3", 1, true), "tls: TLS 1.3")
+  check(unix_get("/api/v1") == 200, "tls: the unix socket next to it")
+  -- failed logins per address, the 429 answered over TLS
+  check(curl("-H 'Authorization: Bearer wrong-1' " .. base .. "/api/v1/node") == 401, "tls: wrong token 401")
+  check(curl("-H 'Authorization: Bearer wrong-2' " .. base .. "/api/v1/node") == 401, "tls: wrong token 401 again")
+  os.execute("sleep 0.3")
+  local st4 = curl("-H 'Authorization: Bearer tok-apistart-1' " .. base .. "/api/v1/node")
+  check(st4 == 429, "tls: max_fail reached: 429 over TLS (got " .. tostring(st4) .. ")")
+  stop(pid)
+  log = read(errf)
+  check(log:find("I: 127.0.0.1:%d+ GET /api/v1 200 ops"), "tls: access line with the client")
+  check(log:find("W: api: 127.0.0.1: 2 failed logins within 60s, refused for now", 1, true), "tls: lockout warned")
+  check(log:find("api: 127.0.0.1:%d+: TLS handshake"), "tls: a failed handshake logged")
+  -- a bad certificate: no server
+  rc, out = sh(string.format("BMCLI_API_TLS_CERT=%s/nonexistent.pem lua5.4 %s api start nosync listen tls:127.0.0.1:%d"
+    .. " listen unix:%s", tmp, bmcli, tport, sock))
+  check(rc == 2 and out:find("TLS") and not exists(sock), "tls: a missing certificate: no server, no socket")
+end
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 

@@ -587,12 +587,15 @@ curl -s $S $J -d '{"nodes":[1],"delay":5}' http://bmc/api/v1/node/power/reset
 curl -s $S $J -d '{"nodes":[3]}' http://bmc/api/v1/node/msd/start
 curl -s $S 'http://bmc/api/v1/image/list?sbc=RK1&kind=img'
 
-# over TCP
-curl -s -u admin http://bmc/api/v1/board                  # Basic, PAM
-TOKEN=$(curl -s $J -d '{"user":"admin","password":"..."}' http://bmc/api/v1/login | jq -r .result.token)
-curl -s -H "Authorization: Bearer $TOKEN" http://bmc/api/v1/node
-curl -s -H "Authorization: Bearer $TOKEN" $J -d '{}' http://bmc/api/v1/logout
-curl -s -H "Authorization: Bearer METRICS_TOKEN" http://bmc/metrics
+# over TCP: HTTPS (tls::443, BMC_TLS=yes), its self-signed certificate taken
+# from the board once (/etc/ssl/bmcli/bmcli.pem, the certificate part), or -k;
+# plain http:// only when the TLS setup failed or BMC_TLS=no
+C="--cacert bmc.crt"
+curl -s $C -u admin https://bmc/api/v1/board                  # Basic, PAM
+TOKEN=$(curl -s $C $J -d '{"user":"admin","password":"..."}' https://bmc/api/v1/login | jq -r .result.token)
+curl -s $C -H "Authorization: Bearer $TOKEN" https://bmc/api/v1/node
+curl -s $C -H "Authorization: Bearer $TOKEN" $J -d '{}' https://bmc/api/v1/logout
+curl -s $C -H "Authorization: Bearer METRICS_TOKEN" https://bmc/metrics
 ```
 
 `ok` and the HTTP status say whether it worked; the CLI's exit code is in
