@@ -38,7 +38,7 @@ PKGS="$PKGS
   diffutils
   linux-headers
     libmd-dev libsamplerate-dev i2c-tools-dev
-    libsigc++-dev alsa-lib-dev alsa-tools-dev
+    libsigc++-dev alsa-lib-dev
     gsm-dev curl-dev tcl-dev
     speexdsp-dev speex-dev popt-dev
     opus-dev opusfile-dev libogg-dev
