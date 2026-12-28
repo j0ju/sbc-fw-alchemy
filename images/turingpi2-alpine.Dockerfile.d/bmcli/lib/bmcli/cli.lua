@@ -5,7 +5,7 @@
 -- themselves are in actions.lua (data in, data out), the hardware work in
 -- ops.lua.
 
-local CLI = require("bmcli.CLI")
+local CLI = require("bmcli.dispatch")
 local actions = require("bmcli.actions")
 local board = require("bmcli.board")
 local board_common = require("bmcli.board.common").common
