@@ -77,15 +77,15 @@ exports USB disks there too (bus `usb`).
 | `nodeN-usbotg-dev` | "nodes" aggregator | the node's role: 1 = device, 0 = host; bmcd sets the selected node 0 for host mode, all others 1 |
 | `nodeN-rpiboot` | PD12..PD15 | boot from USB (CM4 nRPIBOOT, RK1 maskrom) at the next power on |
 
-What can be connected (bmcd's `UsbConfig`, the `tpi usb` call and our
-helper script):
+What can be connected (bmcd's `UsbConfig`, the `tpi usb` call and the
+bmcli command):
 
-| link | node role | other end | bmcd config / `tpi usb` | helper | state |
+| link | node role | other end | bmcd config / `tpi usb` | bmcli | state |
 |---|---|---|---|---|---|
-| node N - BMC | device | BMC host (EHCI1) | `Bmc(N)` / `-n N -b device` | `intusb N` | **[tested]**: bmcli msd, inventory (with the boot pin) |
-| node N - BMC, USB boot | device + boot pin | BMC host | `Flashing(N, Bmc)` / `flash` | `msd N` | **[tested]**: bmcli msd |
-| node N - USB-A | host | device on the USB-A port (stick, keyboard), VBUS on | `Node(N, AlternativePort)` / `-n N host` | `otg N` | **[open]** in our lab |
-| node N - USB-A | device | a host on the USB-A port (PC, A-to-A cable) | `UsbA(N)` / `-n N device` | `extusb N` | **[open]**; bmcd switches the port's VBUS on here too: two hosts' 5 V on one cable, check before use |
+| node N - BMC | device | BMC host (EHCI1) | `Bmc(N)` / `-n N -b device` | `node usb route bmc N` | **[tested]**: bmcli msd, inventory (with the boot pin) |
+| node N - BMC, USB boot | device + boot pin | BMC host | `Flashing(N, Bmc)` / `flash` | `node msd N` | **[tested]**: bmcli msd |
+| node N - USB-A | host | device on the USB-A port (stick, keyboard), VBUS on | `Node(N, AlternativePort)` / `-n N host` | - | **[open]** in our lab |
+| node N - USB-A | device | a host on the USB-A port (PC, A-to-A cable) | `UsbA(N)` / `-n N device` | - | **[open]**; bmcd switches the port's VBUS on here too: two hosts' 5 V on one cable, check before use |
 | node N - BMC | host | BMC as device | `Node(N, Bmc)` / `-n N -b host` | - | **[tested]: not possible**: the switch's BMC end is EHCI1 (host only), the musb (USB0) is on neither end of the switch, see [BMC-Reverse-USB-Storage-POC.md](BMC-Reverse-USB-Storage-POC.md) |
 
 Limits: exactly one node has a USB link at a time (the mux), the others
@@ -162,8 +162,8 @@ command:
   every node's role device (`usbotg-dev` 1); one node, refused while
   another node is in msd. v2.5: the hub's upstream to the BMC (all four
   nodes move), node 1 from its USB-A port to the hub when it is named.
-  Idempotent ("unchanged"), `-n` dry run. This is `intusb N` / bmcd
-  `Bmc(N)`.
+  Idempotent ("unchanged"), `-n` dry run. This is bmcd's `Bmc(N)`
+  (`tpi usb -n N -b device`).
 * `bmcli node usb release NODES`: v2.4: the node is disconnected from USB
   and stays as it is (on, running): the mux off (OE1 = OE2 = 1, no node has
   a link; bmcd never does this), the USB-A port power off; only the node
@@ -213,8 +213,8 @@ bmcli node usb host usb-a|bmc NODE
 bmcli node usb port usb-a|hub 1       # v2.5, node 1
 ```
 
-+ the helper scripts map 1:1 (`intusb` = `device bmc`, `extusb` = `device
-  usb-a`, `otg` = `host usb-a`), familiar to tpi users
++ maps 1:1 to `tpi usb` (`-b device` = `device bmc`, `device` =
+  `device usb-a`, `host` = `host usb-a`), familiar to tpi users
 - on v2.5 the "NODE" of `device bmc|usb-c` is meaningless (all nodes move),
   `host bmc` cannot work on either revision
 
@@ -258,8 +258,8 @@ usb.links = {
   (`board usb links`)
 + errors explain: "v2.5: node 3 cannot reach the USB-A port (only node 1);
   possible: bmc (all nodes), usb-c (all nodes)"
-- one more abstraction to learn; `link usb-a 1 host` is longer than `otg 1`
-  (the helper scripts can stay as short aliases)
+- one more abstraction to learn; `link usb-a 1 host` is longer than
+  `tpi usb -n 1 host` was
 
 ### Common to all options
 
@@ -272,15 +272,13 @@ usb.links = {
   did; default: not kept (a kexec keeps the levels anyway, see above).
 * `-n` (dry run) prints the lines and the port power it would set, as for
   power and msd.
-* The helper scripts `intusb`, `extusb`, `otg` become one-liners on top
-  (or go, see [TODO.md](TODO.md)).
 
 ## Open questions, test plan
 
 1. Where the BMC's USB0 (musb) is wired on v2.4 and v2.5 (a connector? the
    v2.4 DTS gives it OTG with a VBUS switch, PG12). Test: plug a PC in, see
    `/sys/class/udc/musb-hdrc.2.auto/state` and the `g1` ACM serial.
-2. v2.4 node as host on the USB-A port (`otg N`): a stick on the USB-A
+2. v2.4 node as host on the USB-A port (`tpi usb -n N host`): a stick on the USB-A
    port, a node OS with USB host (RK1 Armbian vendor kernel: `dr_mode =
    "host"`), port power on.
 3. v2.4 node as host towards the BMC (`Node(N, Bmc)`): with the node as

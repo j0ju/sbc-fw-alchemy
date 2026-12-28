@@ -145,9 +145,6 @@ call `bmcli node power` (one multicall script).
    on the BMC (`/dev/nodeN/...`), see [Storage-Gadget.md](Storage-Gadget.md);
    `msd stop NODE` ends it (node off), `msd` shows the status
 
-`extusb`, `intusb`, `otg` still call tpi (gone) as well; bmcli has no
-command for the USB routing alone yet, see [TODO.md](TODO.md).
-
 ### Node consoles: `minicom`, `SN`
 
 Minicom is configured with CTRL-X as command key; CTRL-X CTRL-X exits.
@@ -328,5 +325,8 @@ When copying or dumping an overlay by hand, keep ACLs and xattrs
 
  * No OTA update as in the original firmware (bmcd web UI, tpi): update
    with `OS update`, see [Update](#update).
- * `extusb`, `intusb`, `otg`, `FlashNode`, `PatchNode` still expect tpi
-   or the old msd loaders, see [TODO.md](TODO.md).
+ * `FlashNode`, `PatchNode` still expect the old msd loaders, see
+   [TODO.md](TODO.md).
+ * USB routing without msd: only `bmcli node usb route bmc N` and
+   `bmcli node usb release N`; no USB-A or USB-C routing yet, see
+   [TuringPi2-USB-Routing.md](TuringPi2-USB-Routing.md).
