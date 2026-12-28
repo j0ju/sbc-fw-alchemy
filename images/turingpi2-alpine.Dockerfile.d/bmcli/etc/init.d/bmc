@@ -19,11 +19,17 @@
 # socket /run/bmcli/api.sock; a local bmcli goes through it). The server
 # owns the state. On stop the daemon is stopped first. reload: SIGUSR1, the
 # daemon executes itself again (new code, same pid), synced again.
+# BMC_TLS=yes (default, with BMC_API=yes): HTTPS through hitch (TLS proxy,
+# config /etc/bmcli/hitch.conf): its certificate checked, a self-signed one
+# made when missing (again when the hostname changed), hitch started; when
+# all this works, the API's TCP listeners are replaced by hitch's backend
+# (proxy:127.0.0.1:8080, PROXY v2 names the client): no plain HTTP. When it
+# fails: a warning, the listeners of bmcli.conf (plain HTTP on port 80).
 # bmcli itself keeps no line requested.
 
 description="Turing Pi 2 board management (bmcli)"
 extra_started_commands="reload"
-description_reload="BMC_API=yes: the API daemon executes itself again (SIGUSR1)"
+description_reload="BMC_API=yes: the API daemon executes itself again (SIGUSR1), hitch reloads (SIGHUP)"
 
 : "${BMCLI:=/opt/bmcli/bin/bmcli}"
 : "${BMC_MODE:=sync}"
@@ -38,11 +44,20 @@ description_reload="BMC_API=yes: the API daemon executes itself again (SIGUSR1)"
 : "${BMC_API_WAIT:=30}"
 api_pidfile=/run/bmcli/api.pid
 api_errfile=/run/bmcli/api.err
+: "${BMC_TLS:=yes}"
+: "${BMC_TLS_CONF:=/etc/bmcli/hitch.conf}"
+# the self-signed certificate: days valid, key (openssl req -newkey)
+: "${BMC_TLS_DAYS:=3650}"
+: "${BMC_TLS_KEY:=ec -pkeyopt ec_paramgen_curve:prime256v1}"
+: "${BMC_HITCH:=/usr/sbin/hitch}"
+: "${BMCLI_CONF:=/etc/bmcli/bmcli.conf}"
+hitch_pidfile=/run/bmcli/hitch.pid
+hitch_errfile=/run/bmcli/hitch.err
 export BMCLI_LOCK_WAIT="$BMC_LOCK_WAIT"
 
 depend() {
   need sysfs dev localmount
-  after modules mdev hwdrivers kexec-load
+  after modules mdev hwdrivers kexec-load mmc hostname
   use logger
 }
 
@@ -73,15 +88,209 @@ start_pre() {
     yes|no ) ;;
     * ) eerror "BMC_API '$BMC_API', expected yes or no"; return 1 ;;
   esac
+  case "$BMC_TLS" in
+    yes|no ) ;;
+    * ) eerror "BMC_TLS '$BMC_TLS', expected yes or no"; return 1 ;;
+  esac
+}
+
+#--- TLS: hitch in front of the API ---
+
+# the value of KEY = "VALUE" in hitch.conf (top level, the last one)
+hitch_conf_get() {
+  sed -n -E 's/^[[:space:]]*'"$1"'[[:space:]]*=[[:space:]]*"?([^"]*)"?[[:space:]]*$/\1/p' "$BMC_TLS_CONF" | tail -n 1
+}
+
+# a writable /overlay for the certificate: an ro one is made writable
+# (/etc/init.d/mmc rw), tls_ro_again makes it ro again; as stop_pre in
+# /etc/conf.d/bmc
+tls_rw() {
+  tls_made_rw=
+  [ -x "${BMC_MMC_INIT:-/etc/init.d/mmc}" ] || return 0
+  awk '$2 == "/overlay" { split($4, o, ","); r = o[1] } END { exit r != "ro" }' \
+    "${BMC_MOUNTS:-/proc/mounts}" || return 0
+  "${BMC_MMC_INIT:-/etc/init.d/mmc}" rw > /dev/null && tls_made_rw=1
+}
+tls_ro_again() {
+  [ -n "$tls_made_rw" ] || return 0
+  "${BMC_MMC_INIT:-/etc/init.d/mmc}" ro > /dev/null || \
+    ewarn "/overlay not read-only again (/etc/init.d/mmc ro)"
+}
+
+# the subjectAltName of a new self-signed certificate: the hostname, its
+# .local (avahi), the global addresses up now
+tls_san() {
+  local h="$1" a san
+  san="DNS:$h,DNS:$h.local"
+  for a in $(ip -o addr show scope global 2> /dev/null | \
+      awk '$3 == "inet" || $3 == "inet6" { sub("/.*", "", $4); print $4 }'); do
+    san="$san,IP:$a"
+  done
+  printf '%s\n' "$san"
+}
+
+# makes a self-signed certificate for this host in $1 (key and certificate,
+# mode 0640, group hitch), the marker $1.self-signed holds the hostname
+tls_make_cert() {
+  local pem="$1" h dir tmp rc
+  h="$(hostname)"
+  dir="${pem%/*}"
+  tmp="$pem.new.$$"
+  ebegin "Making a self-signed certificate for $h"
+  tls_rw
+  mkdir -p "$dir" && \
+  ( umask 077
+    openssl req -x509 -newkey $BMC_TLS_KEY -nodes -days "$BMC_TLS_DAYS" \
+      -subj "/CN=$h" -addext "subjectAltName=$(tls_san "$h")" \
+      -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=serverAuth" \
+      -keyout "$tmp.key" -out "$tmp.crt" 2> "$tmp.err" && \
+    cat "$tmp.key" "$tmp.crt" > "$tmp" ) && \
+  { chgrp hitch "$tmp" 2> /dev/null; chmod 0640 "$tmp"; } && \
+  mv -f "$tmp" "$pem" && printf '%s\n' "$h" > "$pem.self-signed"
+  rc=$?
+  [ "$rc" -eq 0 ] || eerror "openssl: $(cat "$tmp.err" 2> /dev/null)"
+  rm -f "$tmp" "$tmp.key" "$tmp.crt" "$tmp.err"
+  sync
+  tls_ro_again
+  eend $rc "no certificate in $pem"
+}
+
+# the certificate in $1: made when missing; a self-signed one ($1.self-signed)
+# made again when the hostname changed or it expired; one of your own is
+# only checked (key and certificate belong together; expired: a warning)
+tls_cert() {
+  local pem="$1"
+  if [ ! -s "$pem" ]; then
+    tls_make_cert "$pem"
+    return
+  fi
+  if [ -f "$pem.self-signed" ]; then
+    if [ "$(cat "$pem.self-signed")" != "$(hostname)" ] || \
+        ! openssl x509 -noout -checkend 86400 -in "$pem" > /dev/null 2>&1; then
+      tls_make_cert "$pem"
+      return
+    fi
+  fi
+  if [ "$(openssl x509 -noout -pubkey -in "$pem" 2> /dev/null)" != \
+      "$(openssl pkey -pubout -in "$pem" 2> /dev/null)" ]; then
+    eerror "$pem: the key and the certificate do not belong together"
+    return 1
+  fi
+  openssl x509 -noout -checkend 0 -in "$pem" > /dev/null 2>&1 || \
+    ewarn "$pem: the certificate has expired"
+  return 0
+}
+
+# hitch's backend "[127.0.0.1]:8080" -> the API listener
+# "proxy:127.0.0.1:8080" ("[::1]:8080" -> "proxy:[::1]:8080")
+tls_backend_listen() {
+  case "$1" in
+    "[::1]:"* ) printf 'proxy:%s\n' "$1" ;;
+    "[127."*"]:"* ) printf 'proxy:%s\n' "$1" | sed 's/\[//; s/\]//' ;;
+    * ) return 1 ;;
+  esac
+}
+
+# hitch started (as a child of this service, foreground mode); its own
+# early errors in $hitch_errfile
+hitch_start() {
+  local pid i=0
+  mkdir -p /run/bmcli
+  start-stop-daemon --start --background --make-pidfile --pidfile "$hitch_pidfile" \
+    --stderr "$hitch_errfile" --exec "$BMC_HITCH" -- --config="$BMC_TLS_CONF" --daemon=off || return 1
+  pid="$(cat "$hitch_pidfile" 2> /dev/null)"
+  # it binds its port at once: still alive after a second, it serves
+  while [ "$i" -lt 10 ]; do
+    kill -0 "$pid" 2> /dev/null || return 1
+    sleep 0.1
+    i=$((i + 1))
+  done
+}
+
+hitch_stop() {
+  [ -f "$hitch_pidfile" ] || return 0
+  ebegin "Stopping hitch (TLS)"
+  start-stop-daemon --stop --pidfile "$hitch_pidfile" --retry TERM/10/KILL/5
+  eend $?
+  rm -f "$hitch_pidfile"
+}
+
+# BMC_TLS=yes: the certificate, hitch checked and started; sets
+# tls_listen, the API's backend listener (proxy:...) | fails (a warning:
+# plain HTTP)
+tls_start() {
+  local backend pem listen
+  tls_listen=
+  mkdir -p /run/bmcli
+  if [ ! -x "$BMC_HITCH" ]; then
+    ewarn "TLS: no $BMC_HITCH, plain HTTP"
+    return 1
+  fi
+  if [ ! -r "$BMC_TLS_CONF" ]; then
+    ewarn "TLS: no $BMC_TLS_CONF, plain HTTP"
+    return 1
+  fi
+  backend="$(hitch_conf_get backend)"
+  pem="$(hitch_conf_get pem-file)"
+  if ! listen="$(tls_backend_listen "$backend")"; then
+    ewarn "TLS: backend '$backend' in $BMC_TLS_CONF is no loopback [ADDR]:PORT, plain HTTP"
+    return 1
+  fi
+  if [ -z "$pem" ]; then
+    ewarn "TLS: no pem-file in $BMC_TLS_CONF, plain HTTP"
+    return 1
+  fi
+  if ! tls_cert "$pem"; then
+    ewarn "TLS: no certificate, plain HTTP"
+    return 1
+  fi
+  if ! "$BMC_HITCH" --test --config="$BMC_TLS_CONF" > "$hitch_errfile" 2>&1; then
+    ewarn "TLS: $BMC_TLS_CONF: $(tail -n 3 "$hitch_errfile"), plain HTTP"
+    return 1
+  fi
+  ebegin "Starting hitch (TLS, backend $backend)"
+  if ! hitch_start; then
+    eend 1 "hitch: $(tail -n 3 "$hitch_errfile" 2> /dev/null)"
+    hitch_stop > /dev/null 2>&1
+    ewarn "TLS: hitch failed, plain HTTP"
+    return 1
+  fi
+  eend 0
+  tls_listen="$listen"
+}
+
+# the API's listeners with TLS: those of bmcli.conf (BMCLI_API_LISTEN
+# first) but TCP ones, plus the backend listener $1; as "listen X" words
+tls_listen_opts() {
+  local l="$BMCLI_API_LISTEN" spec have=
+  if [ -z "$l" ]; then
+    l="$(sed -n -E 's/^[[:space:]]*api_listen[[:space:]]*=[[:space:]]*(.*[^[:space:]])[[:space:]]*$/\1/p' \
+      "$BMCLI_CONF" 2> /dev/null | tail -n 1 | tr -d "\"'")"
+  fi
+  [ -n "$l" ] || l="unix:${BMCLI_RUN_DIR:-/run/bmcli}/api.sock"
+  for spec in $l; do
+    case "$spec" in
+      unix:* ) printf 'listen %s ' "$spec" ;;
+      "$1" ) printf 'listen %s ' "$spec"; have=1 ;;
+    esac
+  done
+  [ -n "$have" ] || printf 'listen %s' "$1"
+  echo
 }
 
 # the API daemon (it syncs the board first); its early errors (before its
 # logger) in $api_errfile. Waits for the socket at most $BMC_API_WAIT s.
+# BMC_TLS=yes: hitch first (tls_start), the API behind it only.
 api_start() {
-  ebegin "Starting the bmcli API (board sync first)"
+  local opts=
+  if [ "$BMC_TLS" = yes ] && tls_start; then
+    opts="$(tls_listen_opts "$tls_listen")"
+    export BMCLI_API_COOKIE_SECURE=yes
+  fi
+  ebegin "Starting the bmcli API (board sync first)${opts:+, $opts}"
   mkdir -p /run/bmcli
   start-stop-daemon --start --background --make-pidfile --pidfile "$api_pidfile" \
-    --stderr "$api_errfile" --wait 1000 --exec "$BMCLI" -- api start $BMC_API_OPTS
+    --stderr "$api_errfile" --wait 1000 --exec "$BMCLI" -- api start $BMC_API_OPTS $opts
   eend $? "bmcli api start failed: $(cat "$api_errfile" 2> /dev/null)" || return 1
   local sock="${BMCLI_RUN_DIR:-/run/bmcli}/api.sock" i=0 pid
   pid="$(cat "$api_pidfile" 2> /dev/null)"
@@ -105,6 +314,10 @@ reload() {
   fi
   ebegin "Reloading the bmcli API (it executes itself again)"
   start-stop-daemon --signal USR1 --pidfile "$api_pidfile"
+  eend $?
+  [ -f "$hitch_pidfile" ] || return 0
+  ebegin "Reloading hitch (certificate, config)"
+  start-stop-daemon --signal HUP --pidfile "$hitch_pidfile"
   eend $?
 }
 
@@ -154,6 +367,7 @@ start() {
 # and BootToRam (which copies /var/lib/bmcli into RAM)
 stop() {
   bmcd_active && return 0
+  hitch_stop
   api_stop
   local flush="$BMC_FLUSH_ON_STOP"
   if [ "$BMC_MODE" = restore ] && [ "$BMC_SAVE_ON_STOP" = yes ]; then

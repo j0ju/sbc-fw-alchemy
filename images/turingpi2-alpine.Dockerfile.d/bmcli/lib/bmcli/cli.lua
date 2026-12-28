@@ -232,7 +232,10 @@ local USAGE_API = [[
                               (login: Basic or session via PAM, or a static
                               token; from loopback also the local token,
                               new at every start, in
-                              /var/run/bmcli/local-token, root only);
+                              /var/run/bmcli/local-token, root only) or
+                              proxy:LOOPBACK:PORT (as TCP, behind a TLS
+                              proxy on this board: each connection starts
+                              with a PROXY v1/v2 header naming the client);
                               log: default stderr (syslog: ident
                               bmcli-api); loglevel: default notice (info: a
                               line per request); config: api_listen=,

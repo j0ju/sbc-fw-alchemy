@@ -191,6 +191,99 @@ log = read(errf)
 check(log:find("W: api: failed login from 127.0.0.1:%d+ as a token"), "limits: failed login warned")
 check(log:find("W: api: 127.0.0.1: 2 failed logins within 60s, refused for now", 1, true), "limits: lockout warned")
 
+-- PROXY protocol: the listener spec, the header reader (a socket pair)
+check(api.parse_listen("proxy:127.0.0.1:8080").proxy and api.parse_listen("proxy:[::1]:8080").host == "::1",
+  "proxy: loopback listeners")
+local _, pe = api.parse_listen("proxy:10.0.0.1:8080")
+check(pe and pe.errmsg:find("loopback"), "proxy: not on other addresses")
+check(not api.parse_listen("proxy::8080"), "proxy: not on all addresses")
+local function bytes(t) local r = {} for _, b in ipairs(t) do r[#r + 1] = string.char(b) end return table.concat(r) end
+local function v6(t) local r = {} for _, w in ipairs(t) do r[#r + 1] = string.char(w >> 8, w & 255) end return table.concat(r) end
+check(http.ipv6_text(v6({ 0, 0, 0, 0, 0, 0, 0, 1 })) == "::1", "ipv6: ::1")
+check(http.ipv6_text(v6({ 0x2001, 0xdb8, 0, 0, 1, 0, 0, 1 })) == "2001:db8::1:0:0:1", "ipv6: first longest run")
+check(http.ipv6_text(v6({ 0x2001, 0xdb8, 0, 1, 1, 1, 1, 1 })) == "2001:db8:0:1:1:1:1:1", "ipv6: one zero group kept")
+check(http.ipv6_text(v6({ 0xfe80, 0, 0, 0, 0xabc, 0, 0, 0 })) == "fe80::abc:0:0:0", "ipv6: fe80::")
+check(http.ipv6_text(v6({ 0, 0, 0, 0, 0, 0xffff, 0x7f00, 1 })) == "::ffff:127.0.0.1", "ipv6: v4 mapped")
+local SIG = "\r\n\r\n\0\r\nQUIT\n"
+local function v2(cmd, fam, addr)
+  return SIG .. string.char(0x20 | cmd, fam, #addr >> 8, #addr & 255) .. addr
+end
+local v2_4 = v2(1, 0x11, bytes({ 10, 1, 2, 3, 127, 0, 0, 1, 0x12, 0x67, 0x1f, 0x90 }))
+local function proxy_read(hdr)
+  local a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+  socket.send(a, hdr .. "GET")
+  local peer, why = http.read_proxy(b, 300)
+  local rest = peer and socket.recv(b, 16) or nil
+  unistd.close(a)
+  unistd.close(b)
+  return peer, why, rest
+end
+local peer, why, rest = proxy_read(v2_4)
+check(peer == "10.1.2.3:4711" and rest == "GET", "proxy v2 TCP4, the request left unread (" .. tostring(peer) .. ")")
+peer = proxy_read(v2(1, 0x21, v6({ 0x2001, 0xdb8, 0, 0, 0, 0, 0, 7 }) .. v6({ 0, 0, 0, 0, 0, 0, 0, 1 })
+  .. bytes({ 0, 80, 1, 187 })))
+check(peer == "[2001:db8::7]:80", "proxy v2 TCP6 (" .. tostring(peer) .. ")")
+peer = proxy_read(v2(1, 0x21, v6({ 0, 0, 0, 0, 0, 0xffff, 0x7f00, 1 }) .. v6({ 0, 0, 0, 0, 0, 0xffff, 0x7f00, 1 })
+  .. bytes({ 0, 80, 1, 187 })))
+check(peer == "[::ffff:127.0.0.1]:80", "proxy v2 TCP6, v4 mapped")
+peer, why = proxy_read(v2(0, 0, ""))
+check(not peer and why:find("LOCAL"), "proxy v2 LOCAL: refused")
+peer, why = proxy_read(v2(1, 0x31, ("x"):rep(216)))
+check(not peer and why:find("not TCP"), "proxy v2 unix family: refused")
+peer, _, rest = proxy_read("PROXY TCP4 10.9.8.7 127.0.0.1 5000 443\r\n")
+check(peer == "10.9.8.7:5000" and rest == "GET", "proxy v1 TCP4, the request left unread")
+peer = proxy_read("PROXY TCP6 2001:DB8::9 ::1 5000 443\r\n")
+check(peer == "[2001:db8::9]:5000", "proxy v1 TCP6")
+peer, why = proxy_read("PROXY UNKNOWN\r\n")
+check(not peer and why:find("UNKNOWN"), "proxy v1 UNKNOWN: refused")
+peer, why = proxy_read("PROXY TCP4 10.9.8.7; 127.0.0.1 5000 443\r\n")
+check(not peer and why:find("malformed"), "proxy v1 malformed: refused")
+peer, why = proxy_read("GET / HTTP/1.1\r\n\r\n")
+check(not peer and why == "no PROXY header", "no PROXY header: refused")
+peer, why = proxy_read("PROXY TCP4 " .. ("1"):rep(120))
+check(not peer and why:find("too long"), "proxy v1: line too long")
+
+-- a server behind a TLS proxy (simulated: the PROXY header sent first)
+local pport = port + 2
+local penv = string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_FAIL=2", tokens)
+pid, errf = start(string.format("nosync loglevel info listen unix:%s listen proxy:127.0.0.1:%d", sock, pport), penv)
+local function ptcp(hdr, method, path, headers)
+  local c = assert(socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0))
+  if not socket.connect(c, { family = socket.AF_INET, addr = "127.0.0.1", port = pport }) then
+    unistd.close(c); return nil
+  end
+  socket.send(c, hdr)
+  local st2, _, b = http.request(c, method, path, headers or {}, "", 10000)
+  unistd.close(c)
+  return st2, b and api.decode(b)
+end
+local function from(ip) return "PROXY TCP4 " .. ip .. " 127.0.0.1 4711 443\r\n" end
+check(wait_for(function() return ptcp(v2_4, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+  "proxied: server up, static token")
+check(ptcp(v2_4, "GET", "/api/v1/node") == 401, "proxied: 401 without login")
+check(ptcp("", "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == nil, "proxied: no header, closed")
+ltok = read(ltf):match("^(%x+)\n$")
+check(ptcp(from("10.1.2.4"), "GET", "/api/v1/board", { authorization = "Bearer " .. ltok }) == 401,
+  "proxied: the local token from a remote client refused")
+check(ptcp(from("127.0.0.1"), "GET", "/api/v1/board", { authorization = "Bearer " .. ltok }) == 200,
+  "proxied: the local token from loopback (through the proxy)")
+-- failed logins per client, not per proxy
+check(ptcp(v2_4, "GET", "/api/v1/node", { authorization = "Bearer wrong-1" }) == 401, "proxied: wrong token 401")
+check(ptcp(v2_4, "GET", "/api/v1/node", { authorization = "Bearer wrong-2" }) == 401, "proxied: wrong token 401 again")
+os.execute("sleep 0.3")
+local stp, ap = ptcp(v2_4, "GET", "/api/v1/node", { authorization = "Bearer tok-apistart-1" })
+check(stp == 429 and ap and ap.error.kind == "busy", "proxied: max_fail of 10.1.2.3: 429 (got " .. tostring(stp) .. ")")
+check(ptcp(from("10.1.2.4"), "GET", "/api/v1/node", { authorization = "Bearer tok-apistart-1" }) == 200,
+  "proxied: another client behind the same proxy not locked out")
+check(unix_get("/api/v1") == 200, "proxied: the unix socket as before")
+stop(pid)
+log = read(errf)
+check(log:find("I: 10.1.2.3:4711 GET /api/v1 200 ops", 1, true), "proxied: access line names the client")
+check(log:find("W: api: failed login from 10.1.2.3:4711 as a token", 1, true), "proxied: failed login of the client")
+check(log:find("W: api: 10.1.2.3: 2 failed logins within 60s, refused for now", 1, true), "proxied: lockout warned")
+check(log:find("W: api: 127.0.0.1:%d+: no PROXY header, closed"),
+  "proxied: a connection without header warned")
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 

@@ -912,8 +912,28 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
   default `unix:/run/bmcli/api.sock` (mode 0600, root only: no login).
   TCP: `ADDR:PORT`, `[ADDR6]:PORT`, `:PORT` (all addresses), eg.
   `api_listen=unix:/run/bmcli/api.sock :80`, the image's setting in its
-  `/etc/bmcli/bmcli.conf` (GUI and API on port 80). Plain HTTP: put a TLS proxy
-  in front (and `api_cookie_secure=yes`).
+  `/etc/bmcli/bmcli.conf` (GUI and API on port 80, plain HTTP).
+  `proxy:LOOPBACK:PORT` (`proxy:127.0.0.1:8080`, `proxy:[::1]:8080`): TCP
+  behind a TLS proxy on the board; each connection starts with a PROXY
+  header (HAProxy's, v1 or v2) naming the client: its address in the log,
+  the failed login limit and the loopback check (local token) are the
+  client's, not the proxy's. A connection without one is closed (a
+  warning). Loopback addresses only: the header is trusted.
+- HTTPS (the image, `BMC_TLS=yes` in `/etc/conf.d/bmc`, default): the
+  `bmc` service runs hitch (TLS proxy, `/etc/bmcli/hitch.conf`, port 443)
+  in front of the API. On start it checks the certificate in hitch's
+  `pem-file` (`/etc/ssl/bmcli/bmcli.pem`) and makes a self-signed one
+  (EC P-256, 10 years, SAN: the hostname, `HOSTNAME.local`, the global
+  addresses up then; `/overlay` made writable for it) when it is missing,
+  expired or made for another hostname (the marker
+  `bmcli.pem.self-signed` holds it). A certificate of your own (key and
+  chain in one PEM, mode 0640, group hitch, no marker) is only checked:
+  key and certificate must belong together; `rc-service bmc reload`
+  re-reads it. When hitch runs, the API serves only its unix sockets and
+  hitch's backend (`proxy:127.0.0.1:8080`): no plain HTTP, cookies
+  `Secure`. When anything fails (no hitch, a bad certificate, port 443
+  taken) a warning and `api_listen` as it is (plain HTTP on port 80), so
+  the GUI stays reachable.
 - A socket left by a killed server is removed at start (a warning); one a
   server still answers on is refused. SIGTERM removes the socket.
 - Log: `log stderr` (default) or `syslog` (ident `bmcli-api`), `loglevel`
@@ -961,7 +981,7 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
 # curl -s --unix-socket /run/bmcli/api.sock http://bmc/api/v1/node/power?nodes=3
 # curl -s --unix-socket /run/bmcli/api.sock -H Content-Type:application/json \
     -d '{"nodes":[3]}' http://bmc/api/v1/node/power/on
-# curl -s -u admin http://bmc/api/v1/board
+# curl -s -k -u admin https://bmc/api/v1/board
 ```
 
 A local `bmcli` goes through the server when one answers on

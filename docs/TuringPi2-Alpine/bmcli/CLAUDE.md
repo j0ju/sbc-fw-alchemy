@@ -77,6 +77,25 @@ singlestep build sees only the snippets' `.d` dirs). Code:
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 
+## HTTPS (12/2026)
+
+- hitch (TLS proxy) on 443, run by `/etc/init.d/bmc` itself (user: the
+  certificate logic in the bmc service, no service of its own; the
+  package's hitch service unused), config `/etc/bmcli/hitch.conf`. The
+  service reads `backend` and `pem-file` there; the API then listens on
+  `proxy:127.0.0.1:8080` and its unix sockets only. User: when TLS works,
+  no plain HTTP at all (no redirect on 80); when it fails, `api_listen`
+  as it is (port 80), so the GUI stays reachable.
+- `proxy:` listeners: PROXY v1/v2 read by the request process (the server
+  loop never blocks on it); it checks the failed logins of the client in
+  its fork-time copy and sends the client address back through a pipe,
+  the server counts it on reap (`api.EXIT_AUTH_FAILED`, `EXIT_REFUSED`).
+- Never put a proxy in front of `api.sock`: no login there.
+- Self-signed certificate: made again when the hostname changes (the
+  post-flash rename), its marker `bmcli.pem.self-signed` holds the
+  hostname; own certificates (no marker) are never replaced.
+- Possible now: `bmcd_tls_certificate_*` metrics from the pem-file.
+
 ## Metrics plan (12/2026, bmcd families still missing)
 
 Smallest first. Each: hardware behaviour into `hal/mock.lua` first, every
@@ -146,8 +165,7 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
    - DONE `bmcd_cooling_overridden`: read only, as bmcd: the zone bound to
      the device (its `cdevN` links, by luaposix readlink, no fork) has
      `mode` `disabled` (governor paused; set by bmcd's fan hold or by hand).
-4. Not applicable: `bmcd_tls_certificate_*` (plain HTTP; only if TLS
-   comes), `bmcd_firmware_promotion_total`,
+4. Not applicable: `bmcd_firmware_promotion_total`,
    `bmcd_firmware_last_promotion_timestamp_seconds` (no boot health gate).
 
 ## In the image

@@ -399,15 +399,28 @@ local socket = require("posix.sys.socket")
 local unistd = require("posix.unistd")
 
 -- "unix:/run/bmcli/api.sock", "[::]:8080", "0.0.0.0:8080", ":8080" (all
--- addresses) -> { unix = path } | { host, port } | nil, err
+-- addresses), "proxy:127.0.0.1:8080", "proxy:[::1]:8080" (a TLS proxy on
+-- this board connects, each connection starts with a PROXY header naming
+-- the client; loopback addresses only) -> { unix = path } | { host, port,
+-- proxy } | nil, err
 function api.parse_listen(s)
+  local function bad()
+    return nil, { errmsg = "listen: expected unix:PATH, ADDR:PORT, [ADDR6]:PORT, :PORT or proxy:LOOPBACK:PORT, got '"
+      .. s .. "'", exitcode = 1, kind = "usage" }
+  end
   local p = s:match("^unix:(.+)$")
   if p then return { unix = p } end
-  local h, port = s:match("^%[([^%]]*)%]:(%d+)$")
-  if not h then h, port = s:match("^([^:]*):(%d+)$") end
-  if not port or tonumber(port) > 65535 then
-    return nil, { errmsg = "listen: expected unix:PATH, ADDR:PORT, [ADDR6]:PORT or :PORT, got '" .. s .. "'",
-      exitcode = 1, kind = "usage" }
+  local rest = s:match("^proxy:(.+)$")
+  local h, port = (rest or s):match("^%[([^%]]*)%]:(%d+)$")
+  if not h then h, port = (rest or s):match("^([^:]*):(%d+)$") end
+  if not port or tonumber(port) > 65535 then return bad() end
+  if rest then
+    -- the proxy's word on the client is trusted: only this board may connect
+    if not (h:match("^127%.%d+%.%d+%.%d+$") or h == "::1") then
+      return nil, { errmsg = "listen: proxy: needs a loopback address (127.x.x.x, [::1]), got '" .. s .. "'",
+        exitcode = 1, kind = "usage" }
+    end
+    return { host = h, port = tonumber(port), proxy = true }
   end
   return { host = (h ~= "" and h or "::"), port = tonumber(port) }
 end
@@ -469,8 +482,8 @@ local function peer_name(addr)
 end
 
 -- one connection, in the forked process
-local function connection(fd, peer, opts)
-  local t0 = http.now_ms()
+local function connection(fd, peer, opts, t0)
+  t0 = t0 or http.now_ms()
   local req, st, msg = http.read_request(fd, { timeout_ms = opts.timeout_ms, max_body = opts.max_body })
   local status, user = st, "-"
   if req then
@@ -501,6 +514,9 @@ end
 -- the exit code of a request process whose credentials were wrong: the
 -- server counts them per address
 api.EXIT_AUTH_FAILED = 3
+-- a proxied connection refused for its client's failed logins (429): the
+-- server warns, once a minute per address
+api.EXIT_REFUSED = 4
 -- TCP limits: requests at once; failed logins per address and minute, then
 -- 429 for the rest of that minute (the local unix socket has none)
 api.MAX_CONN = 16
@@ -520,11 +536,40 @@ local function peer_host(addr)
   return addr and addr.addr and tostring(addr.addr) or "-"
 end
 
+-- "a.b.c.d:port", "[v6]:port" -> the address
+local function peer_string_host(peer)
+  return peer:match("^%[(.*)%]:%d+$") or peer:match("^(.*):%d+$") or peer
+end
+
+-- a proxied connection, in the forked process: the client from the PROXY
+-- header, its failed logins checked against the server's (a copy, as of
+-- the fork); its address goes to the server through w (counted there)
+local function proxied(fd, addr, opts, recent, max_fail, w)
+  local t0 = http.now_ms()
+  local peer, why = http.read_proxy(fd, opts.proxy_timeout_ms)
+  if not peer then
+    opts.log:warning("api: %s: %s, closed", peer_name(addr), why)
+    return 0
+  end
+  local host = peer_string_host(peer)
+  unistd.write(w, host)
+  unistd.close(w)
+  if recent(host) >= max_fail then
+    -- the request read first: an unread one would reset the connection,
+    -- losing the answer
+    http.read_request(fd, { timeout_ms = 2000, max_body = opts.max_body })
+    refuse_now(fd, 429, "too many failed logins, try again later")
+    return api.EXIT_REFUSED
+  end
+  return connection(fd, peer, opts, t0)
+end
+
 -- serves the listener fds until SIGTERM or SIGINT (returns true) or SIGUSR1
 -- (returns "reexec": the caller execs itself again). opts: handle(req) ->
 -- status, headers, body; log (bmcli.log logger: access lines at info);
 -- unix (paths to remove at the end); timeout_ms, max_body; on_ready();
--- max_conn, max_fail (TCP, default api.MAX_CONN, api.MAX_FAIL)
+-- max_conn, max_fail (TCP, default api.MAX_CONN, api.MAX_FAIL); proxy
+-- (fd -> true: the proxy: listeners)
 function api.serve(fds, opts)
   local poll = require("posix.poll")
   local signal = require("posix.signal")
@@ -537,12 +582,19 @@ function api.serve(fds, opts)
   local pfds = {}
   for _, fd in ipairs(fds) do pfds[fd] = { events = { IN = true } } end
   local max_conn, max_fail = opts.max_conn or api.MAX_CONN, opts.max_fail or api.MAX_FAIL
-  local children, tcp_children = {}, 0 -- pid -> host (nil for unix)
+  local children, tcp_children = {}, 0 -- pid -> host | false (unix) | { pipe } (proxied)
   local fails, warned = {}, {}          -- host -> { times }, host -> until
   local closing = {}                     -- refused: { fd, at }, closed 1 s later (64 at most)
   local function refused(fd)
     closing[#closing + 1] = { fd = fd, at = os.time() + 1 }
     if #closing > 64 then unistd.close(table.remove(closing, 1).fd) end
+  end
+  local function lockout_warning(host)
+    if (warned[host] or 0) < os.time() then
+      opts.log:warning("api: %s: %d failed logins within %ds, refused for now", host, max_fail,
+        api.FAIL_WINDOW_S)
+      warned[host] = os.time() + api.FAIL_WINDOW_S
+    end
   end
   local function recent(host)
     local t, keep = os.time(), {}
@@ -562,8 +614,17 @@ function api.serve(fds, opts)
       local pid, how, code = wait.wait(-1, wait.WNOHANG)
       if not pid or pid == 0 then break end
       local host = children[pid]
-      if host then
+      if type(host) == "table" then
+        -- proxied: the client's address, written by the request process
+        local got = unistd.read(host.pipe, 256)
+        unistd.close(host.pipe)
+        host = got and got ~= "" and got or nil
         tcp_children = tcp_children - 1
+        if host and how == "exited" and code == api.EXIT_REFUSED then lockout_warning(host) end
+      elseif host then
+        tcp_children = tcp_children - 1
+      end
+      if host then
         if how == "exited" and code == api.EXIT_AUTH_FAILED then
           recent(host)
           fails[host] = fails[host] or {}
@@ -576,13 +637,11 @@ function api.serve(fds, opts)
       for fd, p in pairs(pfds) do
         if p.revents and p.revents.IN then
           local cfd, addr = socket.accept(fd)
+          local proxy = opts.proxy and opts.proxy[fd]
           local host = addr and addr.family ~= socket.AF_UNIX and peer_host(addr) or nil
-          if cfd and host and recent(host) >= max_fail then
-            if (warned[host] or 0) < os.time() then
-              opts.log:warning("api: %s: %d failed logins within %ds, refused for now", host, max_fail,
-                api.FAIL_WINDOW_S)
-              warned[host] = os.time() + api.FAIL_WINDOW_S
-            end
+          -- proxied: the limit per client is checked by the request process
+          if cfd and host and not proxy and recent(host) >= max_fail then
+            lockout_warning(host)
             refuse_now(cfd, 429, "too many failed logins, try again later")
             refused(cfd)
             cfd = nil
@@ -591,23 +650,40 @@ function api.serve(fds, opts)
             refused(cfd)
             cfd = nil
           end
+          local r, w
+          if cfd and proxy then
+            r, w = unistd.pipe()
+            if not r then
+              opts.log:err("pipe failed")
+              unistd.close(cfd)
+              cfd = nil
+            end
+          end
           if cfd then
             local pid = unistd.fork()
             if pid == 0 then
               for _, l in ipairs(fds) do unistd.close(l) end
+              if r then unistd.close(r) end
               signal.signal(signal.SIGTERM, signal.SIG_DFL)
               signal.signal(signal.SIGINT, signal.SIG_DFL)
               signal.signal(signal.SIGUSR1, signal.SIG_DFL)
-              local ok, e = pcall(connection, cfd, peer_name(addr), opts)
+              local ok, e
+              if proxy then
+                ok, e = pcall(proxied, cfd, addr, opts, recent, max_fail, w)
+              else
+                ok, e = pcall(connection, cfd, peer_name(addr), opts)
+              end
               if not ok then opts.log:err("connection: %s", tostring(e)) end
               unistd.close(cfd)
               unistd._exit(ok and e or 0)
             end
             unistd.close(cfd)
+            if w then unistd.close(w) end
             if not pid then
               opts.log:err("fork failed")
+              if r then unistd.close(r) end
             else
-              children[pid] = host or false
+              children[pid] = r and { pipe = r } or host or false
               if host then tcp_children = tcp_children + 1 end
             end
           end
@@ -630,7 +706,7 @@ end
 -- all closed again)
 function api.run(o)
   local stat = require("posix.sys.stat")
-  local fds, unix = {}, {}
+  local fds, unix, proxy = {}, {}, {}
   local function undo(e)
     for _, fd in ipairs(fds) do unistd.close(fd) end
     for _, p in ipairs(unix) do os.remove(p) end
@@ -651,6 +727,7 @@ function api.run(o)
     if not fd then return undo(le) end
     fds[#fds + 1] = fd
     if spec.unix then unix[#unix + 1] = spec.unix end
+    if spec.proxy then proxy[fd] = true end
   end
   -- before the first request process is forked: they inherit it
   local A = o.env and o.env.auth
@@ -660,7 +737,7 @@ function api.run(o)
   end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
   local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
-    on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail })
+    on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail, proxy = proxy })
   if A and A.remove_local_token then A:remove_local_token() end
   if r == "reexec" then
     o.log:notice("api: SIGUSR1, executing itself again")
