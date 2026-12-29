@@ -49,11 +49,16 @@ local USAGE_NODE = [[
   @@@@ msd NODE               same as msd start
   @@@@ msd status [NODES]     same as status
   @@@@ msd start NODES        the node's storage as block devices on the BMC
-                              (RK1, CM4, CM5): USB to the BMC, boot from USB
+                              (RK1, CM4, CM5, ORIN): USB to the BMC, boot from USB
                               the storage gadget if it exists (/mmc/TYPE/
                               storage-gadget.usbboot.bin, else in
                               /opt/bmcli/lib/TYPE; TYPE RK1, CM4, CM5), else RK1: usbplug + rockusb,
-                              CM4: the legacy msd firmware, CM5: fails; waits
+                              CM4: the legacy msd firmware, CM5: fails;
+                              ORIN (Jetson Orin NX/Nano, RCM): l4tboot with
+                              /mmc/ORIN/storage-gadget.VARIANT.usbboot/
+                              (VARIANT NX16, NX8, NANO8, NANO4 by the RCM
+                              USB id), else fails; on a failure the Orin is
+                              switched off (it would boot its own OS); waits
                               for all its disks (eMMC, NVMe, SATA), each
                               linked as /dev/nodeN/<name>. v2.4: one node at a time
                               (USB mux), fails if another node is in msd or
@@ -70,6 +75,7 @@ local USAGE_NODE = [[
                               /opt/bmcli/lib/SBC; bmcli image list kind
                               usbboot), then the node's USB is released
                               (v2.4), the node stays on. SBC: RK1, CM4, CM5,
+                              ORIN (only storage-gadget, the ORIN dirs),
                               the node has to present that type, else it is
                               switched off again; without sbc: the type the
                               node presents. IMG: eg. netgrub (U-Boot in RAM:
@@ -213,7 +219,7 @@ local USAGE_IMAGE = [[
                               the images below /mmc/SBC/ (then the image's
                               /opt/bmcli/lib/SBC/), subfolders too: SBC, kind,
                               compressor, size, name in the SBC dir (-v: the
-                              path too); SBC: RK1, CM4, CM5 (default all);
+                              path too); SBC: RK1, CM4, CM5, ORIN (default all);
                               KIND: img (NAME.img, a disk image), tar
                               (NAME.tar, a rootfs tarball), usbboot
                               (NAME.usbboot.bin, a USB boot image; one
@@ -267,6 +273,7 @@ Environment: BMCLI_BOARD=v2_4|v2_5 (override detection), BMCLI_AUTOSAVE=0,
              BMCLI_RK_LOADER, BMCLI_RPIBOOT_DIR (msd boot files),
              BMCLI_CM4_MSG64 (CM4 storage gadget file, "" = legacy msd),
              BMCLI_CM5_MSG64 (CM5 storage gadget file),
+             BMCLI_ORIN_GADGET (ORIN storage gadget dir, its rcmbootcmd.txt),
              BMCLI_RUN_DIR (default /run/bmcli; the board lock is
              its file "lock": one switching command at a time),
              BMCLI_LOCK_WAIT=S (wait up to S seconds for the lock;

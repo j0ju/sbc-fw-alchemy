@@ -353,9 +353,24 @@ only the node's own boot pin):
      `BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`,
      linked into `/run/bmcli/rpiboot-msg64.CM5/`. There is no legacy msd
      firmware for the BCM2712: without the file `msd` fails.
+   * ORIN, Jetson Orin NX / Orin Nano in recovery mode (RCM,
+     `0955:7323` NX 16GB, `7423` NX 8GB, `7523` Nano 8GB, `7623` Nano
+     4GB): `l4tboot -C DIR -p PORT` (driver `tegrarcm`, a native tegrarcm)
+     sends NVIDIA's signed boot chain with the gadget's kernel (the RK1
+     gadget's init) from `ORIN/storage-gadget.<variant>.usbboot/`
+     (`/mmc/`, else `/opt/bmcli/lib/`; variant `NX16`, `NX8`, `NANO8`,
+     `NANO4` by the RCM id; `BMCLI_ORIN_GADGET`: that dir), files shared by
+     the variants in `ORIN/storage-gadget.common/`. Built by
+     `make output/turingpi2-alpine.ORIN.storage-gadget.tar` from NVIDIA's
+     BSP (NVIDIA's firmware), part of the mmc-data seed. The gadget shows `1d6b:0104` as the RK1's, its
+     `soc=tegra234` makes it ORIN. A failed load or no disk: the node is
+     switched off, as an Orin left on boots its own OS from QSPI and NVMe.
+     About 20 s to the NVMe. Older Jetsons (Xavier NX `7e19`, Nano `7f21`,
+     TX2 NX `7c18`) are refused, switched off. Not copied to NAND
+     (`NAND flash`, `NAND_SEED_SKIP`), as CM5's gadget.
    * The storage gadgets all at once: `make output/turingpi2-alpine.mmc-data.seed.tar`
-     builds the three and packs them under the names bmcli looks for
-     (`<type>/storage-gadget.usbboot.bin`); on the BMC
+     builds them and packs them under the names bmcli looks for
+     (`<type>/storage-gadget.usbboot.bin`, the ORIN dirs); on the BMC
      `tar -xf turingpi2-alpine.mmc-data.seed.tar -C /mmc`. `output/turingpi2-alpine.img`
      has them in `/mmc/<type>/` already (its mmc-data partition).
    * CM4 otherwise: `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
@@ -456,7 +471,8 @@ touching what is installed on it: as `msd` it boots the node from USB
 `SBC/IMG.usbboot.bin` (`/mmc/`, else `/opt/bmcli/lib/`; `bmcli image list
 kind usbboot` shows them), then releases the node's USB (v2.4: mux off)
 and returns, the node stays on. Without `sbc` the SBC is the type of the
-USB boot device the node presents (RK1, CM4, CM5); with it the image has
+USB boot device the node presents (RK1, CM4, CM5, ORIN; ORIN only the
+storage gadget); with it the image has
 to exist for that SBC before anything is switched, and a node presenting
 another type is switched off again. IMG is the name in the SBC dir, an
 image in a subfolder with it (`test/try`, no `..`). It may carry `.usbboot.bin` and be
@@ -498,7 +514,7 @@ switches the node off again.
 
 `image|img [list|ls] [-v] [sbc SBC] [kind KIND]` lists the image files below
 `/mmc/SBC/`, then the image's `/opt/bmcli/lib/SBC/`, subfolders included
-(SBC: `RK1`, `CM4`, `CM5`, any case; without `sbc` all of them). The kind comes from the name:
+(SBC: `RK1`, `CM4`, `CM5`, `ORIN`, any case; without `sbc` all of them). The kind comes from the name:
 
 | kind | name | what |
 |---|---|---|

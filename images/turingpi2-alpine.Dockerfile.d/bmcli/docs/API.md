@@ -39,7 +39,7 @@ reformatted, long lists cut (`...`).
 | `delay` | `power/reset` | seconds off between off and on, 0..3600 |
 | `timeout` | `power/shutdown` | seconds to wait for the node to go down before cutting the power, 0..3600 |
 | `target` | `usb/route` | `"bmc"` (the only one so far) |
-| `sbc` | `image` | `RK1`, `CM4`, `CM5` (exact case); none = all |
+| `sbc` | `image` | `RK1`, `CM4`, `CM5`, `ORIN` (exact case); none = all |
 | `kind` | `image` | `img`, `tar`, `usbboot`; none = all |
 | `vids` | `vlan/add`, `del`, `set` | tagged VIDs 1..4094: `"10,20-23"`, `[10, "20-23"]`; `set` also `"none"` (no tagged VLANs) |
 | `pvid` | `vlan/add`, `del`, `set` | the untagged VLAN: `add` a VID (only on a port without a PVID, else 409), `set` a VID or `"none"`, `del` `true` |
@@ -503,7 +503,7 @@ image` alone is `image list` on the CLI, `GET /api/v1/image` is 404.
 | `dir` | where images go (`/mmc`), for a "none found" hint |
 | `sbc`, `kind` | the filters, when given |
 
-`?sbc=rk1`: 400, `sbc: expected RK1, CM4, CM5, got 'rk1'` (the CLI matches
+`?sbc=rk1`: 400, `sbc: expected RK1, CM4, CM5, ORIN, got 'rk1'` (the CLI matches
 case and abbreviations, the API not).
 
 ### Static files: `/`, `/gui/...`, `/docs/...`

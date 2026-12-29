@@ -220,7 +220,14 @@ local STRINGS = {
   msd = { "Broadcom", "Compute Module", "", "" },
   rk1gadget = { "Turing Machines", "RK1 storage gadget", "8f3c2a1b5d6e7f80",
     "ACM+MSD;soc=rk3588;mem=16063212;mac=;model=Turing Machines RK1, RK3588" },
+  -- Jetson Orin NX 16GB in RCM, then the ORIN storage gadget (the RK1
+  -- gadget's init: its id and product, soc= tells them apart; tp25 node 1)
+  orinrcm = { "NVIDIA Corp.", "APX", "", "" },
+  oringadget = { "Turing Machines", "RK1 storage gadget", "1424123456789",
+    "ACM+MSD;soc=tegra234;mem=15910208;mac=;model=NVIDIA Jetson Orin NX Engineering Reference Developer Kit Super" },
 }
+-- the Jetsons in RCM by mockctl module kind: vendor, product
+local JETSON = { orin = { "0955", "7323" }, xaviernx = { "0955", "7e19" } }
 local function usb_strings(w, n, kind)
   local v = STRINGS[kind]
   for i, a in ipairs({ "manufacturer", "product", "serial", "configuration" }) do
@@ -271,7 +278,8 @@ end
 local function powered(w, n)
   return w.files[string.format("/sys/bus/platform/devices/node%d-power/state", n)] == "enabled\n"
     and w.lines[string.format("node%d-en", n)] == 1
-    and w.usbboot[n] and (w.modules[n] == "rk1" or w.modules[n] == "cm4" or w.modules[n] == "cm5")
+    and w.usbboot[n] and (w.modules[n] == "rk1" or w.modules[n] == "cm4" or w.modules[n] == "cm5"
+      or JETSON[w.modules[n] or ""] ~= nil)
 end
 
 local function usb_tick(w)
@@ -309,10 +317,12 @@ local function usb_tick(w)
       w.usb[n] = { mod = present[n] }
       local d = devdir(w, n)
       w.dirs[d] = true
-      w.files[d .. "/idVendor"] = present[n] == "rk1" and "2207\n" or "0a5c\n"
       local mod = present[n]
-      w.files[d .. "/idProduct"] = mod == "rk1" and "350b\n" or mod == "cm5" and "2712\n" or "2711\n"
-      usb_strings(w, n, mod == "rk1" and "rk1" or mod == "cm5" and "cm5boot" or "cm4boot")
+      local j = JETSON[mod]
+      w.files[d .. "/idVendor"] = j and (j[1] .. "\n") or mod == "rk1" and "2207\n" or "0a5c\n"
+      w.files[d .. "/idProduct"] = j and (j[2] .. "\n") or mod == "rk1" and "350b\n"
+        or mod == "cm5" and "2712\n" or "2711\n"
+      usb_strings(w, n, j and "orinrcm" or mod == "rk1" and "rk1" or mod == "cm5" and "cm5boot" or "cm4boot")
     end
   end
 end
@@ -620,6 +630,42 @@ function hal.exec(argv)
     end
     save()
     return 0, "Second stage boot server done\n"
+  end
+  -- l4tboot against the simulated Jetsons (-p PORT: only that one): the
+  -- ORIN storage gadget with an NVMe; /mock/l4tboot_fail (mockctl file):
+  -- fails with that message, the module boots its own OS (gone from USB)
+  if argv[1] == "l4tboot" then
+    w.log[#w.log + 1] = "l4tboot " .. table.concat(argv, " ", 2)
+    local dir, port
+    local i = 2
+    while argv[i] do
+      if argv[i] == "-C" then dir = argv[i + 1]; i = i + 1
+      elseif argv[i] == "-p" then port = argv[i + 1]; i = i + 1 end
+      i = i + 1
+    end
+    local n
+    for m = 1, 4 do
+      if not n and w.usb[m] and JETSON[w.usb[m].mod] and not w.usb[m].plug
+        and (not port or devname(w, m) == port) then n = m end
+    end
+    if not n then save() return 124, "l4tboot: no RCM device\n" end
+    local u = w.usb[n]
+    local fail = (w.files["/mock/l4tboot_fail"] or ""):gsub("\n$", "")
+    if fail ~= "" or not dir then
+      local mod = u.mod
+      usb_remove(w, n)
+      w.usb[n] = { mod = mod, plug = true, netgrub = true }
+      save()
+      return 1, "l4tboot: " .. (fail ~= "" and fail or "no -C") .. "\n"
+    end
+    u.plug = true
+    w.files[devdir(w, n) .. "/idVendor"] = "1d6b\n"
+    w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
+    usb_strings(w, n, "oringadget")
+    add_intf(w, n, 2, "02") -- ACM, not a disk
+    add_disk(w, n, "nvme0n1 ", "                ", 1000215216, 0, "nvme")
+    save()
+    return 0, "l4tboot: blob sent, booting\n"
   end
   if argv[1] ~= "rkdeveloptool" then return 127, argv[1] .. ": not simulated" end
   local rk = rockusb_nodes(w)

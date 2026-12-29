@@ -978,7 +978,7 @@ node power off all'
     run 0 node msd stop 3
     # a node without a module that boots from USB: timeout, left on
     run 2 node msd start 2
-    expect "node2: no USB boot device (RK1, CM4, CM5) after 15s"
+    expect "node2: no USB boot device (RK1, CM4, CM5, ORIN) after 15s"
     expect "bmcli node msd stop 2"
     run 0 node msd stop 2
     # CM5 (BCM2712, 0a5c:2712): its own storage gadget, no legacy firmware;
@@ -1049,6 +1049,71 @@ node power off all'
     run 2 node inventory refresh 2
     run 0 node msd stop 2
     if grep -q "^node2_" "$BMCLI_STATE_CACHE"; then current="inventory CM5: gone"; fail "$(grep ^node2_ "$BMCLI_STATE_CACHE")"; else ok; fi
+    # Jetson Orin NX 16GB (RCM 0955:7323, NX16): l4tboot loads the ORIN
+    # storage gadget of its variant (/mmc/ORIN/storage-gadget.NX16.usbboot/);
+    # on a failure it is switched off (else it boots its own OS)
+    mock module 2 orin
+    mock clear
+    run 2 node msd start 2
+    expect "ORIN NX16 (0955:7323): no storage gadget, /mmc/ORIN/storage-gadget.NX16.usbboot/rcmbootcmd.txt missing"
+    expect ", node switched off"
+    if mock log | grep -q "^l4tboot"; then current="msd ORIN without gadget: no l4tboot"; fail "$(mock log | grep "^l4tboot")"; else ok; fi
+    run 0 node 2
+    expect "node2 off"
+    mock file /mmc/ORIN/storage-gadget.NX16.usbboot/rcmbootcmd.txt x
+    mock file /mock/l4tboot_fail "E: blob: bulk out timed out"
+    mock clear
+    run 2 node msd start 2
+    expect "l4tboot: E: blob: bulk out timed out, node switched off"
+    run 0 node 2
+    expect "node2 off"
+    mock file /mock/l4tboot_fail ""
+    mock clear
+    BMCLI_PROGRESS=1 run 0 -v node msd start 2
+    expect "node2: msd /dev/sd"
+    expect "nvme0n1 512.1 GB (tegrarcm)"
+    expect "ORIN storage gadget (NX16) loaded"
+    expect "N: usbboot: node2 tegrarcm 0955:7323 after "
+    expect "I: node2: waiting for its disks (timeout 30s)"
+    if mock log | grep -q "^l4tboot -C /mmc/ORIN/storage-gadget.NX16.usbboot -p 2-1"; then ok; else current="msd ORIN l4tboot"; fail "$(mock log | grep l4tboot)"; fi
+    expect_file "$BMCLI_STATE_CACHE" "node2_type=ORIN"
+    run 0 node inventory show 2
+    expect "    TYPE       ORIN"
+    expect "    CHIP       TEGRA234"
+    expect "    RAM        16GB"
+    expect "    SERIAL     1424123456789"
+    expect "    MODEL      NVIDIA Jetson Orin NX Engineering Reference Developer Kit Super"
+    run 0 node msd stop 2
+    # BMCLI_ORIN_GADGET: that dir
+    mock file /tmp/orin-test/rcmbootcmd.txt x
+    mock clear
+    BMCLI_ORIN_GADGET=/tmp/orin-test run 0 node msd start 2
+    if mock log | grep -q "^l4tboot -C /tmp/orin-test "; then ok; else current="msd ORIN env"; fail "$(mock log | grep l4tboot)"; fi
+    run 0 node msd stop 2
+    # only the storage gadget
+    mock clear
+    run 2 node boot sbc ORIN netgrub 2
+    expect "boot netgrub: no netgrub image (/mmc/ORIN/netgrub.usbboot.bin)"
+    mock file /mmc/RK1/netgrub.usbboot.bin rk1
+    run 2 node boot netgrub 2
+    expect "ORIN: only the storage gadget, no netgrub image (tegrarcm), node switched off"
+    mock file /mmc/RK1/netgrub.usbboot.bin ""
+    # boot storage-gadget: found as the variant dirs, booted without msd
+    run 0 node boot sbc ORIN storage-gadget 2
+    expect "node2: storage-gadget booted (ORIN, tegrarcm)"
+    run 0 node msd stop 2
+    # older Jetsons (Xavier NX 0955:7e19): not supported, off
+    mock module 2 xaviernx
+    mock clear
+    run 2 node msd start 2
+    expect "Jetson Xavier NX (0955:7e19): not supported, only Jetson Orin NX / Orin Nano (Tegra234), node switched off"
+    run 0 node 2
+    expect "node2 off"
+    mock file /mmc/ORIN/storage-gadget.NX16.usbboot/rcmbootcmd.txt ""
+    mock file /tmp/orin-test/rcmbootcmd.txt ""
+    mock module 2 none
+    run 2 node inventory refresh 2
+    run 0 node msd stop 2
     # boot netgrub: the image of the module's type, the node stays on
     # (v2.4: its USB released)
     mock clear
@@ -1126,9 +1191,9 @@ node power off all'
     run 1 node boot netgrub rescue 3
     expect "boot: two images given, 'netgrub' and 'rescue'"
     run 1 node boot sbc CM6 netgrub 3
-    expect "sbc: expected RK1, CM4, CM5, got 'CM6'"
+    expect "sbc: expected RK1, CM4, CM5, ORIN, got 'CM6'"
     run 1 node boot netgrub 3 sbc
-    expect "sbc: expected RK1, CM4, CM5"
+    expect "sbc: expected RK1, CM4, CM5, ORIN"
     BMCLI_RUN_DIR="$tmp/run" run 0 node boot 3 r
     expect "node3: rescue booted (CM4, rpiboot)"
     current="boot rescue CM4 link"
@@ -2335,7 +2400,7 @@ run 0 image list sbc CM5 kind tar
 expect "no tar images found in /mmc/CM5"
 expect_not "/opt/bmcli/lib"
 run 1 image list sbc CM6
-expect "E: sbc: expected RK1, CM4, CM5, got 'CM6'"
+expect "E: sbc: expected RK1, CM4, CM5, ORIN, got 'CM6'"
 run 1 image list kind
 expect "E: kind: expected img, tar, usbboot"
 run 1 image list sbc RK1 sbc CM4
@@ -2481,7 +2546,7 @@ got="$("$LUA" "$bmcli" __complete node boot | grep -vx 'sbc\|[1-4]\|all' | sort 
 if [ -n "$want" ] && [ "$got" = "$want" ]; then ok; else fail "got '$got', image list '$want'"; fi
 complete "sbc 1 2 3 4 all " bmcli node boot netgrub
 complete "sbc 1 2 3 4 all " bmcli n b 2 rescue.usbboot.bin
-complete "RK1 CM4 CM5 " bmcli node boot sbc
+complete "RK1 CM4 CM5 ORIN " bmcli node boot sbc
 complete "netgrub storage-gadget test/try 1 2 3 4 all " bmcli node boot sbc RK1
 complete "netgrub rescue 1 2 3 4 all " bmcli node boot sbc cm4 2
 complete "1 2 3 4 all " bmcli node boot sbc RK1 netgrub
@@ -2494,7 +2559,7 @@ complete "list ls " bmcli image
 complete "list ls " bmcli img
 complete "sbc kind " bmcli img list
 complete "sbc kind " bmcli image list
-complete "RK1 CM4 CM5 " bmcli image list sbc
+complete "RK1 CM4 CM5 ORIN " bmcli image list sbc
 complete "img tar usbboot " bmcli i l kind
 complete "kind " bmcli image list sbc RK1
 complete "sbc " bmcli image ls kind img

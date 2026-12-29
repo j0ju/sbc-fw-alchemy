@@ -74,6 +74,14 @@ singlestep build sees only the snippets' `.d` dirs). Code:
   CM5 `serial0` is RP1's uart0 (GPIO 14/15, the node UART), the msg64
   kernel has RP1, PCIe, sdhci-brcmstb, NVMe built in. bmcli: one rpiboot
   driver, `gadgets` by boot id; TYPE `CM5` also for a CM5 Lite (user).
+- Jetson Orin (12/2026, branch tpi2-orin-msd): driver `tegrarcm`, type
+  ORIN, loader `l4tboot` (native tegrarcm, ours), gadget dirs per variant
+  `/mmc/ORIN/storage-gadget.<NX16|NX8|NANO8|NANO4>.usbboot/` + `.common/`
+  (user decisions). Its gadget reuses the RK1 init and so `1d6b:0104`:
+  named ids are told apart by `soc=` (`drv.chips`). An Orin left on after
+  a failed load boots its own OS from QSPI/NVMe: `off_on_fail`, every
+  error switches it off. NVIDIA and CM5 files stay off NAND
+  (`NAND_SEED_SKIP`, user). Details: `../Orin-Storage-Gadget-PoC.md`.
 - 6.18 warns about boolean DT properties that carry a value: set
   `regulator-boot-on` with `fdtput` without a value, never `-t s ... ""`.
 

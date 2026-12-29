@@ -484,6 +484,16 @@ local function has(list, name)
   return false
 end
 
+-- "key=value;..." (the storage gadgets' configuration string) -> table
+local function kv(str)
+  local t = {}
+  for part in (str or ""):gmatch("[^;]+") do
+    local k, v = part:match("^%s*([%w_]+)=(.*)$")
+    if k then t[k] = v end
+  end
+  return t
+end
+
 -- polls fn() until it returns a value or timeout_ms passed
 function ops:wait_for(timeout_ms, poll_ms, fn)
   local t0 = self.hal.now_ms()
@@ -567,12 +577,30 @@ end
 function ops:usbboot_device(n)
   local base = self.p.usb_devices
   for _, d in ipairs(self:usb_candidates(n)) do
-    local id = self:usb_id(base .. "/" .. d)
-    for _, drv in ipairs(self.p.usbboot) do
-      if id and (has(drv.boot, id) or has(drv.disk, id)) then return base .. "/" .. d, drv end
-    end
+    local drv = self:usbboot_driver(base .. "/" .. d)
+    if drv then return base .. "/" .. d, drv end
   end
   return nil
+end
+
+-- the usbboot driver of a USB device (its sysfs dir), nil if none claims
+-- its id; an id several drivers claim (the storage gadgets of RK1 and
+-- ORIN share 1d6b:0104, one /init): the driver whose chips know the soc=
+-- of the gadget's configuration string, else the first
+function ops:usbboot_driver(dir)
+  local id = self:usb_id(dir)
+  if not id then return nil end
+  local found = {}
+  for _, drv in ipairs(self.p.usbboot) do
+    if has(drv.boot, id) or has(drv.disk, id) then found[#found + 1] = drv end
+  end
+  if #found > 1 then
+    local soc = (kv(self.hal.read(dir .. "/configuration")).soc or ""):gsub("%s+$", ""):upper()
+    for _, drv in ipairs(found) do
+      if has(drv.named, id) and drv.chips and drv.chips[soc] then return drv end
+    end
+  end
+  return found[1]
 end
 
 -- the block devices of a USB boot driver, by the USB ids they hang off,
@@ -651,8 +679,9 @@ end
 -- gadget without disks: {} at once
 function ops:wait_disks(drv, n)
   local u = self.p.usb
+  local timeout = u.disk_timeout_ms
   local want
-  local last = self:wait_for(u.disk_timeout_ms, u.poll_ms, function()
+  local last = self:wait_for(timeout, u.poll_ms, function()
     want = want or self:expected_disks(drv, n)
     local l = self:usbboot_disks(drv, n)
     if want == 0 then return l end
@@ -668,7 +697,7 @@ function ops:wait_disks(drv, n)
   if want then return last end
   local t0 = self.hal.now_ms()
   local since = t0
-  while self.hal.now_ms() - since < (u.disk_settle_ms or 0) and self.hal.now_ms() - t0 < u.disk_timeout_ms do
+  while self.hal.now_ms() - since < (u.disk_settle_ms or 0) and self.hal.now_ms() - t0 < timeout do
     self.hal.sleep_ms(u.poll_ms)
     local now = self:usbboot_disks(drv, n)
     if names(now) ~= names(last) then last, since = now, self.hal.now_ms() end
@@ -676,7 +705,7 @@ function ops:wait_disks(drv, n)
   return last
 end
 
--- a USB boot image of a type (RK1, CM4, CM5) by name (storage-gadget,
+-- a USB boot image of a type (RK1, CM4, CM5, ORIN) by name (storage-gadget,
 -- netgrub): env (eg. BMCLI_CM4_MSG64) if set ("": none), else
 -- <dir>/<type>/<name>.usbboot.bin in the first of the image dirs that has
 -- it, the storage gadget also by its old name <old dir>/<type>.storage-
@@ -831,7 +860,55 @@ function ops:rockusb_others(n, drv)
   return t
 end
 
--- the type of the module behind a USB boot device (RK1, CM4, CM5)
+-- whether a storage gadget of a type with one per variant (ORIN) is in
+-- one of the image dirs
+function ops:gadget_variants(gtype)
+  for _, drv in ipairs(self.p.usbboot or {}) do
+    if drv.type == gtype and drv.variants then
+      for _, v in pairs(drv.variants) do
+        for _, d in ipairs(self.p.gadget_dirs or {}) do
+          if self.hal.exists(string.format("%s/%s/%s/rcmbootcmd.txt", d, gtype, drv.gadget_name:format(v))) then
+            return true
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+-- tegrarcm: the ORIN storage gadget dir of the variant the RCM id names
+-- (<dir>/ORIN/storage-gadget.<variant>.usbboot/, the first of gadget_dirs
+-- with its rcmbootcmd.txt; BMCLI_ORIN_GADGET: that dir); dir, description
+-- or an error (the node is switched off: off = true)
+function ops:tegrarcm_dir(drv, id)
+  local what = drv.unsupported and drv.unsupported[id]
+  if what then
+    error({ errmsg = string.format("%s (%s): not supported, only Jetson Orin NX / Orin Nano (Tegra234)", what, id),
+      exitcode = 2, kind = "unsupported", off = true })
+  end
+  local variant = drv.variants and drv.variants[id]
+  if not variant then
+    error({ errmsg = string.format("%s: unknown Jetson (RCM id %s)", drv.type, id or "?"), exitcode = 2, off = true })
+  end
+  local name = string.format(drv.gadget_name, variant)
+  local dir = os.getenv(drv.gadget_env or "")
+  if not dir then
+    for _, d in ipairs(self.p.gadget_dirs or {}) do
+      local x = string.format("%s/%s/%s", d, drv.type, name)
+      if self.hal.exists(x .. "/rcmbootcmd.txt") then dir = x break end
+    end
+  end
+  if not dir or not self.hal.exists(dir .. "/rcmbootcmd.txt") then
+    error({ errmsg = string.format("%s %s (%s): no storage gadget, %s/rcmbootcmd.txt missing "
+      .. "(make output/turingpi2-alpine.ORIN.storage-gadget.tar, tar -xf it -C /mmc)", drv.type, variant, id,
+      dir or string.format("%s/%s/%s", (self.p.gadget_dirs or { "/mmc" })[1], drv.type, name)),
+      exitcode = 2, off = true })
+  end
+  return dir, string.format("%s storage gadget (%s) loaded", drv.type, variant)
+end
+
+-- the type of the module behind a USB boot device (RK1, CM4, CM5, ORIN)
 function ops:usbboot_type(drv, dev)
   if drv.gadgets then
     local g = drv.gadgets[dev and self:usb_id(dev) or ""]
@@ -864,6 +941,26 @@ end
 -- image: a USB boot image by name (netgrub), else the storage gadget or
 -- the msd loader
 function ops:usbboot_load(drv, n, dev, image)
+  if drv.name == "tegrarcm" then
+    if image and image ~= "storage-gadget" then
+      error({ errmsg = string.format("%s: only the storage gadget, no %s image (%s)", drv.type, image, drv.name),
+        exitcode = 2, kind = "unsupported", off = true })
+    end
+    local dir, loaded = self:tegrarcm_dir(drv, dev and self:usb_id(dev))
+    -- the node's device by its port (sysfs name: on a hub the node's port,
+    -- v2.4 the one the mux routes), several Jetsons may wait
+    local argv = { "timeout", tostring(drv.timeout_s), drv.tool, "-C", dir }
+    local port = dev and dev:match("[^/]+$")
+    if port then
+      argv[#argv + 1] = "-p"
+      argv[#argv + 1] = port
+    end
+    local rc, out = self.hal.exec(argv)
+    if rc ~= 0 then
+      error({ errmsg = drv.tool .. ": " .. (out or ""):gsub("%s+$", ""):gsub(".*\n", ""), exitcode = 2, off = true })
+    end
+    return loaded
+  end
   local loader, loaded = os.getenv(drv.env) or drv.loader, nil
   if image then
     loader, loaded = self:usbboot_image_loader(drv, dev, image)
@@ -1178,8 +1275,9 @@ function ops:usbboot_start(n, step, before_on)
   step(nil, self.hal.gpio_set_lines(nil, { { u.boot_line:format(n), 0 } }))
   self:event("usb: node%d boot pin released", n)
   if not usbdev then
-    error({ errmsg = string.format("node%d: no USB boot device (RK1, CM4, CM5) after %ds, "
-      .. "the node is left on in USB boot: bmcli node msd stop %d", n, u.enum_timeout_ms // 1000, n), exitcode = 2,
+    error({ errmsg = string.format("node%d: no USB boot device (%s) after %ds, "
+      .. "the node is left on in USB boot: bmcli node msd stop %d", n,
+      table.concat(self.p.image_types or { "RK1", "CM4", "CM5" }, ", "), u.enum_timeout_ms // 1000, n), exitcode = 2,
       gone = "module" })
   end
   self:event("usbboot: node%d %s %s after %.1fs, loading", n, drv.name, self:usb_id(usbdev) or "?",
@@ -1191,7 +1289,7 @@ end
 -- <dir>/<type>/netgrub.usbboot.bin; the storage gadget too, without msd's
 -- bookkeeping, v2.4 releases its USB link): as msd up to the
 -- load, then the node's USB is released (v2.4: the mux off), the node
--- stays on and runs it. sbc (RK1, CM4, CM5): the image of that type, the
+-- stays on and runs it. sbc (RK1, CM4, CM5, ORIN): the image of that type, the
 -- node has to present it; nil: the type of the USB boot device the node
 -- presents. v2.4: refused while another node is in msd, a node in msd is
 -- stopped first (refused while one of its disks is mounted)
@@ -1225,7 +1323,7 @@ function ops:boot(n, name, sbc)
   for _, t in ipairs(self.p.image_types or { "RK1", "CM4", "CM5" }) do
     if not sbc or sbc == t then
       local _, there = self:usbboot_image(t, name)
-      any = any or there
+      any = any or there or (name == "storage-gadget" and self:gadget_variants(t))
     end
   end
   if not any then
@@ -1256,7 +1354,7 @@ function ops:boot(n, name, sbc)
     -- the image of its type missing, another type than given: the node is
     -- off again
     if type(perr) == "table" and (perr.off or (perr.errmsg and perr.errmsg:find("image: .* missing"))) then
-      self:power_set(n, "off")
+      if self:power_set(n, "off") and perr.off and not dry then perr.errmsg = perr.errmsg .. ", node switched off" end
     end
     return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
   end
@@ -1322,8 +1420,8 @@ function ops:msd(n)
     local disks = self:wait_disks(drv, n)
     if not disks then
       error({ errmsg = string.format("node%d: no block device on %s after %ds (%s)",
-        n, table.concat(drv.disk, ", "), u.disk_timeout_ms // 1000, drv.name), exitcode = 2,
-        gone = "disks" })
+        n, table.concat(drv.disk, ", "), u.disk_timeout_ms // 1000, drv.name),
+        exitcode = 2, gone = "disks", off = drv.off_on_fail })
     end
     r.disks, r.disk = disks, disks[1]
     -- what came up: a storage gadget's kernel, else the loader itself
@@ -1340,6 +1438,11 @@ function ops:msd(n)
     -- state still says about it is stale (as inventory refresh does)
     if type(perr) == "table" and perr.gone and not dry then
       perr.forgot = self:inventory_forget(n, perr.gone == "disks" and { "disks" } or nil)
+    end
+    -- a module that must not run on (ORIN: it would boot its own OS from
+    -- its flash, mounting the disks): off, the boot pin released
+    if type(perr) == "table" and perr.off and not dry then
+      if self:msd_stop(n) then perr.errmsg = perr.errmsg .. ", node switched off" end
     end
     return nil, type(perr) == "table" and perr or { errmsg = tostring(perr), exitcode = 2 }
   end
@@ -1539,15 +1642,6 @@ function ops.rpi_revision(rev)
 end
 
 -- "a=b;c=d" -> { a = "b", c = "d" }
-local function kv(str)
-  local t = {}
-  for part in (str or ""):gmatch("[^;]+") do
-    local k, v = part:match("^%s*([%w_]+)=(.*)$")
-    if k then t[k] = v end
-  end
-  return t
-end
-
 -- RK1: chip and flash by rkdeveloptool, the kernel driver unbound meanwhile
 -- (it holds the interface), bound again after; returns info, err
 function ops:rockusb_info(drv, usbdev)
@@ -1668,9 +1762,9 @@ function ops:inventory_read(n, m, opts)
   self:note("node%d: reading the module (%s)", n, m.driver)
   local inv = { node = n, driver = m.driver, id = m.id, usb = m.usb }
   local drv = m.drv
-  if drv.name == "rockusb" and has(drv.named, m.id) then
-    -- the RK1 storage gadget: SoC, memory, model in its configuration
-    -- string, the RK1 serial as its USB serial
+  if drv.chips and has(drv.named, m.id) then
+    -- the RK1 storage gadget (the ORIN one too): SoC, memory, model in its
+    -- configuration string, the module's serial as its USB serial
     local cfg = kv(m.usb.configuration)
     inv.type = drv.type
     if cfg.soc and cfg.soc ~= "" then

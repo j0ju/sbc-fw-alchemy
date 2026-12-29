@@ -1,6 +1,7 @@
 # PoC: `bmcli node msd` for a Jetson Orin NX (RCM boot of a storage gadget)
 
-Status 12/2026: **works by hand**, not in bmcli yet. A Jetson Orin NX 16GB
+Status 12/2026: **in bmcli** (driver `tegrarcm`, type `ORIN`, see
+"bmcli: the tegrarcm driver" below); this page keeps how it was found. A Jetson Orin NX 16GB
 (p3767-0000, Super config) in a Turing Pi 2 v2.5 slot was booted by the BMC
 over the module's USB recovery mode (RCM) into a small Linux that exports
 its NVMe as USB mass storage. On the BMC the disk showed up as a node disk
@@ -17,8 +18,8 @@ module's disks over USB.
 1. `bmcli node msd start N` (unchanged) sets the boot pin and powers the
    node on: the Orin comes up in RCM as `0955:7323 NVIDIA Corp. APX`
    (Orin NX 16GB; according to NVIDIA's docs the NX 8GB is `7423`, the Nano
-   8GB `7523`, the Nano 4GB `7623`). bmcli does not know the id yet and
-   gives up after 15 s, the node is left on in RCM.
+   8GB `7523`, the Nano 4GB `7623`). (Before the tegrarcm driver bmcli
+   gave up after 15 s and left the node on in RCM.)
 2. `l4tboot` (`images/turingpi2-alpine.Dockerfile.d/l4tboot/`, in the image
    as `/usr/local/bin/l4tboot`) sends the RCM images from the BMC, natively
    and streaming: a few hundred KB of memory whatever the blob size. One
@@ -187,16 +188,27 @@ when the load or the gadget fails.
   (`sysrq: HELP`). Disable SysRq (`/proc/sys/kernel/sysrq` 0) while doing
   that.
 
-## bmcli: what is missing
+## bmcli: the tegrarcm driver
 
-- A usbboot driver `tegrarcm` in `board/common.lua`: boot `0955:7323` (+ the
-  other Orin ids), disk the gadget's id, type `ORIN`; the loader runs
-  `l4tboot -p <port> -C <dir>/ORIN/storage-gadget.<variant>.usbboot/`
-  (gadget_dirs; variant from the USB id: NX16, NX8, NANO8, NANO4; a dir with
-  `rcmbootcmd.txt`, its per-variant parts and a blob list, the shared parts
-  in `<dir>/ORIN/storage-gadget.common/`); timeout: the images take 5 s
-  (79 MB blob), firmware to kernel ~20 s, kernel to gadget ~10 s; power off
-  on failure (the module would boot its own OS).
-- Inventory: the configuration string already carries memory and model
-  (`ACM+MSD;soc=tegra234;mem=15910208;mac=;model=NVIDIA Jetson Orin NX
-  Engineering Reference Developer Kit Super`).
+- `board/common.lua`: usbboot driver `tegrarcm`, boot ids `0955:7323`,
+  `7423`, `7523`, `7623` (variants NX16, NX8, NANO8, NANO4); `7e19`
+  (Xavier NX), `7f21` (Nano), `7c18` (TX2 NX) known but refused; disk and
+  named id `1d6b:0104`, the RK1 gadget's: the drivers claiming a named id
+  are told apart by `soc=` in its configuration string (`chips`:
+  `TEGRA234` -> ORIN, `RK3588` -> RK1).
+- The load: `timeout 60 l4tboot -C <dir>/ORIN/storage-gadget.<variant>.usbboot
+  -p <port>` (the first of `/mmc`, `/opt/bmcli/lib` with its
+  `rcmbootcmd.txt`; `BMCLI_ORIN_GADGET`: that dir); the disks: up to 30 s
+  (the board's timeout, as the others; ~15 s after l4tboot measured).
+- Every failure (no gadget dir, l4tboot fails, no disk, an unsupported
+  Jetson, `node boot` of another image than the storage gadget): the node
+  is switched off, the message ends in ", node switched off".
+- Inventory: type ORIN, chip TEGRA234, RAM, serial, model from the
+  configuration string; `mac=` stays empty (no `aliases/ethernet0` in the
+  L4T DT).
+- The gadget's `/init` is the RK1's (`soc=` from `nvidia,tegra234`, the
+  USB role switched to `device`).
+- NAND: `NAND flash` does not copy the ORIN (and CM5) files into the NAND
+  overlay (`NAND_SEED_SKIP`); msd of an Orin needs the SD/MMC system.
+- Tests: the mock's `orin` (RCM `0955:7323`) and `xaviernx` modules, an
+  `l4tboot` simulation (`/mock/l4tboot_fail`).

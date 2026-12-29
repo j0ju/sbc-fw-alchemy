@@ -46,6 +46,13 @@ local common = {
   --  CM5: 0a5c:2712, the same storage gadget built for the BCM2712
   --       (gadget_dirs); no legacy
   --       msd firmware for it
+  --  ORIN: Jetson Orin NX / Orin Nano (Tegra234) in RCM, 0955:7x23 (the
+  --       variant by the id); l4tboot sends the ORIN storage gadget of the
+  --       variant (make output/turingpi2-alpine.ORIN.storage-gadget.tar):
+  --       L4T's firmware and kernel, the RK1 gadget's /init: the same
+  --       interface, 1d6b:0104 (told from the RK1 one by its soc=); no
+  --       fallback. A failed load lets the module boot its own OS (from its
+  --       QSPI flash), which mounts the disks: switched off then
   usbboot = {
     -- node_name: what the node calls the disk (the gadget names its own)
     { name = "rockusb", boot = { "2207:350b" }, disk = { "2207:350b", "1d6b:0104" }, tool = "rkdeveloptool",
@@ -81,9 +88,29 @@ local common = {
         ["0a5c:2711"] = { type = "CM4", dir = "rpiboot-msg64", env = "BMCLI_CM4_MSG64" },
         ["0a5c:2712"] = { type = "CM5", dir = "rpiboot-msg64.CM5", env = "BMCLI_CM5_MSG64", legacy = false },
       } },
+    { name = "tegrarcm", boot = { "0955:7323", "0955:7423", "0955:7523", "0955:7623",
+        "0955:7e19", "0955:7f21", "0955:7c18" },
+      disk = { "1d6b:0104" }, named = { "1d6b:0104" }, tool = "l4tboot",
+      node_name = "nvme0n1",
+      type = "ORIN",
+      -- the variant by the RCM id (NVIDIA's nvautoflash.sh), its gadget dir
+      -- <dir>/ORIN/storage-gadget.<variant>.usbboot/ (gadget_dirs; l4tboot
+      -- -C, its rcmbootcmd.txt), BMCLI_ORIN_GADGET: that dir for any variant
+      variants = { ["0955:7323"] = "NX16", ["0955:7423"] = "NX8", ["0955:7523"] = "NANO8", ["0955:7623"] = "NANO4" },
+      -- older Jetsons in the same slot (T194, T210, T186): no gadget
+      unsupported = { ["0955:7e19"] = "Jetson Xavier NX", ["0955:7f21"] = "Jetson Nano",
+        ["0955:7c18"] = "Jetson TX2 NX" },
+      gadget_name = "storage-gadget.%s.usbboot", gadget_env = "BMCLI_ORIN_GADGET",
+      -- l4tboot: ~5 s; the gadget's disks ~15 s after it (firmware, UEFI,
+      -- kernel, NVMe; the board's disk timeout, 30 s)
+      timeout_s = 60,
+      -- a failed load or no disks: switch the node off (it would boot its OS)
+      off_on_fail = true,
+      chips = { TEGRA234 = { chip = "TEGRA234", type = "ORIN" } } },
   },
   -- the USB boot images (make output/turingpi2-alpine.mmc-data.seed.tar), by
-  -- type (RK1, CM4, CM5) and name: storage-gadget (msd, inventory), netgrub
+  -- type (RK1, CM4, CM5; ORIN: a dir per variant, see tegrarcm) and name:
+  -- storage-gadget (msd, inventory), netgrub
   -- (node boot netgrub), <dir>/<type>/<name>.usbboot.bin, in the type's dir
   -- next to its OS images (/mmc/RK1); the first dir that has it, the user's
   -- copy on the eMMC before the image's; ".bin": rkdeveloptool db takes a
@@ -95,7 +122,7 @@ local common = {
   image_name = "%s/%s.usbboot.bin",
   gadget_old_dirs = { "/mmc/TP2", "/opt/bmcli/lib" },
   gadget_old_name = "%s.storage-gadget.usbboot.bin",
-  image_types = { "RK1", "CM4", "CM5" },
+  image_types = { "RK1", "CM4", "CM5", "ORIN" },
   run_dir = "/run/bmcli", run_env = "BMCLI_RUN_DIR",
   -- written by the kexec-load hook (etc/conf.d/kexec-load) into the DT it
   -- hands over: the epoch second the kexec was loaded; U-Boot's DT never

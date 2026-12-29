@@ -65,7 +65,7 @@ Only each module's USB0/OTG port is routed; other USB ports of the nodes
   (0); PG0/PG1 put node 1 on the hub (0,0) or its USB-A port (1,1). msd
   for several nodes, no `usb release`.
 - The nodes boot into a storage gadget over USB (rpiboot for CM4/CM5,
-  rockusb for RK1) and export their eMMC/NVMe/SATA disks as USB mass
+  rockusb for RK1, l4tboot (tegrarcm) for a Jetson Orin) and export their eMMC/NVMe/SATA disks as USB mass
   storage: `/dev/nodeN/<disk>` on the BMC.
 
 ## The board switch
