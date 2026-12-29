@@ -87,6 +87,15 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
   remote API client, rescue boot) are in
   [bmcli/CLAUDE.md](bmcli/CLAUDE.md), "Next" and "Ideas, not done"
 
+* Jetson Orin (`bmcli node msd`: done, driver tegrarcm,
+  [Orin-Storage-Gadget-PoC.md](Orin-Storage-Gadget-PoC.md)):
+  * PoC: read or write the Orin's QSPI flash (MB1, MB2, UEFI; what it
+    boots after a failed RCM load) with `l4tboot`: NVIDIA's RCM flash path
+    (flash.sh / tegraflash with the flashing applet, no `--rcm-boot`) or
+    from the storage gadget (Linux sees the QSPI as an MTD device:
+    export it, or dump/flash it there); a QSPI matching the BSP release
+    of the gadget, a backup before writing
+
 * ideas (from the old README):
   * snapshots, backup, restore: (/) `OS snapshot` (create, rollback, dump,
     `/mmc/TP2`) and `OS dump`; to check on the Turing Pi 2 image
