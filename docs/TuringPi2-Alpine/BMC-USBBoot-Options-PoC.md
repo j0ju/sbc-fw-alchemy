@@ -319,8 +319,8 @@ it, releases its USB and returns, the node stays on (bmcli's README,
 "Network boot").
 
 ```sh
-make output/turingpi2-alpine.RK1.netgrub.usbboot.bin   # 3.2 MB
-make output/turingpi2-alpine.CM4.netgrub.usbboot.bin   # 4.9 MB, a bootfiles.bin
+make input/turingpi2-alpine.RK1.netgrub.usbboot.bin   # 3.2 MB
+make input/turingpi2-alpine.CM4.netgrub.usbboot.bin   # 4.9 MB, a bootfiles.bin
 ```
 
 The loaders' build scripts with `LOADER=netgrub`: the same U-Boot, no menu,

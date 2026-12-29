@@ -293,7 +293,7 @@ A layout that works well:
    image for the eMMC, eg. to boot from NVMe or the network: `bmcli node msd 1`,
    `xzcat /mmc/RK1/uboot.mmcblk0.img.xz | dd of=/dev/node1/mmcblk0 obs=1M conv=fsync`
    (this erases the eMMC's partition table; built from
-   `input/RK1-armbian-current.img`, `make output/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz`)
+   `input/RK1-armbian-current.img`, `make input/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz`)
  * `/mmc/CM4`, `/mmc/CM5` - the same for CM4, CM5
    (USB boot images: `make output/turingpi2-alpine.mmc-data.seed.tar.zst`, in
    `output/turingpi2-alpine.sqfs.img` already)

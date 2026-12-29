@@ -317,7 +317,7 @@ only the node's own boot pin):
      SCSI inquiry string), USB serial = the RK1's serial, the configuration
      string `ACM+MSD;soc=rk3588;mem=<kB>;model=<DT model>`, a shell on an ACM
      serial port and on the RK1 console. Build it with
-     `make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`
+     `make input/turingpi2-alpine.RK1.mass-storage-gadget64.bin`
      (`rk1-mass-storage-gadget64.build.sh` in `images/turingpi2-alpine.Dockerfile.d`:
      Armbian's kernel sources if an Armbian RK1 build left them in `input/`,
      else a pinned kernel.org release, cross compiled), about 11 MB; on the
@@ -339,7 +339,7 @@ only the node's own boot pin):
      The file is a `bootfiles.bin` for `rpiboot -d DIR` (the bootloader, and
      `boot.img` that it loads as RAM disk), bmcli links it into
      `/run/bmcli/rpiboot-msg64/`. Build it with
-     `make output/turingpi2-alpine.CM4.mass-storage-gadget64.bin`
+     `make input/turingpi2-alpine.CM4.mass-storage-gadget64.bin`
      (`cm4-mass-storage-gadget64.build.sh` and its `.d/init`: usbboot and
      busybox pinned; `pcie_aspm=off` in `cmdline.txt`: without it the
      ASM1061 SATA controller of node 3 panics the CM4 kernel in about 1 of
@@ -350,7 +350,7 @@ only the node's own boot pin):
      on the kernel command line.
    * CM5 (`0a5c:2712`): the same gadget built for the BCM2712,
      `CM5/storage-gadget.usbboot.bin` (`/mmc/`, else `/opt/bmcli/lib/`;
-     `BMCLI_CM5_MSG64`), `make output/turingpi2-alpine.CM5.mass-storage-gadget64.bin`,
+     `BMCLI_CM5_MSG64`), `make input/turingpi2-alpine.CM5.mass-storage-gadget64.bin`,
      linked into `/run/bmcli/rpiboot-msg64.CM5/`. There is no legacy msd
      firmware for the BCM2712: without the file `msd` fails.
    * ORIN, Jetson Orin NX / Orin Nano in recovery mode (RCM,
@@ -361,7 +361,7 @@ only the node's own boot pin):
      (`/mmc/`, else `/opt/bmcli/lib/`; variant `NX16`, `NX8`, `NANO8`,
      `NANO4` by the RCM id; `BMCLI_ORIN_GADGET`: that dir), files shared by
      the variants in `ORIN/storage-gadget.common/`. Built by
-     `make output/turingpi2-alpine.ORIN.storage-gadget.tar` from NVIDIA's
+     `make input/turingpi2-alpine.ORIN.storage-gadget.tar` from NVIDIA's
      BSP (NVIDIA's firmware), part of the mmc-data seed. The gadget shows `1d6b:0104` as the RK1's, its
      `soc=tegra234` makes it ORIN. A failed load or no disk: the node is
      switched off, as an Orin left on boots its own OS from QSPI and NVMe.
@@ -506,8 +506,8 @@ RK1 `db` 2.0 s, the netgrub menu 12 s after bmcli returned; CM4 rpiboot
 while another node is in msd; a node in msd is switched off first. The DHCP
 server has to give the boot file to ARM64 EFI clients (client architecture
 11, option 93). No CM5 image: mainline U-Boot has no driver for its
-Ethernet (RP1). Build: `make output/turingpi2-alpine.RK1.netgrub.usbboot.bin
-output/turingpi2-alpine.CM4.netgrub.usbboot.bin` (in the mmc-data seed);
+Ethernet (RP1). Build: `make input/turingpi2-alpine.RK1.netgrub.usbboot.bin
+input/turingpi2-alpine.CM4.netgrub.usbboot.bin` (in the mmc-data seed);
 background: `docs/TuringPi2-Alpine/BMC-USBBoot-Options-PoC.md`. `power off`
 switches the node off again.
 

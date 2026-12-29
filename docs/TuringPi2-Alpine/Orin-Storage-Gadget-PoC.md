@@ -81,7 +81,7 @@ module's disks over USB.
 
 ## Making the gadget dirs (build host, no device needed)
 
-`make output/turingpi2-alpine.ORIN.storage-gadget.tar`
+`make input/turingpi2-alpine.ORIN.storage-gadget.tar`
 (`images/turingpi2-alpine.Dockerfile.d/orin-storage-gadget.build.sh`, in
 img-mangler, the BSP `TURINGPI2_ORIN_BSP` (default
 `input/NVidia-Tegra-Jetson-Linux-39.2.1.BSP.tar.bz2`) unpacked once into the

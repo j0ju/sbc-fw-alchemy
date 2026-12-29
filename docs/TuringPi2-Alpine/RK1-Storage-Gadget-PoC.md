@@ -4,7 +4,7 @@ Status: **in use** since 12/2026 as the RK1 storage gadget of bmcli
 (`bmcli node msd`, `bmcli node inventory`), see Part 3 and
 `docs/TuringPi2-Alpine/bmcli/README.md`. Built by
 `images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh`
-(`make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`, all gadgets:
+(`make input/turingpi2-alpine.RK1.mass-storage-gadget64.bin`, all gadgets:
 `make output/turingpi2-alpine.mmc-data.seed.tar.zst`), on the BMC
 `/mmc/RK1/storage-gadget.usbboot.bin`. Started as a proof of concept, verified 2026-11-30 on
 a TuringPi2 **v2.4** board with Turing RK1 (RK3588) modules and an Alpine
@@ -17,8 +17,8 @@ based BMC image (kernel 6.12, then still with `bmcd`/`tpi`).
 >
 > | module | build script | files | make target |
 > |---|---|---|---|
-> | RK1 | `rk1-mass-storage-gadget64.build.sh` | `rk1-mass-storage-gadget64.build.sh.d/` (`init`, `inittab`, `profile`, `autologin`, `kernel.config`, `rkboot_pack.py`, `u-boot.patches/`) | `output/turingpi2-alpine.RK1.mass-storage-gadget64.bin` |
-> | CM4 | `cm4-mass-storage-gadget64.build.sh` | `cm4-mass-storage-gadget64.build.sh.d/` (`init`, `inittab`, `profile`, `autologin`) | `output/turingpi2-alpine.CM4.mass-storage-gadget64.bin` |
+> | RK1 | `rk1-mass-storage-gadget64.build.sh` | `rk1-mass-storage-gadget64.build.sh.d/` (`init`, `inittab`, `profile`, `autologin`, `kernel.config`, `rkboot_pack.py`, `u-boot.patches/`) | `input/turingpi2-alpine.RK1.mass-storage-gadget64.bin` |
+> | CM4 | `cm4-mass-storage-gadget64.build.sh` | `cm4-mass-storage-gadget64.build.sh.d/` (`init`, `inittab`, `profile`, `autologin`) | `input/turingpi2-alpine.CM4.mass-storage-gadget64.bin` |
 >
 > Everything below about building refers to the RK1 script (Part 3); the
 > make rules are in `images/turingpi2-alpine.Dockerfile.d/Makefile.ext`.
@@ -61,7 +61,7 @@ This document covers:
 4. Part 2: how to reproduce the Linux gadget on a running node,
 5. Part 3: the **RK1 storage gadget** as it is used by bmcli now: a minimal
    Linux + initramfs, booted via Maskrom, exporting all disks
-   (`output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`).
+   (`input/turingpi2-alpine.RK1.mass-storage-gadget64.bin`).
 
 ## Results
 
@@ -229,7 +229,7 @@ decompression time from the timestamped serial log:
 * LZMA compresses 11% better (−0.41 MB → `db` −0.1 s), but decompresses ~0.7 s
   slower: **zstd wins by ~0.33 s**. U-Boot has GZIP, LZMA and ZSTD enabled
   (LZ4 and `unlz4` disabled), so the kernel compression can be switched without
-  rebuilding U-Boot (PoC; now: `make TURINGPI2_RK1_MSG64_COMP=lzma output/turingpi2-alpine.RK1.mass-storage-gadget64.bin`).
+  rebuilding U-Boot (PoC; now: `make TURINGPI2_RK1_MSG64_COMP=lzma input/turingpi2-alpine.RK1.mass-storage-gadget64.bin`).
 
 Findings:
 
@@ -382,9 +382,9 @@ so bmcli treats both alike:
 ### Build – where: build host, repository root
 
 ```sh
-make output/turingpi2-alpine.RK1.mass-storage-gadget64.bin
+make input/turingpi2-alpine.RK1.mass-storage-gadget64.bin
 # kernel compression in the FIT (default zstd):
-make TURINGPI2_RK1_MSG64_COMP=lzma output/turingpi2-alpine.RK1.mass-storage-gadget64.bin
+make TURINGPI2_RK1_MSG64_COMP=lzma input/turingpi2-alpine.RK1.mass-storage-gadget64.bin
 ```
 
 One script, `images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh`,

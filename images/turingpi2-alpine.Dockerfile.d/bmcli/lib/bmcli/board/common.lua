@@ -34,7 +34,7 @@ local common = {
   -- USB; by USB vendor:product, boot = the module waiting for its loader,
   -- disk = the USB device its storage hangs off once loaded:
   --  RK1: maskrom 2207:350b; rkdeveloptool db the RK1 storage gadget if it
-  --       is there (make output/turingpi2-alpine.RK1.mass-storage-
+  --       is there (make input/turingpi2-alpine.RK1.mass-storage-
   --       gadget64.bin): Linux exports each RK1 block device (1d6b:0104),
   --       as the CM4 one; else the SPL loader (usbplug) makes it a Rockusb
   --       device (2207:350b again), the rockusb kernel module a block device
@@ -48,7 +48,7 @@ local common = {
   --       msd firmware for it
   --  ORIN: Jetson Orin NX / Orin Nano (Tegra234) in RCM, 0955:7x23 (the
   --       variant by the id); l4tboot sends the ORIN storage gadget of the
-  --       variant (make output/turingpi2-alpine.ORIN.storage-gadget.tar):
+  --       variant (make input/turingpi2-alpine.ORIN.storage-gadget.tar):
   --       L4T's firmware and kernel, the RK1 gadget's /init: the same
   --       interface, 1d6b:0104 (told from the RK1 one by its soc=); no
   --       fallback. A failed load lets the module boot its own OS (from its

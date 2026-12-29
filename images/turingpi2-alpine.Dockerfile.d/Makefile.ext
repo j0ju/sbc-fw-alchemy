@@ -80,7 +80,7 @@ input/artifacts/turingpi2-alpine-l4tboot.tar.zst: \
 # Turing Pi 2 quirks: a bootfiles.bin for "rpiboot -d DIR" (DIR/bootfiles.bin),
 # not in the rootfs (output/turingpi2-alpine.mmc-data.seed.tar.zst)
 # runs in the base image of turingpi2-alpine for its static busybox (armv7)
-output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
+input/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/init \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/inittab \
@@ -89,12 +89,12 @@ output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
   .deps/armv7-alpine-3.24.built \
   #
 	$(E) BUILD $@
-	$(Q) mkdir -p output
+	$(Q) mkdir -p input
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@
 
 # CM5 msd, the same storage gadget for the BCM2712 (on the BMC:
 # /mmc/CM5/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar.zst): its firmware and DTBs, the same kernel and initramfs
-output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
+input/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/init \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/inittab \
@@ -103,7 +103,7 @@ output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
   .deps/armv7-alpine-3.24.built \
   #
 	$(E) BUILD $@
-	$(Q) mkdir -p output
+	$(Q) mkdir -p input
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm5-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@ 2712
 
 # RK1 msd, the storage gadget for bmcli node msd and node inventory (on the
@@ -112,7 +112,7 @@ output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
 # runs in img-mangler (cross compiles), sources and builds cached in the
 # turingpi2-buildroot volume; kernel compression in the FIT: zstd|lzma|gzip
 TURINGPI2_RK1_MSG64_COMP ?= zstd
-output/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
+input/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/*) \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/u-boot.patches/*.patch) \
@@ -120,7 +120,7 @@ output/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
   .deps/turingpi2-buildroot.volume \
   #
 	$(E) BUILD $@
-	$(Q) mkdir -p output
+	$(Q) mkdir -p input
 	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-msg64 -e HOME=/workspace -e KERNEL_COMP=$(TURINGPI2_RK1_MSG64_COMP) -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
 
 # ORIN msd (Jetson Orin NX / Orin Nano), the storage gadget for bmcli node
@@ -133,7 +133,7 @@ output/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
 # runs in img-mangler, the BSP unpacked and cached in the turingpi2-buildroot
 # volume
 TURINGPI2_ORIN_BSP ?= input/NVidia-Tegra-Jetson-Linux-39.2.1.BSP.tar.bz2
-output/turingpi2-alpine.ORIN.storage-gadget.tar: \
+input/turingpi2-alpine.ORIN.storage-gadget.tar: \
   images/turingpi2-alpine.Dockerfile.d/orin-storage-gadget.build.sh \
   images/turingpi2-alpine.Dockerfile.d/l4tboot/l4tboot.c \
   images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/init \
@@ -145,7 +145,7 @@ output/turingpi2-alpine.ORIN.storage-gadget.tar: \
   .deps/turingpi2-buildroot.volume \
   #
 	$(E) BUILD $@
-	$(Q) mkdir -p output
+	$(Q) mkdir -p input
 	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-orin-gadget -e HOME=/workspace -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ /src/$(TURINGPI2_ORIN_BSP) || { rm -f $@; exit 1; }
 
 # RK1 usbboot loader (PoC, docs/TuringPi2-Alpine/BMC-USBBoot-Options-PoC.md):
@@ -188,7 +188,7 @@ output/turingpi2-alpine.CM4.usbboot-loader.bin: \
 # netgrub.bootcmd) does DHCP, loads the boot file over TFTP and starts it
 # (bootefi), a netgrub. RK1 and CM4; no CM5: mainline U-Boot has no driver
 # for its Ethernet (RP1)
-output/turingpi2-alpine.RK1.netgrub.usbboot.bin: \
+input/turingpi2-alpine.RK1.netgrub.usbboot.bin: \
   images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh.d/*) \
   images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/rkboot_pack.py \
@@ -197,10 +197,10 @@ output/turingpi2-alpine.RK1.netgrub.usbboot.bin: \
   .deps/turingpi2-buildroot.volume \
   #
 	$(E) BUILD $@
-	$(Q) mkdir -p output
+	$(Q) mkdir -p input
 	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rk1-netgrub -e HOME=/workspace -e LOADER=netgrub -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
 
-output/turingpi2-alpine.CM4.netgrub.usbboot.bin: \
+input/turingpi2-alpine.CM4.netgrub.usbboot.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-usbboot-loader.build.sh \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/cm4-usbboot-loader.build.sh.d/*) \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-usbboot-loader.build.sh.d/*) \
@@ -208,19 +208,19 @@ output/turingpi2-alpine.CM4.netgrub.usbboot.bin: \
   .deps/turingpi2-buildroot.volume \
   #
 	$(E) BUILD $@
-	$(Q) mkdir -p output
+	$(Q) mkdir -p input
 	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-cm4-netgrub -e HOME=/workspace -e LOADER=netgrub -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
 
 # RK1 U-Boot for the eMMC (on the BMC /mmc/RK1/uboot.mmcblk0.img.xz): the boot area
 # of an Armbian RK1 image ("current"), unpartitioned (rk1-uboot-mmc.build.sh)
 TURINGPI2_RK1_ARMBIAN_IMG ?= input/RK1-armbian-current.img
-output/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz: \
+input/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz: \
   images/turingpi2-alpine.Dockerfile.d/rk1-uboot-mmc.build.sh \
   $(TURINGPI2_RK1_ARMBIAN_IMG) \
   .deps/img-mangler.built \
   #
 	$(E) BUILD $@
-	$(Q) mkdir -p output
+	$(Q) mkdir -p input
 	$(Q) ./bin/img-mangler --name turingpi2-build-rk1-uboot-mmc sh $(SHOPT) /src/$< /src/$(TURINGPI2_RK1_ARMBIAN_IMG) /src/$@ || { rm -f $@; exit 1; }
 
 # seed of the mmc-data partition (2nd partition, /mmc on the BMC) of
@@ -237,18 +237,19 @@ output/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz: \
 TURINGPI2_USBBOOT_GADGETS = RK1 CM4 CM5
 TURINGPI2_USBBOOT_NETGRUB = RK1 CM4
 output/turingpi2-alpine.mmc-data.seed.tar.zst: \
-  $(foreach t,$(TURINGPI2_USBBOOT_GADGETS),output/turingpi2-alpine.$(t).mass-storage-gadget64.bin) \
-  $(foreach t,$(TURINGPI2_USBBOOT_NETGRUB),output/turingpi2-alpine.$(t).netgrub.usbboot.bin) \
-  output/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz \
-  output/turingpi2-alpine.ORIN.storage-gadget.tar \
+  $(foreach t,$(TURINGPI2_USBBOOT_GADGETS),input/turingpi2-alpine.$(t).mass-storage-gadget64.bin) \
+  $(foreach t,$(TURINGPI2_USBBOOT_NETGRUB),input/turingpi2-alpine.$(t).netgrub.usbboot.bin) \
+  input/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz \
+  input/turingpi2-alpine.ORIN.storage-gadget.tar \
   #
 	$(E) GEN $@
+	$(Q) mkdir -p output
 	$(Q) tar -cf $@.tmp --owner=0 --group=0 --mode=0644 \
 	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.mass-storage-gadget64\.bin$$|\1/storage-gadget.usbboot.bin|' \
 	  --transform 's|^turingpi2-alpine\.\([^.]*\)\.netgrub\.usbboot\.bin$$|\1/netgrub.usbboot.bin|' \
 	  --transform 's|^turingpi2-alpine\.RK1\.uboot\.mmcblk0\.img\.xz$$|RK1/uboot.mmcblk0.img.xz|' \
-	  -C output $(patsubst output/%,%,$(filter-out %.tar,$^))
-	$(Q) tar -Af $@.tmp output/turingpi2-alpine.ORIN.storage-gadget.tar
+	  -C input $(patsubst input/%,%,$(filter-out %.tar,$^))
+	$(Q) tar -Af $@.tmp input/turingpi2-alpine.ORIN.storage-gadget.tar
 	$(Q) zstd -q -f -19 -T0 --rm $@.tmp -o $@.tmp.zst
 	$(Q) chmod 0644 $@.tmp.zst
 	$(Q) mv -f $@.tmp.zst $@

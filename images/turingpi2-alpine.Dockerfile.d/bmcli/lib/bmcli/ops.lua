@@ -901,7 +901,7 @@ function ops:tegrarcm_dir(drv, id)
   end
   if not dir or not self.hal.exists(dir .. "/rcmbootcmd.txt") then
     error({ errmsg = string.format("%s %s (%s): no storage gadget, %s/rcmbootcmd.txt missing "
-      .. "(make output/turingpi2-alpine.ORIN.storage-gadget.tar, tar -xf it -C /mmc)", drv.type, variant, id,
+      .. "(make input/turingpi2-alpine.ORIN.storage-gadget.tar, tar -xf it -C /mmc)", drv.type, variant, id,
       dir or string.format("%s/%s/%s", (self.p.gadget_dirs or { "/mmc" })[1], drv.type, name)),
       exitcode = 2, off = true })
   end
