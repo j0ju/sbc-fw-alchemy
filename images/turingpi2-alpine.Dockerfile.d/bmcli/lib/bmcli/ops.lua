@@ -605,12 +605,12 @@ end
 
 -- the block devices of a USB boot driver, by the USB ids they hang off,
 -- sorted by name: { name, dev, size (bytes), model, id, node_name, bus }
--- bus: usb, sata, nvme, mmc from a storage gadget (its inquiry revision),
+-- bus: usb, sata, nvme, mmc, mtd from a storage gadget (its inquiry revision),
 -- else nil
 -- node_name: what the node calls it (the gadget's inquiry name, sanitised
 -- as the mdev hook does, else the driver's node_name)
 -- n: only those on the node's hub port (v2.5)
-local BUSES = { usb = true, sata = true, nvme = true, mmc = true }
+local BUSES = { usb = true, sata = true, nvme = true, mmc = true, mtd = true }
 function ops:usbboot_disks(drv, n)
   local base = self.p.block
   local port = self:node_port(n)

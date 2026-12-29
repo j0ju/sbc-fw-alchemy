@@ -212,3 +212,25 @@ when the load or the gadget fails.
   overlay (`NAND_SEED_SKIP`); msd of an Orin needs the SD/MMC system.
 - Tests: the mock's `orin` (RCM `0955:7323`) and `xaviernx` modules, an
   `l4tboot` simulation (`/mock/l4tboot_fail`).
+
+## The QSPI flash
+
+The module's QSPI (64 MiB) holds what the boot ROM starts after RCM: the
+BCT, MB1, MB2, BPMP firmware, UEFI (`cpu-bootloader`), OP-TEE
+(`secure-os`), each in slot A and B, the UEFI variables and version
+records (`A_VER`: `R39, REVISION: 2.1, BOARDID=3767 BOARDSKU=0000`). The
+L4T kernel has MTD, mtdblock and SPI-NOR built in and the kernel DTB enables
+the controller (`nvidia,tegra234-qspi`, a `jedec,spi-nor` flash); only the
+controller driver `spi-tegra210-quad` is a module. With it in the gadget's
+initramfs the QSPI is `mtdblock0` and gets exported as a second disk, bus
+`mtd` (inquiry revision): `/dev/nodeN/mtdblock0` on the BMC, 64 MiB read in
+1.9 s (35 MB/s). This is NVIDIA's own way too (initrd flash: an RCM booted
+Linux writes the QSPI through MTD); the flashing applet behind
+`tegradevflash_v2` would be a second protocol to reverse engineer, not
+needed.
+
+Its GPT is only at the end (the BCT is at sector 0, no primary GPT), so the
+BMC kernel makes no partition devices: partitions by offset from the backup
+GPT (60 entries), or the whole image. Writing works in principle
+(mtdblock rewrites each erase block; not safe against power loss); not
+tried yet.

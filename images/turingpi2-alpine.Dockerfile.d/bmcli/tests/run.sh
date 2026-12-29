@@ -1071,7 +1071,9 @@ node power off all'
     mock clear
     BMCLI_PROGRESS=1 run 0 -v node msd start 2
     expect "node2: msd /dev/sd"
-    expect "nvme0n1 512.1 GB (tegrarcm)"
+    expect "nvme0n1 512.1 GB, /dev/sd"
+    expect "mtdblock0 0.1 GB (tegrarcm)"
+    expect "disks nvme0n1:512.1GB:nvme,mtdblock0:0.1GB:mtd"
     expect "ORIN storage gadget (NX16) loaded"
     expect "N: usbboot: node2 tegrarcm 0955:7323 after "
     expect "I: node2: waiting for its disks (timeout 30s)"
@@ -1083,6 +1085,7 @@ node power off all'
     expect "    RAM        16GB"
     expect "    SERIAL     1424123456789"
     expect "    MODEL      NVIDIA Jetson Orin NX Engineering Reference Developer Kit Super"
+    expect "    DISK       mtdblock0   0.1GB mtd"
     run 0 node msd stop 2
     # BMCLI_ORIN_GADGET: that dir
     mock file /tmp/orin-test/rcmbootcmd.txt x

@@ -44,7 +44,8 @@ from the CM4's:
 - every whole disk of the node (eMMC/SD, NVMe, SATA on node 3, USB disks on
   the node, eg. node 4's board USB 3 ports) as one LUN, read-write; the
   node's device name in the SCSI inquiry string, the bus (`mmc`, `sata`,
-  `nvme`, `usb`) in its revision,
+  `nvme`, `usb`, `mtd`: an MTD flash as `mtdblock`, the Jetson Orin's
+  QSPI) in its revision,
 - the USB configuration string carries the inventory:
   `ACM+MSD;rev=;mem=;model=` (CM4) resp. `ACM+MSD;soc=;mem=;model=` (RK1),
   the USB serial is the module's serial,

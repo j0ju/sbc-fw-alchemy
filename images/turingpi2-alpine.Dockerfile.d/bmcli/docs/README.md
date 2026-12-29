@@ -365,7 +365,9 @@ only the node's own boot pin):
      BSP (NVIDIA's firmware), part of the mmc-data seed. The gadget shows `1d6b:0104` as the RK1's, its
      `soc=tegra234` makes it ORIN. A failed load or no disk: the node is
      switched off, as an Orin left on boots its own OS from QSPI and NVMe.
-     About 20 s to the NVMe. Older Jetsons (Xavier NX `7e19`, Nano `7f21`,
+     About 20 s to the NVMe. The QSPI flash (64 MiB: BCT, boot chains A
+     and B, UEFI variables; a backup GPT at its end) comes as a second
+     disk, `mtdblock0`, bus `mtd`, read-write (35 MB/s). Older Jetsons (Xavier NX `7e19`, Nano `7f21`,
      TX2 NX `7c18`) are refused, switched off. Not copied to NAND
      (`NAND flash`, `NAND_SEED_SKIP`), as CM5's gadget.
    * The storage gadgets all at once: `make output/turingpi2-alpine.mmc-data.seed.tar.zst`
@@ -650,7 +652,7 @@ node3:         # -- updated last: 2026-12-03T14:33:56Z --
 | `mac` | `mac=` of the configuration string: `local-mac-address` of the device tree's `ethernet0` (set by the firmware from the OTP) | same (set by U-Boot, locally administered); both the MAC the node's own OS uses (tested: CM4 DHCP lease, RK1 learned by the switch) | not available |
 | `model`, `revision` | `/proc/cpuinfo` of the gadget | `model=` (device tree), - | - |
 | `flash` | - | - | `rkdeveloptool rfi` (eg. `eMMC SAMSUNG 29820 MB`) |
-| `disks` | `<name>:<size>:<bus>` of every disk; bus `mmc`, `sata`, `nvme` or `usb`, from the inquiry revision of the gadget's disk (the disk's sysfs path on the node; an older gadget has `msd` there: no bus) | same | `<name>:<size>` |
+| `disks` | `<name>:<size>:<bus>` of every disk; bus `mmc`, `sata`, `nvme`, `usb` or `mtd`, from the inquiry revision of the gadget's disk (the disk's sysfs path on the node; an older gadget has `msd` there: no bus) | same | `<name>:<size>` |
 | `inventory` | UTC time of collection | same | same |
 
 With the usbplug loader `rkdeveloptool` only works while the `rockusb`

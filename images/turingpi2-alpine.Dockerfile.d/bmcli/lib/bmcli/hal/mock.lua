@@ -632,7 +632,7 @@ function hal.exec(argv)
     return 0, "Second stage boot server done\n"
   end
   -- l4tboot against the simulated Jetsons (-p PORT: only that one): the
-  -- ORIN storage gadget with an NVMe; /mock/l4tboot_fail (mockctl file):
+  -- ORIN storage gadget with an NVMe and the QSPI (mtdblock0); /mock/l4tboot_fail (mockctl file):
   -- fails with that message, the module boots its own OS (gone from USB)
   if argv[1] == "l4tboot" then
     w.log[#w.log + 1] = "l4tboot " .. table.concat(argv, " ", 2)
@@ -664,6 +664,8 @@ function hal.exec(argv)
     usb_strings(w, n, "oringadget")
     add_intf(w, n, 2, "02") -- ACM, not a disk
     add_disk(w, n, "nvme0n1 ", "                ", 1000215216, 0, "nvme")
+    -- the QSPI flash (64 MiB), mtdblock0
+    add_disk(w, n, "mtdblock", "0               ", 131072, 1, "mtd ")
     save()
     return 0, "l4tboot: blob sent, booting\n"
   end

@@ -57,8 +57,10 @@ umask 022
   VARIANTS="${ORIN_VARIANTS:-NX16:0000 NX8:0001 NANO8:0005 NANO4:0004}"
   CONF=jetson-orin-nano-devkit-super
   CMDLINE="${ORIN_CMDLINE:-console=ttyTCU0,115200 ums.wait=20}"
-  # the gadget's modules (and what they depend on), in load order
-  MODULES="tegra-xudc usb_f_mass_storage usb_f_acm libcomposite nvme pcie-tegra194 phy-tegra194-p2u phy-tegra-xusb"
+  # the gadget's modules (and what they depend on), in load order;
+  # spi-tegra210-quad: the QSPI flash (MTD, mtdblock, SPI-NOR are built in),
+  # exported as mtdblock0 (64 MiB: BCT, boot chains A/B, UEFI variables)
+  MODULES="tegra-xudc usb_f_mass_storage usb_f_acm libcomposite nvme pcie-tegra194 phy-tegra194-p2u phy-tegra-xusb spi-tegra210-quad"
   # usb2-0: the port to the BMC (Turing Pi 2), the devkit's Type-C one
   USB_PORT=/bus@0/padctl@3520000/ports/usb2-0
 

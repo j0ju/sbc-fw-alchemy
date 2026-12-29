@@ -89,12 +89,14 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
 
 * Jetson Orin (`bmcli node msd`: done, driver tegrarcm,
   [Orin-Storage-Gadget-PoC.md](Orin-Storage-Gadget-PoC.md)):
-  * PoC: read or write the Orin's QSPI flash (MB1, MB2, UEFI; what it
-    boots after a failed RCM load) with `l4tboot`: NVIDIA's RCM flash path
-    (flash.sh / tegraflash with the flashing applet, no `--rcm-boot`) or
-    from the storage gadget (Linux sees the QSPI as an MTD device:
-    export it, or dump/flash it there); a QSPI matching the BSP release
-    of the gadget, a backup before writing
+  * (/) read the Orin's QSPI flash (MB1, MB2, UEFI; what it boots after a
+    failed RCM load): the storage gadget exports it as `mtdblock0` (bus
+    `mtd`), no change of `l4tboot` needed (NVIDIA's flashing applet path
+    not needed); reads at 35 MB/s
+  * write the QSPI: works in principle (mtdblock, read-write); to try with
+    a backup first, whole partitions (mtdblock rewrites each erase block,
+    not safe against power loss); RCM always recovers the module.
+    Read-only by default (the init has only a global `ums.ro=`)?
 
 * ideas (from the old README):
   * snapshots, backup, restore: (/) `OS snapshot` (create, rollback, dump,

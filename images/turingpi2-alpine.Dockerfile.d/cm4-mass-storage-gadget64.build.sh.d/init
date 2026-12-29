@@ -123,9 +123,11 @@ case "$(tr '\0' ' ' < /proc/device-tree/compatible 2> /dev/null)" in
   *brcm,bcm2712* ) echo "CM5 storage gadget" ;;
   * )              echo "CM4 storage gadget" ;;
 esac > strings/0x409/product
-# the bus a disk hangs on, from its sysfs path: usb, sata, nvme, mmc; else
+# the bus a disk hangs on, from its sysfs path: usb, sata, nvme, mmc, mtd; else
 # msd (as before); in the inquiry's revision field (4 bytes), bmcli shows it
 disk_bus() {
+  # an MTD flash (eg. the Jetson Orin's QSPI): mtdblock, virtual in sysfs
+  case "$1" in mtdblock* ) echo mtd; return ;; esac
   case "$(readlink -f "/sys/block/$1")" in
     */usb[0-9]*/* ) echo usb ;;
     */ata[0-9]*/* ) echo sata ;;
