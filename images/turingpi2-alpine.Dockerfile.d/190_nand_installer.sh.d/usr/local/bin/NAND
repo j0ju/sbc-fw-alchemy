@@ -470,7 +470,8 @@ overlay_fill() {
     exit 1
   fi
   echo "I: copy /overlay/upper to the NAND overlay"
-  tar cf - --xattrs -C /overlay upper | tar xf - --xattrs -C "$OVL_MNT"
+  tar cf - --xattrs $(for t in $NAND_SEED_SKIP; do echo "--exclude=upper/opt/bmcli/lib/$t"; done) \
+    -C /overlay upper | tar xf - --xattrs -C "$OVL_MNT"
 
   overlay_seed
 }
@@ -479,6 +480,10 @@ overlay_fill() {
 # there replaces the one of the rootfs): the hostname with -NAND, the bmcli
 # state, the storage gadgets (if they fit, else a warning), the mmc service
 # disabled (whiteouts of its runlevel links, as rc-update del)
+# NAND_SEED_SKIP: the types whose USB boot files stay on the card only
+# (/mmc/<type>/), to save NAND: CM5 (its firmware), ORIN (NVIDIA's firmware);
+# bmcli node msd for them needs the card (NAND kexec mmc)
+NAND_SEED_SKIP="${NAND_SEED_SKIP-CM5 ORIN}"
 overlay_seed() {
   u="$OVL_MNT/upper"
 
@@ -515,6 +520,13 @@ overlay_seed() {
 
   for g in /mmc/*/*.usbboot.bin; do
     [ -f "$g" ] || continue
+    t="${g#/mmc/}"
+    case " $NAND_SEED_SKIP " in
+      *" ${t%%/*} "* )
+        echo "I: seed: ${g#/mmc/} stays on SD/MMC (NAND_SEED_SKIP)"
+        continue
+        ;;
+    esac
     dst="$u/opt/bmcli/lib/${g#/mmc/}"
     if same "$g" "$dst"; then
       echo "I: seed: ${g#/mmc/} up-to-date"

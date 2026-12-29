@@ -92,7 +92,11 @@ An unknown command exits with code 1.
        `/var/lib/bmcli/state`) as `/var/lib/bmcli/state`
      * the USB boot images `/mmc/<type>/*.usbboot.bin` (storage gadget,
        netgrub) as `/opt/bmcli/lib/<type>/*`, if they exist; one that does
-       not fit is skipped with a warning
+       not fit is skipped with a warning; not the types in `NAND_SEED_SKIP`
+       (default `CM5 ORIN`: the CM5 firmware and NVIDIA's firmware stay on
+       the card, `/mmc/<type>/`, to save NAND; `bmcli node msd` for those
+       needs the SD/MMC system), neither from `/mmc` nor from
+       `/overlay/upper/opt/bmcli/lib/<type>`
      * the `mmc` service disabled (whiteouts of its runlevel links, as
        `rc-update del`): the NAND system leaves the SD/MMC card alone, no
        `/mmc`; `kexec mmc` and `flash mmc` mount the card themselves
