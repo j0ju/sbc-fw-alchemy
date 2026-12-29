@@ -66,6 +66,16 @@ input/artifacts/turingpi2-alpine-rpiboot.tar.zst: \
 	$(E) BUILD $@
 	$(Q) ./bin/img-mangler --name turingpi2-build-rpiboot -w /workspace -v sbc-turingpi2-buildroot:/workspace -e HOME=/workspace sh $(SHOPT) /src/$< $@
 
+# l4tboot (l4tboot/): RCM boot of an NVIDIA Jetson (Orin NX, Orin Nano),
+# native and streaming, in place of NVIDIA's tegrarcm_v2 (i386, all in RAM)
+input/artifacts/turingpi2-alpine-l4tboot.tar.zst: \
+  images/turingpi2-alpine.Dockerfile.d/build_l4tboot.sh \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/l4tboot/*) \
+  input/armv7-Alpine-3.24.tgz \
+  #
+	$(E) BUILD $@
+	$(Q) ./bin/img-mangler --name turingpi2-build-l4tboot -w /workspace -v sbc-turingpi2-buildroot:/workspace -e HOME=/workspace sh $(SHOPT) /src/$< $@
+
 # CM4 msd, a slim storage gadget from usbboot's mass-storage-gadget64,
 # Turing Pi 2 quirks: a bootfiles.bin for "rpiboot -d DIR" (DIR/bootfiles.bin),
 # not in the rootfs (output/turingpi2-alpine.mmc-data.seed.tar)
