@@ -87,6 +87,29 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
   remote API client, rescue boot) are in
   [bmcli/CLAUDE.md](bmcli/CLAUDE.md), "Next" and "Ideas, not done"
 
+* turingpi2-alpine image: the USB boot images (the msd blobs)
+  * `output/turingpi2-alpine.sqfs.img` (also `.img`, `.erofs.img`) carries
+    all of them in its mmc-data partition, `/mmc/<type>/`, from
+    `output/turingpi2-alpine.mmc-data.seed.tar.zst`: the RK1, CM4, CM5
+    storage gadgets, RK1 and CM4 netgrub, the RK1 eMMC U-Boot, the ORIN
+    gadget dirs
+  * updates of a running BMC: the rootfs with `OS update <sqfs>` (`MMC
+    update`); the `/mmc` files are not in the sqfs, so on every sqfs update
+    the mmc seed has to be updated as well, today by hand: `MMC rw`,
+    `rm -rf /mmc/ORIN`, `tar -xf turingpi2-alpine.mmc-data.seed.tar.zst -C
+    /mmc`, `MMC ro` (the tar replaces only its own files, the OS images
+    in `/mmc/<type>/` stay)
+  * idea: `OS update` updates the seed too (eg. `OS update SQFS [SEED]`, or
+    a seed found next to the sqfs, or the seed shipped in the sqfs and
+    unpacked to `/mmc` when it is newer), so rootfs and USB boot images
+    never drift apart
+  * running from NAND: the NAND overlay has only the RK1 and CM4 USB boot
+    images (`NAND_SEED_SKIP`: CM5, ORIN, to save NAND); msd of a CM5 or a
+    Jetson Orin needs the SD/MMC card with its mmc-data partition on
+    `/mmc` (the NAND system does not mount it, the `mmc` service is
+    disabled there): the SD/MMC system (`NAND kexec mmc`), or an idea:
+    the NAND system mounts the card's mmc-data read-only for them
+
 * Jetson Orin (`bmcli node msd`: done, driver tegrarcm,
   [Orin-Storage-Gadget-PoC.md](Orin-Storage-Gadget-PoC.md)):
   * (/) read the Orin's QSPI flash (MB1, MB2, UEFI; what it boots after a
