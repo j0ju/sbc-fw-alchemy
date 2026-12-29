@@ -93,7 +93,7 @@ CM4. An RK1 PoC with U-Boot `ums` was also measured
   disks come back.
 
 Costs: the gadgets are not in the rootfs (they are in the mmc-data partition of
-`output/turingpi2-alpine.img`, else unpack `output/turingpi2-alpine.mmc-data.seed.tar` into `/mmc`), and boot takes longer than the eMMC-only loaders (RK1 U-Boot
+`output/turingpi2-alpine.img`, else unpack `output/turingpi2-alpine.mmc-data.seed.tar.zst` into `/mmc`), and boot takes longer than the eMMC-only loaders (RK1 U-Boot
 ums 7.5 s, CM4 legacy msd 15 s).
 
 ## Requirements
@@ -114,7 +114,7 @@ ums 7.5 s, CM4 legacy msd 15 s).
   (installed by `350_bmcli_add_files.sh`).
 - The gadget files `<type>/storage-gadget.usbboot.bin` (type RK1, CM4, CM5) in
   `/mmc/`, else in `/opt/bmcli/lib/`; all three in
-  `make output/turingpi2-alpine.mmc-data.seed.tar` (`BMCLI_CM4_MSG64`,
+  `make output/turingpi2-alpine.mmc-data.seed.tar.zst` (`BMCLI_CM4_MSG64`,
   `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET` override the paths). Each type has
   a directory for its USB boot images, next to its OS images (`/mmc/RK1/`,
   since 12/2026): `storage-gadget.usbboot.bin`, `netgrub.usbboot.bin` for

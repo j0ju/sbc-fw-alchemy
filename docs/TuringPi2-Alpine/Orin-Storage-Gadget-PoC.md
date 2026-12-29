@@ -107,7 +107,7 @@ need its keys.
    to `ORIN/storage-gadget.<variant>.usbboot/` with a `blob.list` and an
    `rcmbootcmd.txt` (`l4tboot -C <dir>`); 129 MB, 61 MB shared + 16 MB per
    variant. On the BMC: `tar -xf ... -C /mmc`; part of the mmc-data seed
-   (`output/turingpi2-alpine.mmc-data.seed.tar`), not copied to NAND.
+   (`output/turingpi2-alpine.mmc-data.seed.tar.zst`), not copied to NAND.
 
 Tested from these dirs on the NX 16GB: 16 GB SDRAM, NVMe at 5.6 s, the
 disk on the BMC ~20 s after `l4tboot` without any manual step, 37.7 MB/s.

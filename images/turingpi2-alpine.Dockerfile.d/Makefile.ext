@@ -14,28 +14,28 @@ output/turingpi2-alpin%.sqfs: SQFS_BLOCKSIZE = 256k
 output/turingpi2-alpin%.img: \
   output/turingpi2-alpin%.rootfs.tar.zst \
   recipes/alpine/SBC+openrc-init+overlay/docker-to-sd-card-img.sh \
-  output/turingpi2-alpine.mmc-data.seed.tar \
+  output/turingpi2-alpine.mmc-data.seed.tar.zst \
   #
 	$(E) "GEN IMAGE $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.img=))"
 	$(Q) mkdir -p output
-	$(Q) ./bin/img-mangler -p --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.img=)) sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/docker-to-sd-card-img.sh $< $@ output/turingpi2-alpine.mmc-data.seed.tar
+	$(Q) ./bin/img-mangler -p --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.img=)) sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/docker-to-sd-card-img.sh $< $@ output/turingpi2-alpine.mmc-data.seed.tar.zst
 
 output/turingpi2-alpin%.sqfs.img: output/turingpi2-alpin%.rootfs.tar.zst \
   recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh \
   output/turingpi2-alpin%.sqfs \
-  output/turingpi2-alpine.mmc-data.seed.tar \
+  output/turingpi2-alpine.mmc-data.seed.tar.zst \
   #
 	$(E) "GEN IMAGE $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=))" MULTIBOOT
 	$(Q) mkdir -p output
 	$(Q) ./bin/img-mangler -p \
 	  -e IMAGE_SIZE_KB_MIN=$$(( 384 * 1024 )) \
 	  --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.sqfs.img=)) \
-	  sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh $< $@ output/turingpi2-alpine.mmc-data.seed.tar
+	  sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh $< $@ output/turingpi2-alpine.mmc-data.seed.tar.zst
 
 output/turingpi2-alpin%.erofs.img: output/turingpi2-alpin%.rootfs.tar.zst \
   recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh \
   output/turingpi2-alpin%.erofs \
-  output/turingpi2-alpine.mmc-data.seed.tar \
+  output/turingpi2-alpine.mmc-data.seed.tar.zst \
   #
 	$(E) "GEN IMAGE $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.erofs.img=))" MULTIBOOT
 	$(Q) mkdir -p output
@@ -43,7 +43,7 @@ output/turingpi2-alpin%.erofs.img: output/turingpi2-alpin%.rootfs.tar.zst \
 	  -e IMAGE_SIZE_KB_MIN=$$(( 384 * 1024 )) \
 	  -e ROFSTYPE=erofs \
 	  --image $(NAME_PFX)$(NAME):$(patsubst output/%,%,$(@:.erofs.img=)) \
-	  sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh $< $@ output/turingpi2-alpine.mmc-data.seed.tar
+	  sh $(SHOPT) recipes/alpine/SBC+openrc-init+overlay/gen-multi-rootfs-sd-img.sh $< $@ output/turingpi2-alpine.mmc-data.seed.tar.zst
 
 input/artifacts/turingpi2-alpine-bmcd.tar.zst: \
   images/turingpi2-alpine.Dockerfile.d/build_bmcd.sh \
@@ -78,7 +78,7 @@ input/artifacts/turingpi2-alpine-l4tboot.tar.zst: \
 
 # CM4 msd, a slim storage gadget from usbboot's mass-storage-gadget64,
 # Turing Pi 2 quirks: a bootfiles.bin for "rpiboot -d DIR" (DIR/bootfiles.bin),
-# not in the rootfs (output/turingpi2-alpine.mmc-data.seed.tar)
+# not in the rootfs (output/turingpi2-alpine.mmc-data.seed.tar.zst)
 # runs in the base image of turingpi2-alpine for its static busybox (armv7)
 output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
@@ -93,7 +93,7 @@ output/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@
 
 # CM5 msd, the same storage gadget for the BCM2712 (on the BMC:
-# /mmc/CM5/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar): its firmware and DTBs, the same kernel and initramfs
+# /mmc/CM5/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar.zst): its firmware and DTBs, the same kernel and initramfs
 output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/init \
@@ -107,7 +107,7 @@ output/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
 	$(Q) ./bin/img-mangler --name turingpi2-build-cm5-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@ 2712
 
 # RK1 msd, the storage gadget for bmcli node msd and node inventory (on the
-# BMC: /mmc/RK1/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar): a loader for "rkdeveloptool db", U-Boot + a minimal
+# BMC: /mmc/RK1/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar.zst): a loader for "rkdeveloptool db", U-Boot + a minimal
 # Linux, the CM4 gadget's interface; not in the image yet
 # runs in img-mangler (cross compiles), sources and builds cached in the
 # turingpi2-buildroot volume; kernel compression in the FIT: zstd|lzma|gzip
@@ -227,15 +227,16 @@ output/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz: \
 # output/turingpi2-alpin%.img, .sqfs.img, .erofs.img: the USB boot images
 # by type (RK1, CM4, CM5) as bmcli looks for them, so /mmc/<type>/ on the
 # BMC, next to the type's OS images (else bmcli looks in /opt/bmcli/lib/<type>);
-# for a running BMC: tar -xf ... -C /mmc
+# for a running BMC: tar -xf ... -C /mmc (GNU tar detects zstd)
 #  <type>/storage-gadget.usbboot.bin  bmcli node msd, node inventory
 #  <type>/netgrub.usbboot.bin         bmcli node boot netgrub
 #  RK1/uboot.mmcblk0.img.xz           U-Boot for an RK1's eMMC (Armbian's)
 #  ORIN/storage-gadget.*              bmcli node msd, Jetson Orin (NVIDIA's
 #                                     firmware)
+# zstd compressed (the ORIN firmware: ~130 MB as tar)
 TURINGPI2_USBBOOT_GADGETS = RK1 CM4 CM5
 TURINGPI2_USBBOOT_NETGRUB = RK1 CM4
-output/turingpi2-alpine.mmc-data.seed.tar: \
+output/turingpi2-alpine.mmc-data.seed.tar.zst: \
   $(foreach t,$(TURINGPI2_USBBOOT_GADGETS),output/turingpi2-alpine.$(t).mass-storage-gadget64.bin) \
   $(foreach t,$(TURINGPI2_USBBOOT_NETGRUB),output/turingpi2-alpine.$(t).netgrub.usbboot.bin) \
   output/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz \
@@ -248,6 +249,8 @@ output/turingpi2-alpine.mmc-data.seed.tar: \
 	  --transform 's|^turingpi2-alpine\.RK1\.uboot\.mmcblk0\.img\.xz$$|RK1/uboot.mmcblk0.img.xz|' \
 	  -C output $(patsubst output/%,%,$(filter-out %.tar,$^))
 	$(Q) tar -Af $@.tmp output/turingpi2-alpine.ORIN.storage-gadget.tar
-	$(Q) mv -f $@.tmp $@
+	$(Q) zstd -q -f -19 -T0 --rm $@.tmp -o $@.tmp.zst
+	$(Q) chmod 0644 $@.tmp.zst
+	$(Q) mv -f $@.tmp.zst $@
 
 # vim: ts=4 sw=2 noet

@@ -822,7 +822,7 @@ function ops:rpiboot_dir(drv, id)
   local bin, there = self:gadget(g.type, g.env)
   if g.legacy == false and not there then
     error({ errmsg = string.format("%s (%s): no legacy msd firmware, needs its storage gadget: %s missing "
-      .. "(make output/turingpi2-alpine.mmc-data.seed.tar)", g.type or "?", id or "?",
+      .. "(make output/turingpi2-alpine.mmc-data.seed.tar.zst)", g.type or "?", id or "?",
       bin ~= "" and bin or g.env .. "=\"\""), exitcode = 2 })
   end
   if there then
@@ -924,7 +924,7 @@ function ops:usbboot_image_loader(drv, dev, name)
   local gtype = self:usbboot_type(drv, dev)
   local bin, there = self:usbboot_image(gtype, name)
   if not there then
-    error({ errmsg = string.format("%s: no %s image: %s missing (make output/turingpi2-alpine.mmc-data.seed.tar)",
+    error({ errmsg = string.format("%s: no %s image: %s missing (make output/turingpi2-alpine.mmc-data.seed.tar.zst)",
       gtype or "?", name, bin), exitcode = 2 })
   end
   if drv.name ~= "rpiboot" then return bin, name .. " loaded" end
@@ -1328,7 +1328,7 @@ function ops:boot(n, name, sbc)
   end
   if not any then
     local names = ops.usbboot_names(self.hal, self.p, sbc)
-    return nil, { errmsg = string.format("boot %s: no %s image (%s), %s; make output/turingpi2-alpine.mmc-data.seed.tar",
+    return nil, { errmsg = string.format("boot %s: no %s image (%s), %s; make output/turingpi2-alpine.mmc-data.seed.tar.zst",
       name, name, select(1, self:usbboot_image(sbc or "<type>", name)),
       #names > 0 and ("there: " .. table.concat(names, ", ")) or "none there"), exitcode = 2 }
   end

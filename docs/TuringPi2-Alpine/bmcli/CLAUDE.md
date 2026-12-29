@@ -1138,7 +1138,7 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
 - Big image: a firmware variant that ships the storage gadget blobs (CM4
   and RK1, ~23 MB together) in the image, eg. `turingpi2-alpine-big`, so
   `msd`/`inventory` work right after flashing, without copying them to
-  `/mmc/<type>/` by hand (`output/turingpi2-alpine.mmc-data.seed.tar`; the
+  `/mmc/<type>/` by hand (`output/turingpi2-alpine.mmc-data.seed.tar.zst`; the
   flat `output/turingpi2-alpine.img` has them in its mmc-data partition). bmcli
   already looks in the image's `/opt/bmcli/lib` after `/mmc`. A smaller RK1 loader helps (drop the
   unused `FlashData`/`FlashBoot` entries of `rkboot_pack.py`, which double

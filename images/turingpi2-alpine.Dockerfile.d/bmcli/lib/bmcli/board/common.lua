@@ -108,7 +108,7 @@ local common = {
       off_on_fail = true,
       chips = { TEGRA234 = { chip = "TEGRA234", type = "ORIN" } } },
   },
-  -- the USB boot images (make output/turingpi2-alpine.mmc-data.seed.tar), by
+  -- the USB boot images (make output/turingpi2-alpine.mmc-data.seed.tar.zst), by
   -- type (RK1, CM4, CM5; ORIN: a dir per variant, see tegrarcm) and name:
   -- storage-gadget (msd, inventory), netgrub
   -- (node boot netgrub), <dir>/<type>/<name>.usbboot.bin, in the type's dir

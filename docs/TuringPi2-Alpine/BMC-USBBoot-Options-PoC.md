@@ -377,7 +377,7 @@ bmcli has `node boot netgrub` (above); the menu loaders are not in bmcli.
   one node on USB at a time; v2.5: one Rockusb device at a time for
   rkdeveloptool).
 * `images/turingpi2-alpine.Dockerfile.d/Makefile.ext`: add the loader to the
-  mmc-data seed (`output/turingpi2-alpine.mmc-data.seed.tar`, as
+  mmc-data seed (`output/turingpi2-alpine.mmc-data.seed.tar.zst`, as
   `RK1/usbboot-loader.usbboot.bin`, `CM4/usbboot-loader.usbboot.bin`).
 
 ## CM4 (rpiboot)

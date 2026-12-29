@@ -295,7 +295,7 @@ A layout that works well:
    (this erases the eMMC's partition table; built from
    `input/RK1-armbian-current.img`, `make output/turingpi2-alpine.RK1.uboot.mmcblk0.img.xz`)
  * `/mmc/CM4`, `/mmc/CM5` - the same for CM4, CM5
-   (USB boot images: `make output/turingpi2-alpine.mmc-data.seed.tar`, in
+   (USB boot images: `make output/turingpi2-alpine.mmc-data.seed.tar.zst`, in
    `output/turingpi2-alpine.sqfs.img` already)
  * `/mmc/TP2` - scripts and development, the snapshots of `OS snapshot`
  * `/mmc/overlay` - a symlink to the overlay in use (`overlay.1stboot` on

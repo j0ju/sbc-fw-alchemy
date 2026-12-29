@@ -368,10 +368,11 @@ only the node's own boot pin):
      About 20 s to the NVMe. Older Jetsons (Xavier NX `7e19`, Nano `7f21`,
      TX2 NX `7c18`) are refused, switched off. Not copied to NAND
      (`NAND flash`, `NAND_SEED_SKIP`), as CM5's gadget.
-   * The storage gadgets all at once: `make output/turingpi2-alpine.mmc-data.seed.tar`
+   * The storage gadgets all at once: `make output/turingpi2-alpine.mmc-data.seed.tar.zst`
      builds them and packs them under the names bmcli looks for
-     (`<type>/storage-gadget.usbboot.bin`, the ORIN dirs); on the BMC
-     `tar -xf turingpi2-alpine.mmc-data.seed.tar -C /mmc`. `output/turingpi2-alpine.img`
+     (`<type>/storage-gadget.usbboot.bin`, the ORIN dirs), zstd
+     compressed; on the BMC
+     `tar -xf turingpi2-alpine.mmc-data.seed.tar.zst -C /mmc`. `output/turingpi2-alpine.img`
      has them in `/mmc/<type>/` already (its mmc-data partition).
    * CM4 otherwise: `rpiboot -d /opt/rpiboot/share/rpiboot/msd` sends the
      legacy msd firmware (`bootcode4.bin`, `start4.elf`, the ones bmcd

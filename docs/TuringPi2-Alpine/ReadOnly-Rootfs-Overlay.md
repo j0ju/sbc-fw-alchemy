@@ -27,7 +27,7 @@ from RAM. Usage: [README.md](README.md). The NAND system:
    * `/CURRENT -> ROOTFS.<version>`: the next boot; `/boot -> CURRENT/boot`
  * Partition 2, ext4 `LABEL=mmc-data`, mounted at `/mmc`: comes with the
    image (`.img`, `.sqfs.img`, `.erofs.img`; the scripts' TARBALL), seeded
-   from `output/turingpi2-alpine.mmc-data.seed.tar` (the USB boot images in
+   from `output/turingpi2-alpine.mmc-data.seed.tar.zst` (the USB boot images in
    `/mmc/<type>/`); on first boot it is grown to the end of the SD card
    (`/lib/preinit.d/050_grow_mmc_data.once`). Without it (an image made
    without a seed tarball) it is created on first boot (f2fs).
