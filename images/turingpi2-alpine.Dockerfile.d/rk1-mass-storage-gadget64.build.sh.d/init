@@ -14,6 +14,9 @@
 #
 # USB disks on the node (the RK1's USB host ports) are exported too.
 #
+# The ORIN storage gadget (Jetson Orin NX/Nano, orin-storage-gadget.build.sh)
+# uses this /init as it is, with the L4T kernel's modules (lib/modules/order).
+#
 # kernel command line options:
 #   ums.devices=auto|<dev>[,<dev>...]  devices to export (default: auto = all whole disks)
 #   ums.ro=1|0                          export read-only (default: 0)
@@ -147,7 +150,10 @@ eth_mac() {
 # last, it is cut first)
 SOC=
 for c in $(tr '\0' ' ' < /proc/device-tree/compatible 2> /dev/null); do
-  case "$c" in rockchip,rk[0-9]* ) SOC="${c#rockchip,}" ;; esac
+  case "$c" in
+    rockchip,rk[0-9]* ) SOC="${c#rockchip,}" ;;
+    nvidia,tegra[0-9]* ) SOC="${c#nvidia,}" ;;
+  esac
 done
 read -r k MEM u < /proc/meminfo
 MODEL="$(tr -d '\0' < /proc/device-tree/model 2> /dev/null)"
@@ -186,6 +192,12 @@ if [ -n "$UDC" ] && echo "$UDC" > UDC; then
 else
   log "E: binding gadget to UDC '$UDC' failed"
 fi
+# a USB role switch (Jetson Orin: usb2-0, its xudc connects only in device
+# role, nothing on the Turing Pi 2 sets it): device
+for r in /sys/class/usb_role/*/role; do
+  [ -w "$r" ] || continue
+  echo device > "$r" && log "USB role ${r%/role}: $(cat "$r")"
+done
 
 #- busybox init (PID 1): gettys on the serial console and the USB ACM port;
 #  the console's tty (DT stdout-path serial9, the 8250 line may differ)
