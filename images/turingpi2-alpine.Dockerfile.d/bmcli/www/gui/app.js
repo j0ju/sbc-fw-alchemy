@@ -80,6 +80,11 @@ function bytes(n, dec) {
   while (n >= base && i < u.length - 1) { n /= base; i++; }
   return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];
 }
+// a disk size as bmcli shows it: GiB with one decimal, below 0.9 GiB whole MiB
+function diskSize(n) {
+  if (n === undefined || n === null) return "–";
+  return n < 0.9 * 2 ** 30 ? Math.round(n / 2 ** 20) + " MiB" : (n / 2 ** 30).toFixed(1) + " GiB";
+}
 function dur(s) {
   if (s === undefined || s === null) return "–";
   s = Math.max(0, Math.floor(s));
@@ -335,7 +340,7 @@ sub("nodes", "usb", "USB & MSD", (el) => page(el,
       const st = (s.status.nodes || []).find((x) => x.node === n) || {};
       const un = (u.nodes || [])[n - 1] || {};
       const msd = byNode(s.status.msd, n);
-      const disks = msd ? (msd.disks || []).map((d) => h("div", {}, h("code", { text: d.dev }), ` ${d.node_name || ""} ${bytes(d.size, true)}`)) : "–";
+      const disks = msd ? (msd.disks || []).map((d) => h("div", {}, h("code", { text: d.dev }), ` ${d.node_name || ""} ${diskSize(d.size)}`)) : "–";
       return h("tr", {}, td("node" + n), td(st.power), td(un.device ? "yes" : "no"), td(un.boot ? "set" : "–"),
         td(msd ? msd.driver + (msd.type || (msd.drv && msd.drv.type) ? " " + (msd.type || msd.drv.type) : "") : "–"), td(disks),
         td(h("div", { class: "row" },
@@ -513,8 +518,8 @@ sub("network", "switch", "Switch", (el) => page(el,
       const l = link !== undefined ? link : v.carrier;
       return card([dot(l ? "on" : ""), port, h("span", { class: "right muted", text: up ? "uplink" : "node" })],
         kv([["link", l === undefined ? "–" : l ? (speed ? speed / 1e6 + " Mb/s" : v.speed ? v.speed + " Mb/s" : "up") : "down"],
-          ["rx / tx", rx !== undefined || tx !== undefined ? `${bytes(rx, true)} / ${bytes(tx, true)}` : null],
-          ["switch rx / tx", orx !== undefined || otx !== undefined ? `${bytes(orx, true)} / ${bytes(otx, true)}` : null],
+          ["rx / tx", rx !== undefined || tx !== undefined ? `${bytes(rx)} / ${bytes(tx)}` : null],
+          ["switch rx / tx", orx !== undefined || otx !== undefined ? `${bytes(orx)} / ${bytes(otx)}` : null],
           ["master", v.master], ["PVID", v.active === false ? null : pvidText(v.pvid)],
           ["tagged", v.active === false ? null : vids(v.tagged)]]));
     }));

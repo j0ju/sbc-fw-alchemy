@@ -1632,7 +1632,16 @@ end
 local RPI_TYPES = { [0x11] = "Pi 4B", [0x13] = "Pi 400", [0x14] = "CM4", [0x15] = "CM4S", [0x17] = "Pi 5",
   [0x18] = "CM5", [0x19] = "Pi 500", [0x1a] = "CM5" }
 local RPI_CHIPS = { [0] = "BCM2835", "BCM2836", "BCM2837", "BCM2711", "BCM2712" }
-local RPI_RAM = { [0] = "256MB", "512MB", "1GB", "2GB", "4GB", "8GB", "16GB" }
+-- a disk size (bytes) for people and the inventory, base 1024 with IEC
+-- units: GiB with one decimal, below 0.9 GiB whole MiB (0.1 GiB steps say
+-- little there, eg. a QSPI flash: 64MiB); sep between number and unit
+function ops.disk_size(bytes, sep)
+  sep = sep or ""
+  if bytes < 0.9 * 2 ^ 30 then return string.format("%d%sMiB", math.floor(bytes / 2 ^ 20 + 0.5), sep) end
+  return string.format("%.1f%sGiB", bytes / 2 ^ 30, sep)
+end
+
+local RPI_RAM = { [0] = "256MiB", "512MiB", "1GiB", "2GiB", "4GiB", "8GiB", "16GiB" }
 function ops.rpi_revision(rev)
   local r = tonumber(rev or "", 16)
   if not r or (r >> 23) & 1 == 0 then return nil end
@@ -1666,23 +1675,24 @@ function ops:rockusb_info(drv, usbdev)
   rc, out = self.hal.exec({ drv.tool, "rfi" })
   if rc == 0 then
     local maker, mb = out:match("Manufacturer:%s*([^,\n]+)"), out:match("Flash Size:%s*(%d+)%s*MB")
-    if mb then info.flash = string.format("eMMC %s %d MB", maker or "?", tonumber(mb)) end
+    -- rkdeveloptool's MB: 2^20 bytes (sectors * 512 / 2^20)
+    if mb then info.flash = string.format("eMMC %s %d MiB", maker or "?", tonumber(mb)) end
   end
   for _, i in ipairs(intfs) do self.hal.write(drv.driver_dir .. "/bind", i) end
   if #intfs == 0 then info.warning = "no " .. drv.name .. " interface to unbind" end
   return info
 end
 
--- RAM size from MemTotal (kB): the power of two in GB above it (the
--- kernel keeps some), below 1 GB in MB
+-- RAM size from MemTotal (kB): the power of two in GiB above it (the
+-- kernel keeps some), below 1 GiB in MiB
 function ops.ram_of_kb(kb)
   kb = tonumber(kb or "")
   if not kb or kb <= 0 then return nil end
   local mb = kb / 1024
-  if mb < 1024 then return string.format("%dMB", math.floor(mb)) end
+  if mb < 1024 then return string.format("%dMiB", math.floor(mb)) end
   local gb = 1
   while gb * 1024 < mb do gb = gb * 2 end
-  return string.format("%dGB", gb)
+  return string.format("%dGiB", gb)
 end
 
 local INV_KEYS = { "type", "model", "ram", "serial", "mac", "chip", "flash", "revision", "disks", "inventory" }
@@ -1814,7 +1824,7 @@ function ops:inventory_read(n, m, opts)
   end
   local d = {}
   for _, x in ipairs(m.disks) do
-    d[#d + 1] = string.format("%s:%s%s", x.node_name or x.name, x.size and string.format("%.1fGB", x.size / 1e9) or "?",
+    d[#d + 1] = string.format("%s:%s%s", x.node_name or x.name, x.size and ops.disk_size(x.size) or "?",
       x.bus and (":" .. x.bus) or "")
   end
   inv.disks = table.concat(d, ",")
@@ -2168,7 +2178,7 @@ function ops:flash_write(n, image, dev, opts)
   r.warning = reread(self, disk, true)
   r.ms = self.hal.now_ms() - t0
   self:event("flash: node%d %s written, %.1f seconds%s", n, disk.link, r.ms / 1000,
-    r.written and string.format(", %.1f MB, %.1f MB/s", r.written / 1e6, r.written / 1e6 / math.max(r.ms / 1000, 0.001))
+    r.written and string.format(", %.1f MiB, %.1f MiB/s", r.written / 2 ^ 20, r.written / 2 ^ 20 / math.max(r.ms / 1000, 0.001))
     or "")
   return r
 end

@@ -330,7 +330,7 @@ local function fmt(v) if v == nil then return "-" end return tostring(v) end
 
 local function human(bytes)
   if not bytes then return "?" end
-  return string.format("%.1f GB", bytes / 1e9)
+  return ops_mod.disk_size(bytes, " ")
 end
 
 -- the request of an action: the nodes given, plus its options
@@ -415,7 +415,7 @@ end
 
 local function print_inventory(list, inv)
   local function row(node, typ, ram, disk, kind, size, collected)
-    out("%-5s %-6s %-6s %-8s %-4s %-8s %s", node, typ, ram, disk, kind, size, collected)
+    out("%-5s %-6s %-6s %-9s %-4s %-9s %s", node, typ, ram, disk, kind, size, collected)
   end
   row("NODE", "TYPE", "RAM", "DISK", "KIND", "SIZE", "COLLECTED")
   for _, n in ipairs(list) do
@@ -500,9 +500,9 @@ local function print_status(ctx, res)
       if #m.disks == 0 then
         out("node%d: no disk yet", m.node)
       else
-        out("%-5s %-9s %-10s %-4s %-9s %-10s %-20s %s", "NODE", "DEV", "NAME", "BUS", "SIZE", "USB ID", "LINK", "MODEL")
+        out("%-5s %-9s %-10s %-4s %-10s %-10s %-20s %s", "NODE", "DEV", "NAME", "BUS", "SIZE", "USB ID", "LINK", "MODEL")
         for _, d in ipairs(m.disks) do
-          out("%-5s %-9s %-10s %-4s %-9s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
+          out("%-5s %-9s %-10s %-4s %-10s %-10s %-20s %s", "node" .. m.node, d.dev, fmt(d.node_name),
             fmt(d.bus), human(d.size), d.id, fmt(d.link), fmt(d.model))
         end
       end
@@ -801,16 +801,16 @@ local function disk_args(argv, i, ctx, action)
   return v
 end
 
--- bytes as MB below 1 GB, else GB (decimal, as the disk sizes)
+-- bytes as MiB below 1 GiB, else GiB (base 1024, as the disk sizes)
 local function mb_gb(b)
   if not b then return "?" end
-  if b < 1e9 then return string.format("%.1f MB", b / 1e6) end
-  return string.format("%.2f GB", b / 1e9)
+  if b < 2 ^ 30 then return string.format("%.1f MiB", b / 2 ^ 20) end
+  return string.format("%.2f GiB", b / 2 ^ 30)
 end
 
 local function rate(b)
   if not b then return "-" end
-  return string.format("%.1f MB/s", b / 1e6)
+  return string.format("%.1f MiB/s", b / 2 ^ 20)
 end
 
 local function mmss(s)
@@ -964,16 +964,16 @@ function inventory.show(argv, i, ctx)
         if k == "disks" then
           local disks = inv_disks(x)
           if #disks == 0 then row("disk", "-") end
-          -- shortest name first (same length: as stored); name, size right
-          -- aligned to the node's widest, kind
+          -- shortest name first (same length: as stored); name (at least 8
+          -- wide), size right aligned to the node's widest, kind
           for k, d in ipairs(disks) do d.k = k end
           table.sort(disks, function(a, b)
             if #a[1] ~= #b[1] then return #a[1] < #b[1] end
             return a.k < b.k
           end)
-          local w = 0
-          for _, d in ipairs(disks) do w = math.max(w, #d[3]) end
-          for _, d in ipairs(disks) do row("disk", string.format("%-8s %" .. w .. "s %s", d[1], d[3], d[2])) end
+          local nw, w = 8, 0
+          for _, d in ipairs(disks) do nw, w = math.max(nw, #d[1]), math.max(w, #d[3]) end
+          for _, d in ipairs(disks) do row("disk", string.format("%-" .. nw .. "s %" .. w .. "s %s", d[1], d[3], d[2])) end
         elseif k == "serial_speed" then
           -- the console speed (node serial speed set), shown as BAUD
           local c = ctx.ops.p.console

@@ -860,7 +860,7 @@ node power off all'
     run 0 node power on 1
     mock clear
     run 0 -t node msd start 1
-    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb)"
     # the order bmcd uses: off, route, mux, boot pin, settle, on, pin released
     if mock log | tr '\n' ' ' | grep -q "node1-power/state disabled .*gpiochip0:197=1 .*usb-port-power/state disabled .*gpiochip0:195=1 .*node1-rpiboot=1 .*node1-power/state enabled .*node1-en=1 .*node1-rpiboot=0 .*rkdeveloptool db "; then ok; else
       current="msd order"; fail "$(mock log | tr '\n' ' ')"; fi
@@ -887,7 +887,7 @@ node power off all'
     # again: already in msd, nothing changes
     mock clear
     run 0 node msd start 1
-    expect "node1: msd already, /dev/sda mmcblk0 31.3 GB (rockusb)"
+    expect "node1: msd already, /dev/sda mmcblk0 29.1 GiB (rockusb)"
     expect_changes 0
     # another node while one is in msd: refused
     run 2 node msd 3
@@ -932,7 +932,7 @@ node power off all'
     # CM4: rpiboot with the msd firmware, the eMMC as RPi-MSD- disk
     mock clear
     run 0 node msd start 3
-    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    expect "node3: msd /dev/sda mmcblk0 59.5 GiB (rpiboot)"
     run 0 -v node 3
     expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     if mock log | tr '\n' ' ' | grep -q "gpiochip0:193=1 gpioset gpiochip0:194=1 gpioset gpiochip0:192=0 gpioset gpiochip0:195=0 .*node3-rpiboot=1 .*rpiboot -d /opt/rpiboot/share/rpiboot/msd"; then ok; else
@@ -944,7 +944,7 @@ node power off all'
     # disk named in the vendor field)
     mkdir -p "$tmp/mass-storage-gadget64"
     BMCLI_RPIBOOT_DIR="$tmp/mass-storage-gadget64" run 0 node msd start 3
-    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    expect "node3: msd /dev/sda mmcblk0 59.5 GiB (rpiboot)"
     run 0 -v node 3
     expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 0 node msd stop 3
@@ -953,7 +953,7 @@ node power off all'
     : > "$tmp/msg64.bin"
     mock clear
     BMCLI_PROGRESS=1 BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 -v node msd start 3
-    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    expect "node3: msd /dev/sda mmcblk0 59.5 GiB (rpiboot)"
     expect "mass-storage-gadget64 loaded"
     expect "N: usbboot: node3 rpiboot 0a5c:2711 after "
     expect "N: usbboot: node3 kernel up, "
@@ -964,17 +964,17 @@ node power off all'
     # again: the link is replaced, also a dangling one
     ln -sfn "$tmp/gone.bin" "$tmp/run/rpiboot-msg64/bootfiles.bin"
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node msd start 3
-    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    expect "node3: msd /dev/sda mmcblk0 59.5 GiB (rpiboot)"
     run 0 node msd stop 3
     mock clear
     BMCLI_CM4_MSG64="" BMCLI_RUN_DIR="$tmp/run" run 0 -v node msd start 3
-    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    expect "node3: msd /dev/sda mmcblk0 59.5 GiB (rpiboot)"
     expect "msd firmware loaded"
     run 0 node msd stop 3
     # BMCLI_RPIBOOT_DIR wins over the gadget
     mock clear
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RPIBOOT_DIR=/opt/rpiboot/share/rpiboot/msd run 0 node msd start 3
-    expect "node3: msd /dev/sda mmcblk0 63.9 GB (rpiboot)"
+    expect "node3: msd /dev/sda mmcblk0 59.5 GiB (rpiboot)"
     run 0 node msd stop 3
     # a node without a module that boots from USB: timeout, left on
     run 2 node msd start 2
@@ -1033,12 +1033,12 @@ node power off all'
     if [ "$(readlink "$tmp/run/rpiboot-msg64.CM5/bootfiles.bin")" = "$tmp/cm5.bin" ]; then ok; else fail "$(ls -l "$tmp/run/rpiboot-msg64.CM5")"; fi
     run 0 node msd stop 2
     BMCLI_CM5_MSG64="$tmp/cm5.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 2
-    expect "node2: CM5 BCM2712, RAM 16GB, serial 8d1e2f3a4b5c6d7e, MAC 2c:cf:67:fb:27:ad, disks -"
+    expect "node2: CM5 BCM2712, RAM 16GiB, serial 8d1e2f3a4b5c6d7e, MAC 2c:cf:67:fb:27:ad, disks -"
     expect_file "$BMCLI_STATE_CACHE" "node2_type=CM5"
     run 0 node inventory show 2
     expect "    TYPE       CM5"
     expect "    CHIP       BCM2712"
-    expect "    RAM        16GB"
+    expect "    RAM        16GiB"
     expect "    SERIAL     8d1e2f3a4b5c6d7e"
     expect "    MAC        2c:cf:67:fb:27:ad"
     expect "    MODEL      Raspberry Pi Compute Module 5 Lite Rev 1.0"
@@ -1071,9 +1071,9 @@ node power off all'
     mock clear
     BMCLI_PROGRESS=1 run 0 -v node msd start 2
     expect "node2: msd /dev/sd"
-    expect "nvme0n1 512.1 GB, /dev/sd"
-    expect "mtdblock0 0.1 GB (tegrarcm)"
-    expect "disks nvme0n1:512.1GB:nvme,mtdblock0:0.1GB:mtd"
+    expect "nvme0n1 476.9 GiB, /dev/sd"
+    expect "mtdblock0 64 MiB (tegrarcm)"
+    expect "disks nvme0n1:476.9GiB:nvme,mtdblock0:64MiB:mtd"
     expect "ORIN storage gadget (NX16) loaded"
     expect "N: usbboot: node2 tegrarcm 0955:7323 after "
     expect "I: node2: waiting for its disks (timeout 30s)"
@@ -1082,10 +1082,15 @@ node power off all'
     run 0 node inventory show 2
     expect "    TYPE       ORIN"
     expect "    CHIP       TEGRA234"
-    expect "    RAM        16GB"
+    expect "    RAM        16GiB"
     expect "    SERIAL     1424123456789"
     expect "    MODEL      NVIDIA Jetson Orin NX Engineering Reference Developer Kit Super"
-    expect "    DISK       mtdblock0   0.1GB mtd"
+    expect "    DISK       mtdblock0    64MiB mtd"
+    expect "    DISK       nvme0n1   476.9GiB nvme"
+    # metrics: MiB/GiB in the inventory as bytes
+    run 0 board metrics
+    expect '{"labels":{"disk":"mtdblock0","kind":"mtd","node":"node2"},"value":67108864}'
+    expect '{"labels":{"disk":"nvme0n1","kind":"nvme","node":"node2"},"value":512067475866}'
     run 0 node msd stop 2
     # BMCLI_ORIN_GADGET: that dir
     mock file /tmp/orin-test/rcmbootcmd.txt x
@@ -1239,7 +1244,7 @@ node power off all'
     export BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RK1_GADGET="$tmp/RK1.mass-storage-gadget64.bin"
     mock clear
     run 0 -v node msd 3
-    expect "node3: msd /dev/sde mmcblk0 63.9 GB, /dev/sdf sda 500.1 GB (rpiboot)"
+    expect "node3: msd /dev/sde mmcblk0 59.5 GiB, /dev/sdf sda 465.8 GiB (rpiboot)"
     expect "I: node3: usb to bmc, usb boot, power on"
     expect_not "usb mux"
     # only node 3's boot pin, rpiboot only on its hub port
@@ -1255,7 +1260,7 @@ node power off all'
     expect "USB: hub 2-1 to the BMC, node 1 on its USB-A port"
     mock clear
     run 0 -v node msd 1
-    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb)"
     expect "node1 usb to the hub"
     if mock log | grep -q "gpioset gpiochip0:192=0"; then ok; else current="msd v2.5: node 1 to the hub"; fail "$(mock log)"; fi
     # both in msd, each with its disks
@@ -1263,16 +1268,16 @@ node power off all'
     expect "USB: hub 2-1 to the BMC, node 1 on the hub"
     expect "node1 on       -      0    115200  4094 -         rockusb 1d6b:0104, 1 disk"
     expect "node3 on       -      0    115200  4094 -         rpiboot 0a5c:0104, 2 disks"
-    expect "node1 /dev/sda  mmcblk0    mmc  31.3 GB   1d6b:0104"
-    expect "node3 /dev/sdf  sda        sata 500.1 GB  0a5c:0104"
+    expect "node1 /dev/sda  mmcblk0    mmc  29.1 GiB   1d6b:0104"
+    expect "node3 /dev/sdf  sda        sata 465.8 GiB  0a5c:0104"
     run 0 node msd status 3
     expect "node3 /dev/sde  mmcblk0"
     expect_not "/dev/sda "
     # inventory of a node while another is in msd: no refusal
     run 0 node inventory refresh 3
-    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:63.9GB:mmc,sda:500.1GB:sata"
+    expect "node3: CM4 BCM2711, RAM 8GiB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:59.5GiB:mmc,sda:465.8GiB:sata"
     run 0 node msd 3
-    expect "node3: msd already, /dev/sde mmcblk0 63.9 GB, /dev/sdf sda 500.1 GB (rpiboot)"
+    expect "node3: msd already, /dev/sde mmcblk0 59.5 GiB, /dev/sdf sda 465.8 GiB (rpiboot)"
     run 0 node msd stop 1,3
     expect "node1: msd stopped (power off)"
     expect "node3: msd stopped (power off)"
@@ -1281,30 +1286,30 @@ node power off all'
     expect_not "disk"
     # several nodes in one call, one after the other
     run 0 node msd start 1,3
-    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
-    expect "node3: msd /dev/sde mmcblk0 63.9 GB, /dev/sdf sda 500.1 GB (rpiboot)"
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb)"
+    expect "node3: msd /dev/sde mmcblk0 59.5 GiB, /dev/sdf sda 465.8 GiB (rpiboot)"
     run 0 node msd stop all
     expect "node4: msd stopped"
     # rkdeveloptool loads one Rockusb device at a time: an RK1 on the
     # usbplug loader blocks the next one, the gadget does not
     mock module 4 rk1
     BMCLI_RK1_GADGET="" run 0 node msd 1
-    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb)"
     run 2 node msd 4
     expect "node4: 2 Rockusb devices, rkdeveloptool loads one at a time"
     expect "bmcli node msd stop 1"
     # node 4 is left on in maskrom: inventory of node 1 (in msd, usbplug)
     # does not run rci/rfi while it is a Rockusb device too
     BMCLI_RK1_GADGET="" run 0 node inventory refresh 1
-    expect "node1: RK1, disks mmcblk0:31.3GB"
+    expect "node1: RK1, disks mmcblk0:29.1GiB"
     expect "W: node1: not read, rkdeveloptool talks to one Rockusb device at a time, node4 too"
     run 0 node msd stop 4
     # the gadget leaves no Rockusb device behind: the next RK1 loads
     run 0 node msd stop 1
     run 0 node msd 4
-    expect "node4: msd /dev/sdg mmcblk0 31.3 GB (rockusb)"
+    expect "node4: msd /dev/sdg mmcblk0 29.1 GiB (rockusb)"
     BMCLI_RK1_GADGET="" run 0 node msd 1
-    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb)"
     run 0 node msd
     expect "node1 on       -      0    115200  4094 -         rockusb 2207:350b, 1 disk"
     expect "node4 on       -      0    115200  4094 -         rockusb 1d6b:0104, 1 disk"
@@ -1336,8 +1341,8 @@ node power off all'
     expect "node3 on       device 0    115200  4094 -         rpiboot 0a5c:0104, 2 disks"
     expect "node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000a1b2c3d4, config ACM+MSD;rev=d03141"
     expect "node1 off      device 0    115200  4094 -         -"
-    expect "node3 /dev/sda  mmcblk0    mmc  63.9 GB   0a5c:0104  -                    mmcblk0"
-    expect "node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  -                    sda"
+    expect "node3 /dev/sda  mmcblk0    mmc  59.5 GiB   0a5c:0104  -                    mmcblk0"
+    expect "node3 /dev/sdb  sda        sata 465.8 GiB  0a5c:0104  -                    sda"
     run 0 -v node
     expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 0 node msd status 3
@@ -1357,26 +1362,26 @@ node power off all'
     run 0 node msd status 1
     expect "node1 on       device 0    115200  4094 -         rockusb 2207:350b, 1 disk"
     expect "node1: USB 2207:350b, RockChip / USB-MSC, serial rockchip"
-    expect "node1 /dev/sda  mmcblk0    -    31.3 GB   2207:350b  -                    Rockusb device"
+    expect "node1 /dev/sda  mmcblk0    -    29.1 GiB   2207:350b  -                    Rockusb device"
     run 0 node msd stop 1
   fi
   #--- msd NODE: start; inventory
   if [ "$BMCLI_BOARD" = v2_4 ]; then
     fresh "$BMCLI_BOARD"
     run 0 -v node msd 1
-    expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb)"
     # msd start stores the inventory as inventory refresh does
-    expect "I: inventory node1: RK1 RK3588, disks mmcblk0:31.3GB"
+    expect "I: inventory node1: RK1 RK3588, disks mmcblk0:29.1GiB"
     expect_file "$BMCLI_STATE_CACHE" "node1_type=RK1"
-    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
-    expect_file "$BMCLI_STATE_CACHE" "node1_disks=mmcblk0:31.3GB"
+    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MiB"'
+    expect_file "$BMCLI_STATE_CACHE" "node1_disks=mmcblk0:29.1GiB"
     # already in msd: no rkdeveloptool again (it unbinds the disk), chip
     # and flash kept
     mock clear
     run 0 node msd 1
     expect "node1: msd already"
     expect_changes 0
-    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
+    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MiB"'
     run 0 node msd stop 1
     # the CM4 with the legacy msd firmware: type only, its warning shown
     run 0 node msd 3
@@ -1390,15 +1395,15 @@ node power off all'
     run 0 node power off 1
     mock clear
     run 0 -v node inventory refresh 1
-    expect "node1: RK1 RK3588, disks mmcblk0:31.3GB"
-    expect "I: node1: eMMC SAMSUNG 29820 MB"
+    expect "node1: RK1 RK3588, disks mmcblk0:29.1GiB"
+    expect "I: node1: eMMC SAMSUNG 29820 MiB"
     if mock log | tr '\n' ' ' | grep -q "rockusb/unbind 2-1:1.0 .*rkdeveloptool rci .*rkdeveloptool rfi .*rockusb/bind 2-1:1.0"; then ok; else
       current="inventory: rkdeveloptool with the driver unbound"; fail "$(mock log | tr '\n' ' ')"; fi
     run 0 -v node 1
     expect "node1 off      off   0  "
     expect_not "msd"
     expect_file "$BMCLI_STATE_CACHE" "node1_type=RK1"
-    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
+    expect_file "$BMCLI_STATE_CACHE" 'node1_flash="eMMC SAMSUNG 29820 MiB"'
     # progress: "N: ..." the changes, "I: ..." the waits, as it goes, on a
     # terminal (here forced); not when stdout is no terminal
     expect_not "I: node1: off, booting it into msd"
@@ -1415,7 +1420,7 @@ node power off all'
     expect "N: power: node1 on -> off (rail off, en=0)"
     expect "N: usb: node1 out of msd, boot pin released"
     expect_not "up to"
-    expect "node1: RK1 RK3588, disks mmcblk0:31.3GB"
+    expect "node1: RK1 RK3588, disks mmcblk0:29.1GiB"
     # msd start and stop: the same lines
     BMCLI_PROGRESS=1 run 0 node msd start 1
     expect "N: usb: node1 to the BMC, boot pin set"
@@ -1514,7 +1519,7 @@ node power off all'
     : > "$tmp/msg64.bin"
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node msd 3
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
-    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:63.9GB:mmc,sda:500.1GB:sata"
+    expect "node3: CM4 BCM2711, RAM 8GiB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks mmcblk0:59.5GiB:mmc,sda:465.8GiB:sata"
     run 0 -v node 3
     expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 2 node inventory refresh 1
@@ -1523,11 +1528,11 @@ node power off all'
     mock sata 3 0
     # inventory: status, the table of all nodes; -v changes nothing
     run 0 node inventory
-    expect "NODE  TYPE   RAM    DISK     KIND SIZE     COLLECTED"
-    expect "node1 RK1    -      mmcblk0  -    31.3GB   20"
-    expect "node3 CM4    8GB    mmcblk0  mmc  63.9GB   20"
-    expect "node3 -      -      sda      sata 500.1GB  -"
-    expect "node2 -      -      -        -    -        -"
+    expect "NODE  TYPE   RAM    DISK      KIND SIZE      COLLECTED"
+    expect "node1 RK1    -      mmcblk0   -    29.1GiB   20"
+    expect "node3 CM4    8GiB   mmcblk0   mmc  59.5GiB   20"
+    expect "node3 -      -      sda       sata 465.8GiB  -"
+    expect "node2 -      -      -         -    -         -"
     expect_not "CHIP"
     expect_file "$BMCLI_STATE_CACHE" "node3_mac=e4:5f:01:a1:b2:c3"
     run 0 -v node inventory
@@ -1535,7 +1540,7 @@ node power off all'
     expect_not "I: node"
     for a in status list st l; do
       run 0 node inventory $a 3
-      expect "node3 CM4    8GB"
+      expect "node3 CM4    8GiB"
       expect_not "node1"
     done
     # inventory NODES: show, no refresh
@@ -1556,20 +1561,20 @@ node power off all'
     expect "    TYPE       CM4"
     expect "    CHIP       BCM2711"
     expect "    MODEL      Raspberry Pi Compute Module 4 Rev 1.1"
-    expect "    RAM        8GB"
+    expect "    RAM        8GiB"
     expect "    SERIAL     10000000a1b2c3d4"
     expect "    MAC        e4:5f:01:a1:b2:c3"
     expect "    FLASH      -"
-    expect "    DISK       mmcblk0   63.9GB mmc"
-    expect "    DISK       sda      500.1GB sata"
+    expect "    DISK       mmcblk0   59.5GiB mmc"
+    expect "    DISK       sda      465.8GiB sata"
     # shortest device name first
     current="inventory show: disks by name length"
     if [ "$(grep DISK "$tmp/out" | awk '{ print $2 }' | tr '\n' ' ')" = "sda mmcblk0 " ]; then ok; else fail "order"; fi
     expect_not "COLLECTED"
     expect_not "node1"
     run 0 node inventory sh 1
-    expect "    FLASH      eMMC SAMSUNG 29820 MB"
-    expect "    DISK       mmcblk0  31.3GB -"
+    expect "    FLASH      eMMC SAMSUNG 29820 MiB"
+    expect "    DISK       mmcblk0  29.1GiB -"
     # several nodes: a block each; a node without one only warned
     run 0 node inventory show 1-3
     expect "node1:"
@@ -1582,10 +1587,10 @@ node power off all'
     expect "inventory show: give the nodes"
     # the status shows the known inventory, only of the nodes that have one
     run 0 node
-    expect "NODE  TYPE   RAM    DISK     KIND SIZE     COLLECTED"
-    expect "node1 RK1    -      mmcblk0  -    31.3GB   20"
-    expect "node3 CM4    8GB    mmcblk0  mmc  63.9GB   20"
-    expect "node3 -      -      sda      sata 500.1GB  -"
+    expect "NODE  TYPE   RAM    DISK      KIND SIZE      COLLECTED"
+    expect "node1 RK1    -      mmcblk0   -    29.1GiB   20"
+    expect "node3 CM4    8GiB   mmcblk0   mmc  59.5GiB   20"
+    expect "node3 -      -      sda       sata 465.8GiB  -"
     # CHIP, SERIAL and MAC only in inventory show
     expect_not "CHIP"
     expect_not "10000000a1b2c3d4"
@@ -1595,11 +1600,11 @@ node power off all'
     expect "node1 RK1    -"
     expect_not "node3 CM4"
     run 0 board
-    expect "node3 CM4    8GB"
-    expect "node3 -      -      sda      sata 500.1GB  -"
+    expect "node3 CM4    8GiB"
+    expect "node3 -      -      sda       sata 465.8GiB  -"
     # a disk gone: the new inventory has only the ones there
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
-    expect "disks mmcblk0:63.9GB:mmc"
+    expect "disks mmcblk0:59.5GiB:mmc"
     expect_not "sda"
     if grep -q "^node3_disks=.*sda" "$BMCLI_STATE_CACHE"; then current="inventory: disk gone"; fail "sda kept"; else ok; fi
     # the module gone: its stale inventory removed
@@ -1626,22 +1631,22 @@ node power off all'
     if [ -n "$t" ] && [ "$t" -lt 5000 ]; then ok; else current="msd: no disk, no wait"; fail "took ${t}ms"; fi
     run 0 node msd stop 3
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory up 3
-    expect "node3: CM4 BCM2711, RAM 8GB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks -"
+    expect "node3: CM4 BCM2711, RAM 8GiB, serial 10000000a1b2c3d4, MAC e4:5f:01:a1:b2:c3, disks -"
     expect_file "$BMCLI_STATE_CACHE" "node3_type=CM4"
     if grep -q "^node3_disks" "$BMCLI_STATE_CACHE"; then current="inventory: no disk"; fail "node3_disks set"; else ok; fi
     run 0 node 3
-    expect "node3 CM4    8GB    -        -    -        20"
+    expect "node3 CM4    8GiB   -         -    -         20"
     mock emmc 3 1
     # the legacy msd firmware: type only
     BMCLI_CM4_MSG64="" run 0 node inventory refresh 3
-    expect "node3: CM4, disks mmcblk0:63.9GB"
+    expect "node3: CM4, disks mmcblk0:59.5GiB"
     expect "W: node3: legacy msd firmware"
     expect_file "$BMCLI_STATE_CACHE" "node3_type=CM4"
     if grep -q node3_serial "$BMCLI_STATE_CACHE"; then current="inventory: old keys replaced"; fail "node3_serial kept"; else ok; fi
     # board save keeps the inventory, restore ignores it
     run 0 board save
     expect_file "$BMCLI_STATE" "node1_type=RK1"
-    expect_file "$BMCLI_STATE" 'node1_flash="eMMC SAMSUNG 29820 MB"'
+    expect_file "$BMCLI_STATE" 'node1_flash="eMMC SAMSUNG 29820 MiB"'
     run 0 board restore
     expect_power 1 off
     # RK1 with its storage gadget: from its USB strings, as the CM4
@@ -1649,13 +1654,13 @@ node power off all'
     mock sata 1 1
     mock clear
     BMCLI_RK1_GADGET="$tmp/RK1.mass-storage-gadget64.bin" run 0 -v node inventory refresh 1
-    expect "node1: RK1 RK3588, RAM 16GB, serial 8f3c2a1b5d6e7f80, disks mmcblk0:31.3GB:mmc,nvme0n1:2000.4GB"
+    expect "node1: RK1 RK3588, RAM 16GiB, serial 8f3c2a1b5d6e7f80, disks mmcblk0:29.1GiB:mmc,nvme0n1:1863.0GiB"
     expect "I: node1: Turing Machines RK1, RK3588"
     if mock log | grep -q "rkdeveloptool db $tmp/RK1.mass-storage-gadget64.bin"; then ok; else
       current="inventory: RK1 gadget loaded"; fail "$(mock log | grep rkdeveloptool)"; fi
     if mock log | grep -q "rkdeveloptool rci\|rockusb/unbind"; then current="inventory: RK1 gadget, no rci"; fail "rci"; else ok; fi
     expect_file "$BMCLI_STATE_CACHE" "node1_serial=8f3c2a1b5d6e7f80"
-    expect_file "$BMCLI_STATE_CACHE" "node1_ram=16GB"
+    expect_file "$BMCLI_STATE_CACHE" "node1_ram=16GiB"
     # an empty mac= (or a gadget without it): no MAC
     if grep -q node1_mac "$BMCLI_STATE_CACHE"; then current="inventory: empty mac="; fail "node1_mac set"; else ok; fi
     # removed: gone, or "node1_flash=" while the persistent file still has it
@@ -1666,7 +1671,7 @@ node power off all'
     mock clear
     BMCLI_RK1_GADGET="$tmp/RK1.mass-storage-gadget64.bin" run 0 -t -v node msd 1
     expect "RK1 storage gadget loaded"
-    expect "node1: msd /dev/sda mmcblk0 31.3 GB, /dev/sdb nvme0n1"
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB, /dev/sdb nvme0n1"
     # the node was off: no settle; both disks of its two storage interfaces
     # (the ACM one is none): no disk_settle_ms either
     t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out" | head -1)"
@@ -1755,7 +1760,7 @@ node power off all'
   expect_not "off again"
   run 0 node
   expect "/dev/node1/mmcblk0"
-  expect_file "$BMCLI_STATE_CACHE" "node1_disks=mmcblk0:31.3GB"
+  expect_file "$BMCLI_STATE_CACHE" "node1_disks=mmcblk0:29.1GiB"
   run 2 node flash image RK1/nosuch.img dev mmcblk0 1
   expect "flash: no image 'RK1/nosuch.img' (there: RK1/armbian.img.xz, RK1/sub/raw.img, CM4/armbian.img.xz)"
   run 2 node flash image CM4/armbian.img.xz dev mmcblk0 1
@@ -1805,11 +1810,11 @@ node power off all'
   mock file /mmc/RK1/armbian.img.xz "$(printf '%0100000d' 0)"
   mock file /mock/spawn_ms 3000
   BMCLI_PROGRESS=1 run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
-  expect "node1 [------------------------]   0% 0.0 MB written, - now, - avg, ETA -"
-  expect "node1 [########----------------]  33% 0.1 MB written, 0.1 MB/s now, 0.1 MB/s avg, ETA 0:02"
-  expect "node1 [########################] 100% 0.2 MB written, 0.1 MB/s now, 0.1 MB/s avg, took 0:03"
+  expect "node1 [------------------------]   0% 0.0 MiB written, - now, - avg, ETA -"
+  expect "node1 [########----------------]  33% 0.1 MiB written, 0.1 MiB/s now, 0.1 MiB/s avg, ETA 0:02"
+  expect "node1 [########################] 100% 0.2 MiB written, 0.1 MiB/s now, 0.1 MiB/s avg, took 0:03"
   expect "node1: RK1/armbian.img.xz written to /dev/node1/mmcblk0"
-  expect "N: flash: node1 /dev/node1/mmcblk0 written, 3.0 seconds, 0.2 MB, 0.1 MB/s"
+  expect "N: flash: node1 /dev/node1/mmcblk0 written, 3.0 seconds, 0.2 MiB, 0.1 MiB/s"
   BMCLI_PROGRESS=0 run 0 node flash image RK1/armbian.img.xz dev mmcblk0 1
   expect_not "ETA"
   mock file /mock/spawn_ms ""
@@ -2529,13 +2534,22 @@ for f in /mmc/RK1/armbian.img.xz /mmc/RK1/sub/raw.img /mmc/CM4/armbian.img.xz /m
   mock file "$f" ""
 done
 mkdir -p "$(dirname "$BMCLI_STATE_CACHE")"
-printf 'node1_disks=mmcblk0:31.3GB:mmc,nvme0n1:1000.2GB:nvme\nnode3_disks=mmcblk0:63.9GB:mmc,sda:500.1GB:sata\n' \
+printf 'node1_disks=mmcblk0:29.1GiB:mmc,nvme0n1:931.5GiB:nvme\nnode3_disks=mmcblk0:59.5GiB:mmc,sda:465.8GiB:sata\n' \
   > "$BMCLI_STATE_CACHE"
 complete "mmcblk0 nvme0n1 sda " bmcli node erase dev
 complete "mmcblk0 nvme0n1 sda " bmcli node flash image RK1/x.img dev
 complete "mmcblk0 sda " bmcli node erase 3 dev
 complete "mmcblk0 nvme0n1 " bmcli node flash 1 image RK1/x.img dev
 complete "" bmcli node erase 2 dev
+# metrics: inventory sizes in bytes; base 1024 (GiB, MiB), an older state's
+# GB/MB base 1000, RAM always base 1024
+printf 'node1_disks=mtdblock0:64MiB:mtd\nnode1_ram=16GiB\nnode3_disks=mmcblk0:63.9GB:mmc\nnode3_ram=8GB\n' \
+  > "$BMCLI_STATE_CACHE"
+run 0 board metrics
+expect '{"labels":{"disk":"mtdblock0","kind":"mtd","node":"node1"},"value":67108864}'
+expect '{"labels":{"disk":"mmcblk0","kind":"mmc","node":"node3"},"value":63900000000}'
+expect '{"labels":{"node":"node1"},"value":17179869184}'
+expect '{"labels":{"node":"node3"},"value":8589934592}'
 rm -f "$BMCLI_STATE_CACHE"
 mock file /mmc/RK1/netgrub.usbboot.bin x
 mock file /mmc/RK1/storage-gadget.usbboot.bin x
@@ -2617,7 +2631,7 @@ else
 fi
 echo "node2 off      device 0    115200  -"
 [ -n "\$MSD_DEV" ] && echo "" && echo "node1: USB 2207:350b, RockChip / USB-MSC, serial rockchip" && \
-  echo "node1 \$MSD_DEV  mmcblk0    31.3 GB   2207:350b  -                    Rockusb device"
+  echo "node1 \$MSD_DEV  mmcblk0    29.1 GiB   2207:350b  -                    Rockusb device"
 EOS
 chmod +x "$md/bmcli"
 hook() {
@@ -3179,7 +3193,7 @@ ln -sf "$helpers/msd" "$tmp/helpers/msd"
 export BMCLI_BOARD=v2_4
 fresh v2_4
 helper 0 msd 1
-expect "node1: msd /dev/sda mmcblk0 31.3 GB (rockusb)"
+expect "node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb)"
 helper 0 msd
 expect "node1: USB 2207:350b"
 helper 2 msd 3

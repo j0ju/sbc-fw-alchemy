@@ -220,7 +220,7 @@ is the selection, the CLI renders only those.
 ```json
 {"ok": true, "log": [], "result": {
   "nodes": [1, 3],
-  "inventory": {"3": {"type": "CM4", "disks": "mmcblk0:63.9GB", "inventory": "2026-12-10T16:24:46Z"}},
+  "inventory": {"3": {"type": "CM4", "disks": "mmcblk0:59.5GiB", "inventory": "2026-12-10T16:24:46Z"}},
   "status": {
     "board": "v2_4",
     "power_led": "0",
@@ -322,7 +322,7 @@ in msd (422, 409). v2.5: several, one after the other.
    "disk": {"dev": "/dev/sda", "name": "sda", "node_name": "mmcblk0", "id": "0a5c:0001",
             "model": "0001", "size": 63864569856},
    "disks": [ ...the same... ],
-   "inventory": {"node": 3, "type": "CM4", "disks": "mmcblk0:63.9GB", "driver": "rpiboot",
+   "inventory": {"node": 3, "type": "CM4", "disks": "mmcblk0:59.5GiB", "driver": "rpiboot",
                  "id": "0a5c:0001", "inventory": "2026-12-10T16:24:46Z",
                  "usb": {"manufacturer": "Broadcom", "product": "Compute Module"},
                  "warning": "legacy msd firmware: no type, RAM and serial (...)"}}]}}
@@ -350,7 +350,7 @@ the selected nodes (all without `nodes`), never refreshed.
 ```json
 {"ok": true, "log": [], "result": {
   "nodes": [1, 2, 3, 4],
-  "inventory": {"3": {"type": "CM4", "disks": "mmcblk0:63.9GB", "inventory": "2026-12-10T16:24:46Z"}}}}
+  "inventory": {"3": {"type": "CM4", "disks": "mmcblk0:59.5GiB", "inventory": "2026-12-10T16:24:46Z"}}}}
 ```
 
 Per node (what the module told): `type` (`CM4`, `RK1`, ...), `chip`
@@ -367,7 +367,7 @@ board lock and seconds per node).
 ```json
 {"ok": true, "log": [ ... ],
  "result": {"nodes": [{"node": 3, "inventory": {"node": 3, "type": "CM4", "driver": "rpiboot",
-   "id": "0a5c:0001", "disks": "mmcblk0:63.9GB", "inventory": "2026-12-10T16:24:46Z",
+   "id": "0a5c:0001", "disks": "mmcblk0:59.5GiB", "inventory": "2026-12-10T16:24:46Z",
    "usb": {...}, "warning": "..."}}]}}
 ```
 
@@ -570,7 +570,7 @@ ports `port="nodeN",kind="node"`. A family without samples is left out.
 | `bmcd_node_usb_device`, `bmcd_node_msd` | node | bmcli only |
 | `bmcd_node_info` | node, type, model, chip, serial, mac, revision (inventory) | bmcli only |
 | `bmcd_node_ram_bytes` | node | bmcli only |
-| `bmcd_node_disk_bytes` | node, disk, kind (GB as 1e9 bytes, 0.1 GB steps) | bmcli only |
+| `bmcd_node_disk_bytes` | node, disk, kind (bytes; from the inventory: 0.1 GiB steps, below 0.9 GiB whole MiB) | bmcli only |
 | `bmcd_node_inventory_timestamp_seconds` | node | bmcli only |
 | `bmcd_scrape_duration_seconds` | | bmcli only |
 

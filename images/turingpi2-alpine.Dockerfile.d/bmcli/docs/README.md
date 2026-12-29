@@ -130,7 +130,7 @@ N: usbboot: node3 kernel up, 18.4 seconds, 2 disks
 I: node3: reading the module (rpiboot)
 N: power: node3 on -> off (rail off, en=0)
 N: usb: node3 out of msd, boot pin released
-node3: CM4 BCM2711, RAM 8GB, ...
+node3: CM4 BCM2711, RAM 8GiB, ...
 ```
 
 `usbboot: ... up` is the time from power on until the disks are there:
@@ -390,11 +390,11 @@ bmcli: the code was not tested on hardware and was removed (12/2026, see
 
 ```
 # bmcli -t node msd 1
-node1: msd /dev/sda mmcblk0 31.3 GB (rockusb) 14920ms
+node1: msd /dev/sda mmcblk0 29.1 GiB (rockusb) 14920ms
 # bmcli node msd stop 1
 node1: msd stopped (power off)
 # bmcli node msd 3
-node3: msd /dev/sda mmcblk0 63.9 GB, /dev/sdb sda 500.1 GB (rpiboot)
+node3: msd /dev/sda mmcblk0 59.5 GiB, /dev/sdb sda 465.8 GiB (rpiboot)
 ```
 
 The storage of the node in msd is also linked as the node names it itself,
@@ -430,9 +430,9 @@ node3 on       device 0    rpiboot 0a5c:0104, 2 disks
 node4 off      device 0    -
 
 node3: USB 0a5c:0104, Raspberry Pi / CM4 storage gadget, serial 10000000…, config ACM+MSD;rev=d03141;mem=…;mac=…;model=…
-NODE  DEV       NAME       BUS  SIZE      USB ID     LINK                 MODEL
-node3 /dev/sda  mmcblk0    mmc  63.9 GB   0a5c:0104  /dev/node3/mmcblk0   mmcblk0
-node3 /dev/sdb  sda        sata 500.1 GB  0a5c:0104  /dev/node3/sda       sda
+NODE  DEV       NAME       BUS  SIZE       USB ID     LINK                 MODEL
+node3 /dev/sda  mmcblk0    mmc  59.5 GiB   0a5c:0104  /dev/node3/mmcblk0   mmcblk0
+node3 /dev/sdb  sda        sata 465.8 GiB  0a5c:0104  /dev/node3/sda       sda
 ```
 
 * `BUS` the bus of the disk on the node: `mmc` (eMMC, SD card), `sata`,
@@ -571,8 +571,8 @@ stop`), also after a failure once it was switched; with `-k`
   image read (its position in the file, compressed or not), the bytes
   written to the disk (`/sys/block/sdX/stat`), the throughput of the last
   seconds and on average, the time left, at the end the time it took:
-  `node1 [########----------------]  33% 1.20 GB written, 35.1 MB/s now,
-  33.8 MB/s avg, ETA 1:12`. Ctrl-C stops the write.
+  `node1 [########----------------]  33% 1.12 GiB written, 33.5 MiB/s now,
+  32.2 MiB/s avg, ETA 1:12`. Ctrl-C stops the write.
 * `erase dev DEV NODES`: `wipefs -af` on each partition of the disk, then
   on the disk, then 16 KiB of zeroes at its start and its end (MBR, GPT and
   its backup, the signatures wipefs knows), `partx -u` (failing that
@@ -619,10 +619,10 @@ the parts of the `disks` key (KIND is the bus, `-` if not known):
 
 ```
 # bmcli node inventory
-NODE  TYPE   RAM    DISK     KIND SIZE     COLLECTED
-node1 RK1    32GB   mmcblk0  mmc  31.3GB   2026-12-03T15:20:36Z
-node3 CM4    8GB    mmcblk0  mmc  63.9GB   2026-12-03T14:33:56Z
-node3 -      -      sda      sata 500.1GB  -
+NODE  TYPE   RAM    DISK      KIND SIZE      COLLECTED
+node1 RK1    32GiB  mmcblk0   mmc  29.1GiB   2026-12-03T15:20:36Z
+node3 CM4    8GiB   mmcblk0   mmc  59.5GiB   2026-12-03T14:33:56Z
+node3 -      -      sda       sata 465.8GiB  -
 ```
 
 `bmcli node inventory show NODES` (or `inventory NODES`) shows all keys of
@@ -636,23 +636,23 @@ node3:         # -- updated last: 2026-12-03T14:33:56Z --
     CHIP       BCM2711
     MODEL      Raspberry Pi Compute Module 4 Rev 1.1
     REVISION   d03141
-    RAM        8GB
+    RAM        8GiB
     SERIAL     10000000a1b2c3d4
     MAC        e4:5f:01:a1:b2:c3
     FLASH      -
-    DISK       sda      500.1GB sata
-    DISK       mmcblk0   63.9GB mmc
+    DISK       sda      465.8GiB sata
+    DISK       mmcblk0   59.5GiB mmc
 ```
 
 | key | CM4 (storage gadget) | RK1 (storage gadget) | RK1 (usbplug) |
 |---|---|---|---|
 | `type`, `chip` | revision code from the gadget's USB configuration string | `soc=` of the configuration string (`rk3588` = RK1) | `rkdeveloptool rci` (`38 38 35 33` = RK3588 = RK1) |
-| `ram` | revision code | `mem=` (MemTotal), rounded up to a power of two | not available over USB |
+| `ram` | revision code (MiB/GiB, base 1024) | `mem=` (MemTotal), rounded up to a power of two | not available over USB |
 | `serial` | the gadget's USB serial (device tree `serial-number`) | same (set by U-Boot from the OTP) | not available (USB serial is `rockchip`) |
 | `mac` | `mac=` of the configuration string: `local-mac-address` of the device tree's `ethernet0` (set by the firmware from the OTP) | same (set by U-Boot, locally administered); both the MAC the node's own OS uses (tested: CM4 DHCP lease, RK1 learned by the switch) | not available |
 | `model`, `revision` | `/proc/cpuinfo` of the gadget | `model=` (device tree), - | - |
-| `flash` | - | - | `rkdeveloptool rfi` (eg. `eMMC SAMSUNG 29820 MB`) |
-| `disks` | `<name>:<size>:<bus>` of every disk; bus `mmc`, `sata`, `nvme`, `usb` or `mtd`, from the inquiry revision of the gadget's disk (the disk's sysfs path on the node; an older gadget has `msd` there: no bus) | same | `<name>:<size>` |
+| `flash` | - | - | `rkdeveloptool rfi` (eg. `eMMC SAMSUNG 29820 MiB`) |
+| `disks` | `<name>:<size>:<bus>` of every disk (size base 1024: GiB with one decimal, below 0.9 GiB whole MiB; an older state has GB/MB, base 1000); bus `mmc`, `sata`, `nvme`, `usb` or `mtd`, from the inquiry revision of the gadget's disk (the disk's sysfs path on the node; an older gadget has `msd` there: no bus) | same | `<name>:<size>` |
 | `inventory` | UTC time of collection | same | same |
 
 With the usbplug loader `rkdeveloptool` only works while the `rockusb`

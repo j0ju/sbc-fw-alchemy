@@ -65,7 +65,7 @@
 -- bmcd_node_usb_device{node}, bmcd_node_msd{node}     0/1
 -- bmcd_node_info{node,type,model,chip,serial,mac,revision}  1 (inventory)
 -- bmcd_node_ram_bytes{node}                           (inventory, binary units)
--- bmcd_node_disk_bytes{node,disk,kind}                (inventory, 1 GB = 1e9)
+-- bmcd_node_disk_bytes{node,disk,kind}                (inventory, GiB/MiB; GB = 1e9, MB = 1e6 of older states)
 -- bmcd_node_inventory_timestamp_seconds{node}
 -- bmcd_switch_port_{rx,tx}_{packets,dropped}_total{port,kind}
 -- bmcd_switch_port_{rx,tx}_octets_total{port,kind}    (the switch's MIB ifInOctets,
@@ -150,9 +150,13 @@ end
 -- the image version: written by lib/img-mangler/gen-sqfs.sh
 M.BUILD_META = "/boot/build.meta"
 
-local UNITS = { KB = 2 ^ 10, MB = 2 ^ 20, GB = 2 ^ 30, TB = 2 ^ 40 }
+-- RAM: base 1024, IEC units (KB, MB, GB, TB of older states: the same)
+local UNITS = { KB = 2 ^ 10, MB = 2 ^ 20, GB = 2 ^ 30, TB = 2 ^ 40,
+  KiB = 2 ^ 10, MiB = 2 ^ 20, GiB = 2 ^ 30, TiB = 2 ^ 40 }
+-- disks: IEC units base 1024; GB, MB of older states decimal
+local DISK_UNITS = { GiB = 2 ^ 30, MiB = 2 ^ 20, TiB = 2 ^ 40, GB = 1e9, MB = 1e6 }
 local function ram_bytes(s)
-  local n, u = tostring(s or ""):match("^([%d.]+)%s*([KMGT]B)$")
+  local n, u = tostring(s or ""):match("^([%d.]+)%s*([KMGT]i?B)$")
   return n and math.floor(tonumber(n) * UNITS[u]) or nil
 end
 
@@ -366,7 +370,7 @@ local function build(ctx)
   local inv = ctx.ops:inventory_list()
   m.family("bmcd_node_info", "gauge", "What is in the slot, as the last inventory refresh found it.")
   m.family("bmcd_node_ram_bytes", "gauge", "Node RAM (inventory).")
-  m.family("bmcd_node_disk_bytes", "gauge", "Node disk size (inventory; GB as 1e9 bytes, 0.1 GB steps).")
+  m.family("bmcd_node_disk_bytes", "gauge", "Node disk size (inventory: 0.1 GiB steps, below 0.9 GiB whole MiB).")
   m.family("bmcd_node_inventory_timestamp_seconds", "gauge", "When the inventory of the node was collected.")
   for n = 1, p.nodes do
     local x = inv[n]
@@ -378,10 +382,11 @@ local function build(ctx)
       m.sample("bmcd_node_ram_bytes", { node = node(n) }, { "node" }, ram_bytes(x.ram))
       for d in (x.disks or ""):gmatch("[^,]+") do
         local name, size, kind = d:match("^([^:]*):?([^:]*):?([^:]*)")
-        local gb = tonumber((size or ""):match("^([%d.]+)GB$") or "")
-        if gb then
+        local num, unit = (size or ""):match("^([%d.]+)(%a+)$")
+        local v = tonumber(num or "")
+        if v and DISK_UNITS[unit] then
           m.sample("bmcd_node_disk_bytes", { node = node(n), disk = name, kind = kind ~= "" and kind or nil },
-            { "node", "disk", "kind" }, math.floor(gb * 1e9 + 0.5))
+            { "node", "disk", "kind" }, math.floor(v * DISK_UNITS[unit] + 0.5))
         end
       end
       m.sample("bmcd_node_inventory_timestamp_seconds", { node = node(n) }, { "node" }, iso_time(x.inventory))
