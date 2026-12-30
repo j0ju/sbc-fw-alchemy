@@ -1524,6 +1524,15 @@ node power off all'
     expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 2 node inventory refresh 1
     expect "node3 is in msd; Turing Pi 2 (v2.4) routes one node at a time"
+    # a node's USB serial with newlines: one state value, no lines of its
+    # own (security audit run-2: it set other nodes' power, uplink VLANs)
+    mock file /sys/bus/usb/devices/2-1/serial "$(printf 'x\nnode1_power=on\nzz=y')"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
+    expect_file "$BMCLI_STATE_CACHE" 'node3_serial="x_node1_power=on_zz=y"'
+    current="state: no line from a node's string"
+    if grep -q '^node1_power=on$\|^zz=' "$BMCLI_STATE_CACHE"; then fail "$(cat "$BMCLI_STATE_CACHE")"; else ok; fi
+    mock file /sys/bus/usb/devices/2-1/serial 10000000a1b2c3d4
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
     run 0 node msd stop 3
     mock sata 3 0
     # inventory: status, the table of all nodes; -v changes nothing
