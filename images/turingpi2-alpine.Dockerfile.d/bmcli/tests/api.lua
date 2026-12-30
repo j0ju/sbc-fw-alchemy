@@ -619,6 +619,27 @@ do
   check(cpu < 1, string.format("16 KiB header parsed in linear time (%.3f s CPU)", cpu))
 end
 
+-- the request head: read in linear time when the peer sends it in tiny
+-- pieces (buf .. chunk and a find on all of buf per recv: 3 s CPU for 16 KiB
+-- in 1-byte records; security audit run-2). A fake connection gives 1 byte
+-- per recv; a blank line split over two recvs is still found.
+do
+  local function conn(data)
+    local i = 0
+    return { recv = function(_, _) i = i + 1; if i > #data then return "" end return data:sub(i, i) end }
+  end
+  local head = "GET /api/v1 HTTP/1.1\r\nX: " .. string.rep("a", 16300) .. "\r\n\r\n"
+  local t0 = os.clock()
+  local req = http.read_request(conn(head), { timeout_ms = 20000 })
+  local cpu = os.clock() - t0
+  check(req and req.headers.x == string.rep("a", 16300), "1-byte recvs: the head is read")
+  check(cpu < 0.5, string.format("1-byte recvs: 16 KiB head in linear time (%.3f s CPU)", cpu))
+  req = http.read_request(conn("POST /x HTTP/1.1\nContent-Length: 3\n\nabcdef"), { timeout_ms = 5000 })
+  check(req and req.body == "abc" and req.path == "/x", "1-byte recvs: LF only head, body by Content-Length")
+  local st = select(2, http.read_request(conn("GET / HTTP/1.1\r\nX: " .. string.rep("a", 17000)), { timeout_ms = 5000 }))
+  check(st == 431, "1-byte recvs: a head over 16 KiB gets 431")
+end
+
 -- the request path: trailing slashes stripped in linear time, before auth
 -- ("/" x 16300 .. "x" took 1.4 s CPU; security audit run-2)
 do
