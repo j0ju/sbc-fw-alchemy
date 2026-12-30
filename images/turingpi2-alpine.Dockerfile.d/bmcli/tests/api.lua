@@ -619,6 +619,18 @@ do
   check(cpu < 1, string.format("16 KiB header parsed in linear time (%.3f s CPU)", cpu))
 end
 
+-- the request path: trailing slashes stripped in linear time, before auth
+-- ("/" x 16300 .. "x" took 1.4 s CPU; security audit run-2)
+do
+  local t0 = os.clock()
+  local st = call("GET", string.rep("/", 16300) .. "x")
+  local cpu = os.clock() - t0
+  check(st == 404 or st == 401, "16 KiB slash path: answered (" .. tostring(st) .. ")")
+  check(cpu < 0.5, string.format("16 KiB slash path in linear time (%.3f s CPU)", cpu))
+  st = call("GET", "/api/v1/node///")
+  check(st == 200, "trailing slashes still stripped: GET /api/v1/node/// 200")
+end
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 

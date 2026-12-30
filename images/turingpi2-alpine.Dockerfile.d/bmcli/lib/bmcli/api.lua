@@ -284,7 +284,11 @@ function api.handle(req, env)
   if not cjson_ok then return 500, { ["content-type"] = "text/plain" }, "lua5.4-cjson is missing\n" end
   local sst, sh, sb = api.static(req, env.www)
   if sst then return sst, sh, sb end
-  local path = req.path:gsub("/+$", "")
+  -- no gsub("/+$"): unanchored, it backtracks, O(n^2) on "//...//x" before
+  -- auth (1.4 s CPU for 16 KiB; security audit run-2)
+  local e = #req.path
+  while e > 0 and req.path:byte(e) == 47 do e = e - 1 end
+  local path = req.path:sub(1, e)
   if env.auth then
     if path == "/api/v1/login" then
       if req.method ~= "POST" then return fail(405, "usage", "use POST") end
