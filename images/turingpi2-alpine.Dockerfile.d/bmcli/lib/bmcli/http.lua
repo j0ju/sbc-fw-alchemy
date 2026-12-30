@@ -84,13 +84,24 @@ local function now_ms()
 end
 M.now_ms = now_ms
 
--- sends all of s
-function M.send_all(fd, s)
+-- sends all of s, within timeout_ms (default 10000) on a plain fd: each
+-- send waits at most the time left (SO_SNDTIMEO), so a peer that stops
+-- reading cannot hold a request process (and its TCP slot) forever; it
+-- did on the plain listener (security audit run-2). A TLS connection
+-- bounds each send itself (tls.lua). returns true | nil, err ("timeout")
+function M.send_all(fd, s, timeout_ms)
   if type(fd) == "table" then return fd:send(s) end
+  local deadline = now_ms() + (timeout_ms or 10000)
   local i = 1
   while i <= #s do
-    local n, e = socket.send(fd, s:sub(i))
-    if not n then return nil, tostring(e) end
+    local left = deadline - now_ms()
+    if left <= 0 then return nil, "timeout" end
+    socket.setsockopt(fd, socket.SOL_SOCKET, socket.SO_SNDTIMEO, left // 1000, (left % 1000) * 1000)
+    local n, e, code = socket.send(fd, s:sub(i))
+    if not n then
+      if code == require("posix.errno").EAGAIN then return nil, "timeout" end
+      return nil, tostring(e)
+    end
     i = i + n
   end
   return true

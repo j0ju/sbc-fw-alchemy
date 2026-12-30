@@ -640,6 +640,20 @@ do
   check(st == 431, "1-byte recvs: a head over 16 KiB gets 431")
 end
 
+-- the answer is written within a deadline: a peer that stops reading does
+-- not hold the request process forever (security audit run-2: the plain
+-- listener's slots were held so)
+do
+  local a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+  local t0 = http.now_ms()
+  local ok, e = http.send_all(a, string.rep("x", 8 * 1024 * 1024), 500)
+  local dt = http.now_ms() - t0
+  unistd.close(a)
+  unistd.close(b)
+  check(not ok and e == "timeout", "send_all to a peer that does not read: timeout (" .. tostring(e) .. ")")
+  check(dt >= 400 and dt < 3000, "send_all: within its deadline (" .. dt .. " ms)")
+end
+
 -- the request path: trailing slashes stripped in linear time, before auth
 -- ("/" x 16300 .. "x" took 1.4 s CPU; security audit run-2)
 do
