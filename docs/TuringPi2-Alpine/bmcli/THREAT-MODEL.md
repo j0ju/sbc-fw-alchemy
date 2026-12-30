@@ -86,8 +86,8 @@ self-signed certificate after a warning (assumed).
   PAM are not available offline: such steps are read in the code and marked so.
 - V4 GUI findings show the API field, the `app.js` code that renders it, and why CSP `default-src 'self'` does
   not stop it (assumed).
-- V5 A denial of service counts when one peer within the per-address limits (`api_max_conn`, `api_max_fail`)
-  causes it (assumed).
+- V5 A denial of service counts when one peer within the per-address limits (`api_max_conn_host`,
+  `api_max_fail`) causes it (assumed). `api_max_conn` is global (corrected after audit run-2).
 
 ## Surfaces
 ### S1 TCP listener, TLS and HTTP parser
@@ -101,7 +101,8 @@ self-signed certificate after a warning (assumed).
   - I3 TLS contexts are server mode, protocol `tlsv1_3` only; certificate and key are read once in the server
     before any fork; the handshake runs in the request process within 5 s. Enforced: `lib/bmcli/tls.lua`
     `M.context`, `M.accept`; `lib/bmcli/api.lua` `api.run`.
-  - I4 TCP peers: at most `api_max_conn` (16) request processes; an address with `api_max_fail` (10) failed
+  - I4 TCP peers: at most `api_max_conn` (16) request processes, `api_max_conn_host` (4) of them from one
+    address (IPv6: one /64); an address with `api_max_fail` (10) failed
     logins in 60 s gets 429 (over TLS after the handshake); unix socket peers are exempt. Enforced:
     `lib/bmcli/api.lua` `api.serve`, `tls_connection`, `api.EXIT_AUTH_FAILED`.
   - I5 An internal error answers a generic 500 from the connection wrapper; the access log line uses the raw

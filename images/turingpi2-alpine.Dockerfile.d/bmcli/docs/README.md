@@ -983,7 +983,8 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     `image`, `metrics` = `/metrics`, `*` all; `/api/v1`, the route list, always), 403
     for the others.
 - Limits over TCP (the unix socket has none): at most `api_max_conn=`
-  (16) requests at once, more get 503 at once; an address with
+  (16) requests at once, and `api_max_conn_host=` (4) of them from one
+  address (IPv6: one /64), more get 503 at once (TLS: closed); an address with
   `api_max_fail=` (10) failed logins within 60 s gets 429 for the rest of
   that minute (`W: api: ADDR: 10 failed logins within 60s, refused for
   now`). Every failed login is a warning (`W: api: failed login from

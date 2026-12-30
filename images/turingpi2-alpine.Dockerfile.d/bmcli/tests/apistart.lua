@@ -191,6 +191,41 @@ log = read(errf)
 check(log:find("W: api: failed login from 127.0.0.1:%d+ as a token"), "limits: failed login warned")
 check(log:find("W: api: 127.0.0.1: 2 failed logins within 60s, refused for now", 1, true), "limits: lockout warned")
 
+-- TCP limits per address: one address (127.0.0.2) holds api_max_conn_host
+-- (2) idle connections, its third gets 503, another address (127.0.0.1)
+-- is still served (security audit run-2: one peer took all slots)
+do
+  check(api.host_key("192.0.2.7") == "192.0.2.7" and api.host_key("::ffff:192.0.2.7") == "192.0.2.7",
+    "host_key: IPv4, IPv4-mapped")
+  check(api.host_key("2001:db8:1:2:3:4:5:6") == "2001:db8:1:2::/64" and api.host_key("2001:db8::1") == "2001:db8:0:0::/64"
+    and api.host_key("2001:db8:0:0:ffff::9") == "2001:db8:0:0::/64" and api.host_key("::1") == "0:0:0:0::/64",
+    "host_key: IPv6 as its /64")
+  local hport = port + 4
+  pid, errf = start(string.format("nosync listen 127.0.0.1:%d", hport),
+    string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_CONN_HOST=2", tokens))
+  check(wait_for(function() return tcp(hport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+    "per address: server up")
+  local function from2()
+    local c = assert(socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0))
+    assert(socket.bind(c, { family = socket.AF_INET, addr = "127.0.0.2", port = 0 }))
+    assert(socket.connect(c, { family = socket.AF_INET, addr = "127.0.0.1", port = hport }))
+    return c
+  end
+  local i1, i2 = from2(), from2()
+  os.execute("sleep 0.3")
+  local c3 = from2()
+  local st3 = http.request(c3, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }, "", 5000)
+  unistd.close(c3)
+  check(st3 == 503, "per address: the third from 127.0.0.2: 503 (got " .. tostring(st3) .. ")")
+  check(tcp(hport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200,
+    "per address: 127.0.0.1 still served")
+  unistd.close(i1)
+  unistd.close(i2)
+  stop(pid)
+  rc, out = sh("BMCLI_API_MAX_CONN_HOST=0 lua5.4 " .. bmcli .. " api start nosync listen 127.0.0.1:" .. hport)
+  check(rc ~= 0 and out:find("api_max_conn_host=0", 1, true), "per address: api_max_conn_host checked")
+end
+
 -- tls: listeners (luasec; openssl and curl make the certificate and the
 -- requests); skipped without them
 local tspec = api.parse_listen("tls::8443")

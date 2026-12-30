@@ -512,6 +512,9 @@ api.EXIT_AUTH_FAILED = 3
 -- TCP limits: requests at once; failed logins per address and minute, then
 -- 429 for the rest of that minute (the local unix socket has none)
 api.MAX_CONN = 16
+-- of them from one address (IPv6: one /64) at most: one peer cannot take
+-- all (security audit run-2)
+api.MAX_CONN_HOST = 4
 api.MAX_FAIL = 10
 api.FAIL_WINDOW_S = 60
 
@@ -552,11 +555,32 @@ local function peer_host(addr)
   return addr and addr.addr and tostring(addr.addr) or "-"
 end
 
+-- the address a per-address limit counts: IPv4 (also IPv4-mapped IPv6) as
+-- it is, IPv6 as its /64 (a host has many of those)
+function api.host_key(host)
+  local v4 = host:match("^::[fF][fF][fF][fF]:(%d+%.%d+%.%d+%.%d+)$")
+  if v4 then return v4 end
+  if not host:find(":", 1, true) then return host end
+  local a, b = host:match("^(.-)::(.*)$")
+  local head = {}
+  for g in (a or host):gmatch("[^:]+") do head[#head + 1] = g end
+  if a then
+    local tail = 0
+    for _ in b:gmatch("[^:]+") do tail = tail + 1 end
+    for _ = 1, 8 - #head - tail do head[#head + 1] = "0" end
+    for g in b:gmatch("[^:]+") do head[#head + 1] = g end
+  end
+  local t = {}
+  for i = 1, 4 do t[i] = string.format("%x", tonumber(head[i] or "0", 16) or 0) end
+  return table.concat(t, ":") .. "::/64"
+end
+
 -- serves the listener fds until SIGTERM or SIGINT (returns true) or SIGUSR1
 -- (returns "reexec": the caller execs itself again). opts: handle(req) ->
 -- status, headers, body; log (bmcli.log logger: access lines at info);
 -- unix (paths to remove at the end); timeout_ms, max_body; on_ready();
--- max_conn, max_fail (TCP, default api.MAX_CONN, api.MAX_FAIL); tls (fd ->
+-- max_conn, max_conn_host, max_fail (TCP, default api.MAX_CONN,
+-- api.MAX_CONN_HOST, api.MAX_FAIL); tls (fd ->
 -- true: the tls: listeners), tls_ctx (tls.context)
 function api.serve(fds, opts)
   local poll = require("posix.poll")
@@ -570,7 +594,9 @@ function api.serve(fds, opts)
   local pfds = {}
   for _, fd in ipairs(fds) do pfds[fd] = { events = { IN = true } } end
   local max_conn, max_fail = opts.max_conn or api.MAX_CONN, opts.max_fail or api.MAX_FAIL
+  local max_host = opts.max_conn_host or api.MAX_CONN_HOST
   local children, tcp_children = {}, 0 -- pid -> host (nil for unix)
+  local per_host = {}                   -- api.host_key -> request processes
   local fails, warned = {}, {}          -- host -> { times }, host -> until
   local closing = {}                     -- refused: { fd, at }, closed 1 s later (64 at most)
   local function refused(fd)
@@ -597,6 +623,8 @@ function api.serve(fds, opts)
       local host = children[pid]
       if host then
         tcp_children = tcp_children - 1
+        local k = api.host_key(host)
+        per_host[k] = (per_host[k] or 1) > 1 and per_host[k] - 1 or nil
         if how == "exited" and code == api.EXIT_AUTH_FAILED then
           recent(host)
           fails[host] = fails[host] or {}
@@ -612,7 +640,8 @@ function api.serve(fds, opts)
           local host = addr and addr.family ~= socket.AF_UNIX and peer_host(addr) or nil
           local tls = opts.tls and opts.tls[fd]
           local locked = false
-          if cfd and host and tls and tcp_children >= max_conn then
+          local full = host and (tcp_children >= max_conn or (per_host[api.host_key(host)] or 0) >= max_host)
+          if cfd and full and tls then
             -- no answer without a handshake, none in the server: closed
             unistd.close(cfd)
             cfd = nil
@@ -630,7 +659,7 @@ function api.serve(fds, opts)
               refused(cfd)
               cfd = nil
             end
-          elseif cfd and host and tcp_children >= max_conn then
+          elseif cfd and full then
             refuse_now(cfd, 503, "too many requests at once, try again")
             refused(cfd)
             cfd = nil
@@ -657,7 +686,11 @@ function api.serve(fds, opts)
               opts.log:err("fork failed")
             else
               children[pid] = host or false
-              if host then tcp_children = tcp_children + 1 end
+              if host then
+                tcp_children = tcp_children + 1
+                local k = api.host_key(host)
+                per_host[k] = (per_host[k] or 0) + 1
+              end
             end
           end
         end
@@ -718,7 +751,7 @@ function api.run(o)
   end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
   local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
-    on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail, tls = tls, tls_ctx = tls_ctx })
+    on_ready = o.on_ready, max_conn = o.max_conn, max_conn_host = o.max_conn_host, max_fail = o.max_fail, tls = tls, tls_ctx = tls_ctx })
   if A and A.remove_local_token then A:remove_local_token() end
   if r == "reexec" then
     o.log:notice("api: SIGUSR1, executing itself again")
