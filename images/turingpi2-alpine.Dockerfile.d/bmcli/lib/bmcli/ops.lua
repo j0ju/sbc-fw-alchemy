@@ -1684,10 +1684,14 @@ function ops:rockusb_info(drv, usbdev)
 end
 
 -- RAM size from MemTotal (kB): the power of two in GiB above it (the
--- kernel keeps some), below 1 GiB in MiB
+-- kernel keeps some), below 1 GiB in MiB; nil unless digits up to 2^40 kB:
+-- the value is the node's (its gadget's configuration string), and
+-- "mem=1e30" wrapped gb to 0 below, an endless loop under the board lock
+-- (security audit run-2)
 function ops.ram_of_kb(kb)
-  kb = tonumber(kb or "")
-  if not kb or kb <= 0 then return nil end
+  kb = tostring(kb or "")
+  kb = kb:find("^%d+$") and #kb <= 13 and tonumber(kb) or nil
+  if not kb or kb <= 0 or kb > (1 << 40) then return nil end
   local mb = kb / 1024
   if mb < 1024 then return string.format("%dMiB", math.floor(mb)) end
   local gb = 1

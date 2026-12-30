@@ -1524,6 +1524,15 @@ node power off all'
     expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 2 node inventory refresh 1
     expect "node3 is in msd; Turing Pi 2 (v2.4) routes one node at a time"
+    # mem= from the gadget: digits only, bounded (security audit run-2:
+    # "mem=1e30" looped forever under the board lock)
+    current="ram_of_kb: bounded"
+    if LIB="$tests_dir/../lib" timeout 10 "$LUA" -e 'package.path = os.getenv("LIB") .. "/?.lua;" .. package.path
+      local r = require("bmcli.ops").ram_of_kb
+      assert(r("7998084") == "8GiB" and r(16063212) == "16GiB" and r("512000") == "500MiB")
+      for _, v in ipairs({ "1e30", "4.8e21", "1e400", "99999999999999999999999", "4.5", "-5", "0x10", "" }) do
+        assert(r(v) == nil, v)
+      end' > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
     # a node's USB serial with newlines: one state value, no lines of its
     # own (security audit run-2: it set other nodes' power, uplink VLANs)
     mock file /sys/bus/usb/devices/2-1/serial "$(printf 'x\nnode1_power=on\nzz=y')"
