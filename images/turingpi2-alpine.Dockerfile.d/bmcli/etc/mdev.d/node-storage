@@ -95,6 +95,12 @@ case "$ACTION" in
     [ -n "$name" ] || exit 0
     [ "$name" != "*" ] || name="$(inquiry_name "$disk")"
     [ -n "$name" ] || { log "$MDEV ($id): no name in the inquiry string, not linked"; exit 0; }
+    # the node chooses the inquiry string: ".", ".." (or any leading dot or
+    # dash) would name a directory or an option, not a link of its own
+    # (security audit run-2: ".." replaced the BMC's /dev/sdX)
+    case "$name" in
+      [.-]* ) log "$MDEV ($id): name '$name' not allowed, not linked"; exit 0 ;;
+    esac
     # the node in msd; mass-storage-gadget64 reconnects a few times while it
     # starts, so the USB boot device may be gone for a moment: retry
     node="$(hub_node "$disk")" || node="$(cat "$BMCLI_RUN_DIR/msd" 2> /dev/null)"

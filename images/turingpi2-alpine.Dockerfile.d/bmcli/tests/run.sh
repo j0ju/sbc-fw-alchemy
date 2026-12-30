@@ -2648,7 +2648,8 @@ for x in "sda 2-1 2207 350b Rockchip:Rockusb_device__" "sdb 1-1 0a5c 0001 RPi-MS
     "sdc 3-1 2207 350a Rockchip:Rockusb_device__" "sdd 4-1 0781 5567 SanDisk_:Cruzer_Blade____" \
     "sde 5-1 0a5c 0104 mmcblk0_:________________" "sdf 5-1 0a5c 0104 nvme0n1_:________________" \
     "sdg 5-1 0a5c 0104 sda_____:________________" "sdh 5-1 0a5c 0104 mmcblk0b:oot0____________" \
-    "sdi 5-1 0a5c 0104 ________:________________"; do
+    "sdi 5-1 0a5c 0104 ________:________________" "sdy 5-1 0a5c 0104 ..______:________________" \
+    "sdz 5-1 0a5c 0104 .hidden_:________________"; do
   set -- $x
   u="$md/sys/devices/usb/$2"
   mkdir -p "$u/$2:1.0/host0/block/$1/device"
@@ -2713,6 +2714,13 @@ for m in sde1 sde sdf2 sdf sdg1 sdg sdh; do hook remove $m; done
 expect_nolink node1
 # no name in the inquiry string: not linked
 hook add sdi
+expect_nolink node1
+# a name with a leading dot ("..": the node's choice): not linked
+hook add sdy
+expect_nolink node1
+current="mdev hook: '..' refused"
+if [ -L "$md/dev/sdy" ] || [ -L "$md/dev/.." ]; then fail "a link outside the node's dir"; else ok; fi
+hook add sdz
 expect_nolink node1
 # other ids (another Rockchip id, a USB stick): not linked
 hook add sdc sdc; hook add sdd sdd
