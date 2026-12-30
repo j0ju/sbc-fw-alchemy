@@ -899,7 +899,9 @@ network: mode bond (id bcb4d708) confirmed, stored
   once, reverted after `try` seconds (default 120, 10..3600) unless
   `bmcli board network confirm` comes first; `revert` goes back at once.
   One try at a time (another one is refused: busy). The timer is a
-  detached `bmcli board network revert ID`; a reboot before the
+  detached `bmcli board network revert ID` (with `BMCLI_NET_TIMER=1`: it
+  retries while the board is busy); `revert ID` by hand or the GUI's
+  Revert stops the timer and fails at once when busy; a reboot before the
   confirmation boots the stored (old) config. Confirmed changes go into
   the state (`net_mode`, `net_bond_mode`, `net_bond_hash`,
   `net_bond_lacp_rate`, `uplink_<port>_vlan_pvid|tagged`), `board sync`

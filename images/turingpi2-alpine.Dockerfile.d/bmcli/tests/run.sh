@@ -2038,7 +2038,7 @@ node power off all'
   expect "network: confirm within 120 s ('bmcli board network confirm'), else it is reverted"
   id="$(pending_id)"
   if [ -n "$id" ]; then ok; else fail "no pending id"; fi
-  if mock log | grep -q "^timer [0-9]*: 120s BMCLI_LOCK_WAIT=60 /opt/bmcli/bin/bmcli -L board network revert $id$"; then ok
+  if mock log | grep -q "^timer [0-9]*: 120s BMCLI_LOCK_WAIT=60 BMCLI_NET_TIMER=1 /opt/bmcli/bin/bmcli -L board network revert $id$"; then ok
   else mock log > "$tmp/out"; fail "no timer"; fi
   if mock net | grep -qx "bond0 master=sw0 kind=bond up bond=802.3ad/layer2+3/slow vlans=4094PU"; then ok
   else mock net > "$tmp/out"; fail "no bond0"; fi
@@ -2054,18 +2054,18 @@ node power off all'
   run 2 board network set hash layer2
   expect "waits for 'board network confirm' or 'revert'"
   # the timer's call with another id: nothing; with its id: reverted
-  run 0 board network revert 0000
+  BMCLI_NET_TIMER=1 run 0 board network revert 0000
   expect "network: nothing to revert"
   mock clear
   if command -v hold > /dev/null; then
     # the timer's call while the board lock is busy (2 s, longer than its
     # wait): tried again, not lost
     hold 2
-    BMCLI_LOCK_WAIT=0.3 run 0 board network revert "$id"
+    BMCLI_NET_TIMER=1 BMCLI_LOCK_WAIT=0.3 run 0 board network revert "$id"
     expect "network: mode bond (id $id) reverted"
     wait "$holder" 2> /dev/null
   else
-    run 0 board network revert "$id"
+    BMCLI_NET_TIMER=1 run 0 board network revert "$id"
     expect "network: mode bond (id $id) reverted"
   fi
   if mock log | grep -q "kill timer"; then fail "the timer killed itself"; else ok; fi
@@ -2073,6 +2073,21 @@ node power off all'
   if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
   run 0 board network revert
   expect "network: nothing to revert"
+  # a person's revert by id (the GUI's Revert, 'board network revert ID'):
+  # the timer stopped, no retry while the lock is busy (not the timer's)
+  run 0 board network set mode bond
+  id="$(pending_id)"
+  if command -v hold > /dev/null; then
+    hold 2
+    BMCLI_LOCK_WAIT=0.3 run 2 board network revert "$id"
+    expect "busy"
+    wait "$holder" 2> /dev/null
+  fi
+  mock clear
+  run 0 board network revert "$id"
+  expect "network: mode bond (id $id) reverted"
+  if mock log | grep -q "kill timer"; then ok; else mock log > "$tmp/out"; fail "the timer not killed"; fi
+  if mock net | grep -q "^bond0"; then fail "bond0 left"; else ok; fi
   # confirm: stored, the timer stopped
   run 0 board network set mode bond bond balance-xor hash layer2 try 60
   expect "network: mode bond bond balance-xor hash layer2, applied"

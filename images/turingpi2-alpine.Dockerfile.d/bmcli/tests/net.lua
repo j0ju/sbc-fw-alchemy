@@ -163,7 +163,7 @@ if run_dir then
   check(p and p.id == tr.id and p.pid and p.old.mode == "bridge" and p.new.mode == "bond", "try: pending file")
   check(p and p.remaining and p.remaining <= 120 and p.remaining >= 118, "try: deadline")
   local log = table.concat(mock.ctl_log(), "\n")
-  check(log:find("timer %d+: 120s BMCLI_LOCK_WAIT=60 /opt/bmcli/bin/bmcli %-L board network revert " .. tr.id),
+  check(log:find("timer %d+: 120s BMCLI_LOCK_WAIT=60 BMCLI_NET_TIMER=1 /opt/bmcli/bin/bmcli %-L board network revert " .. tr.id),
     "try: timer started")
   local _, be = net.try(o, old, new, 60, "again")
   check(be and be.kind == "busy", "try: a second one busy")

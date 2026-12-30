@@ -935,8 +935,9 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   bridge loses its VLANs, they are put back), try/confirm/revert with
   `$BMCLI_RUN_DIR/network.pending` and a detached timer (`hal.spawn_detached`:
   `setsid sh -c 'sleep N; exec bmcli -L board network revert ID'`,
-  `BMCLI_LOCK_WAIT=60`); a revert by the timer never kills the timer
-  (same process group), a manual one does (`hal.kill_timer` checks the
+  `BMCLI_LOCK_WAIT=60 BMCLI_NET_TIMER=1`: only that variable marks the
+  timer's call, not the id, which the GUI's Revert sends too); a revert by
+  the timer never kills the timer (same process group), a manual one does (`hal.kill_timer` checks the
   cmdline first). A failed try reverts at once ("(reverted)"); if that fails too, the try stays pending for its timer (audit run-2).
 - hal: `net_show` (`ip -j -d link show` + `bridge -j vlan show`, cjson),
   `net(argv)` (only `ip`, `bridge`); mock: a link table (masters, bond,

@@ -837,12 +837,15 @@ end
 A.NET_REVERT_TRIES = 30
 A.NET_REVERT_PAUSE_MS = 5000
 
--- req.id: only this try (the timer's call; a late one finds nothing).
+-- req.id: only this try (a late timer, or a GUI revert of a try that
+-- ended meanwhile, finds nothing). req.timer: the try's own timer calls
+-- (the CLI sets it from BMCLI_NET_TIMER; the API never passes it): the
+-- timer is not killed, the event says "not confirmed in time".
 -- { id, what, steps, vlans } | { nothing = true }
 function A.net_revert(ctx, req)
   local function once()
     return locked(ctx, "board network revert", function()
-      local r, e = net.revert(ctx.ops, req.id, req.id ~= nil)
+      local r, e = net.revert(ctx.ops, req.id, req.timer == true)
       if not r then return nil, e end
       if r.nothing then return { nothing = true } end
       return { id = r.id, what = r.what, steps = r.applied.steps, vlans = r.applied.vlans }

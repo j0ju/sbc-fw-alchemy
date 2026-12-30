@@ -556,7 +556,7 @@ function net.try(o, old, new, seconds, what)
   local ok, e = pending_write(o, p)
   if not ok then return nil, e end
   local pid, pe = o.hal.spawn_detached({ net.bmcli_bin(), "-L", "board", "network", "revert", p.id }, seconds,
-    { BMCLI_LOCK_WAIT = "60" })
+    { BMCLI_LOCK_WAIT = "60", BMCLI_NET_TIMER = "1" })
   if not pid then
     o.hal.remove(net.pending_path(o))
     return nil, pe
@@ -602,7 +602,9 @@ function net.confirm(o, id, t)
 end
 
 -- the pending try undone: its old config applied. id given and not the
--- pending one (a late timer): { nothing = true }. { id, applied } | nil, err
+-- pending one (a late timer): { nothing = true }. timer: the call of the
+-- try's own timer (it is not killed; the event says why). { id, applied }
+-- | nil, err
 function net.revert(o, id, timer)
   local p = net.pending(o)
   if not p or (id and id ~= p.id) then return { nothing = true } end

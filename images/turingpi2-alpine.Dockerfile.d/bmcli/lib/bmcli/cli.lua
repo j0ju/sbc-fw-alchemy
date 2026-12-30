@@ -1606,8 +1606,11 @@ end
 
 function network.revert(argv, i, ctx)
   if argv[i + 1] then return err("unexpected '" .. argv[i + 1] .. "'") end
-  -- with an id: the timer's call, tried again while the lock is busy
-  local r, e = ctx.actions.net_revert(ctx, { id = argv[i], retry = argv[i] ~= nil })
+  -- the try's timer (net.try: BMCLI_NET_TIMER=1 in its environment): its
+  -- call is tried again while the lock is busy; a person's revert, with an
+  -- id or not, stops the timer and fails at once
+  local timer = argv[i] ~= nil and os.getenv("BMCLI_NET_TIMER") == "1"
+  local r, e = ctx.actions.net_revert(ctx, { id = argv[i], timer = timer, retry = timer })
   if not r then return nil, e end
   if r.nothing then
     out("network: nothing to revert")
