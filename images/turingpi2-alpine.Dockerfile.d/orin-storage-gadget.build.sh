@@ -12,8 +12,9 @@ umask 022
 #        images only), in a boot.img (mkbootimg)
 #      - initramfs: static busybox (Debian busybox-static, arm64), the RK1
 #        storage gadget's /init, inittab, profile, autologin
-#        (rk1-mass-storage-gadget64.build.sh.d), the L4T modules for the
-#        USB device controller, configfs gadgets and NVMe
+#        (rk1-mass-storage-gadget64.build.sh.d; host name orin-ums, a
+#        getty on ttyTHS1 too), the L4T modules for the USB device
+#        controller, configfs gadgets and NVMe
 #      - kernel DTB: the variant's, USB port usb2-0 peripheral (no role
 #        switch)
 #  * splits the blobs (l4tboot --split) and keeps what all variants share
@@ -126,8 +127,15 @@ umask 022
   [ -s "$R/lib/modules/order" ] || { echo "E: no modules for $MODULES" >&2; exit 1; }
   cp "$BB" "$R/bin/busybox"
   install -m 0755 "$GSRC/init" "$R/init"
-  install -m 0644 "$GSRC/inittab" "$R/etc/inittab"
-  install -m 0644 "$GSRC/profile" "$R/etc/profile"
+  # the RK1 gadget's inittab and profile, host name orin-ums; a getty on
+  # ttyTHS1 too (UART, built in), none while it is missing (no respawn loop)
+  {
+    echo "::sysinit:/bin/hostname orin-ums"
+    cat "$GSRC/inittab"
+    echo "::respawn:/bin/sh -c '[ -c /dev/ttyTHS1 ] && exec /bin/getty -n -l /bin/autologin -L 115200 ttyTHS1 vt100; exec /bin/sleep 3600'"
+  } > "$R/etc/inittab"
+  sed 's/rk1-ums/orin-ums/g' "$GSRC/profile" > "$R/etc/profile"
+  chmod 0644 "$R/etc/inittab" "$R/etc/profile"
   install -m 0755 "$GSRC/autologin" "$R/bin/autologin"
   ( cd "$R" && find . | sort | cpio --quiet -H newc -o -R 0:0 ) | gzip -9 > "$TMP/initrd.gz"
 
