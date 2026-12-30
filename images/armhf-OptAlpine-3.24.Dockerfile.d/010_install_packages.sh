@@ -45,6 +45,7 @@ PKGS=" \
   partx \
   rsyslog \
   sntpc \
+  i2c-tools \
   dtc \
   make \
   prometheus-node-exporter \
