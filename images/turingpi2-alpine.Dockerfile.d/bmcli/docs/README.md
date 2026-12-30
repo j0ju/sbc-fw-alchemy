@@ -972,8 +972,10 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     user's `/etc/shadow` entry changes: a new password, `passwd -l`,
     `userdel`, or its expiry date passing (the session file keeps a hash
     of the password field and the expiry date, checked on every use).
-    Users not in `/etc/shadow` (another PAM backend) are not checked
-    again: end their sessions by hand. Sessions live in
+    Once a minute at most, a session's user goes through the account
+    phase of PAM again (`bmcli-checkpassword-pam -a bmcli-api`, no
+    password): refused there (a group rule, password aging, another
+    backend), the session ends at its next use. Sessions live in
     `/run/bmcli/sessions` (gone at reboot); `rm /run/bmcli/sessions/*`
     ends all of them.
   - A static token (`Authorization: Bearer TOKEN`) from

@@ -40,6 +40,10 @@ M.DEFAULTS = {
   local_token_file = "/var/run/bmcli/local-token",
   sessions_dir = "/run/bmcli/sessions",
   shadow_file = "/etc/shadow",
+  -- the account re-check of sessions (nil: derived from auth_cmd when it
+  -- is our PAM helper; false: none), at most every recheck_s per session
+  account_cmd = nil,
+  recheck_s = 60,
   idle_s = 1800,
   max_s = 43200,
   cookie_secure = false,
@@ -51,6 +55,11 @@ function M.new(opts)
   local self = setmetatable({}, M)
   for k, v in pairs(M.DEFAULTS) do self[k] = v end
   for k, v in pairs(opts or {}) do self[k] = v end
+  local c = self.auth_cmd
+  if self.account_cmd == nil and type(c) == "table" and c[1] and c[2]
+    and c[1]:find("bmcli%-checkpassword%-pam$") then
+    self.account_cmd = { c[1], "-a", c[2] }
+  end
   return self
 end
 
@@ -120,15 +129,14 @@ local function random_hex(bytes)
   return (raw:gsub(".", function(c) return string.format("%02x", c:byte()) end))
 end
 
--- runs the checkpassword program: true | false | nil, err (temporary)
-function M:checkpassword(user, pass)
+-- runs a checkpassword program: true | false | nil, err (temporary)
+local function run_check(cmd, user, pass)
   -- the helper reads 512 bytes at most: longer is never right
   if user == "" or user:find("%z") or pass:find("%z") or #user + #pass > 480 then return false end
   local unistd = require("posix.unistd")
   local wait = require("posix.sys.wait")
   local r, w = unistd.pipe()
   if not r then return nil, "pipe failed" end
-  local cmd = self.auth_cmd
   local pid = unistd.fork()
   if pid == 0 then
     unistd.close(w)
@@ -152,6 +160,15 @@ function M:checkpassword(user, pass)
   if how == "exited" and status == 0 then return true end
   if how == "exited" and status == 1 then return false end
   return nil, string.format("%s: %s %s", cmd[1], tostring(how), tostring(status))
+end
+
+function M:checkpassword(user, pass) return run_check(self.auth_cmd, user, pass) end
+
+-- PAM still lets user in (the account phase only, no password): true |
+-- false | nil, err (temporary, or no account_cmd)
+function M:account_ok(user)
+  if not self.account_cmd then return nil, "no account_cmd" end
+  return run_check(self.account_cmd, user, "")
 end
 
 --- static tokens ---
@@ -280,13 +297,28 @@ function M:account_mark(user)
   return nil, "no shadow"
 end
 
+-- a session file: "user created mark [checked]" (checked: the time of
+-- the last PAM account check; missing: created). Rewritten in place, not
+-- renamed: a logout meanwhile must not bring the file back.
+local function write_session(p, user, created, mark, checked)
+  local f = io.open(p, "r+")
+  if not f then return false end
+  f:write(string.format("%s %d %s %d\n", user, created, mark, checked))
+  f:close()
+  return true
+end
+
 -- the user of a valid session, touched | nil
+-- Every recheck_s the user's account goes through PAM again (account_cmd):
+-- refused there, the session ends (group rules, password aging, other
+-- backends; security audit run-2). A temporary error keeps the session,
+-- the next request checks again.
 function M:session(token)
   if not valid_token(token) then return nil end
   local p = self:session_path(token)
   local f = io.open(p, "r")
   if not f then return nil end
-  local user, created, mark = (f:read("*l") or ""):match("^(%S+)%s+(%d+)%s+(%S+)$")
+  local user, created, mark, checked = (f:read("*l") or ""):match("^(%S+)%s+(%d+)%s+(%S+)%s*(%d*)$")
   f:close()
   local st = require("posix.sys.stat").stat(p)
   local t = now()
@@ -294,6 +326,15 @@ function M:session(token)
     or (mark ~= "-" and self:account_mark(user) ~= mark) then
     os.remove(p)
     return nil
+  end
+  checked = tonumber(checked) or tonumber(created)
+  if self.account_cmd and (checked + self.recheck_s <= t or checked > t) then
+    local ok = self:account_ok(user)
+    if ok == false then
+      os.remove(p)
+      return nil
+    end
+    if ok then write_session(p, user, tonumber(created), mark, t) end
   end
   require("posix.utime").utime(p)
   return user
@@ -325,7 +366,8 @@ function M:new_session(user)
   -- "-": not in the shadow file (another backend): not checked again;
   -- "!" (locked or expired in shadow, yet PAM said yes): never valid
   local mark, why = self:account_mark(user)
-  f:write(string.format("%s %d %s\n", user, now(), mark or (why == "no shadow" and "-" or "!")))
+  local t = now()
+  f:write(string.format("%s %d %s %d\n", user, t, mark or (why == "no shadow" and "-" or "!"), t))
   f:close()
   stat.chmod(p, tonumber("600", 8))
   return token

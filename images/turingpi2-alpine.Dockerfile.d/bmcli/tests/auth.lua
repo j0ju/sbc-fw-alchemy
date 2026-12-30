@@ -161,7 +161,7 @@ local function first_line(t)
   return l or ""
 end
 token = login()
-check(first_line(token):find("^admin %d+ %x+$") and session_ok(token), "session bound to the account mark")
+check(first_line(token):find("^admin %d+ %x+ %d+$") and session_ok(token), "session bound to the account mark")
 set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
 check(not session_ok(token) and not io.open(sessions .. "/" .. token), "password changed: session ended")
 token = login()
@@ -173,7 +173,7 @@ set_shadow(nil)
 check(not session_ok(token), "user removed: session ended")
 set_shadow("admin:$6$salt$new:20000:0:99999:7::1:")
 token = login()
-check(first_line(token):find(" !$") and not session_ok(token), "expired in shadow: session never valid")
+check(first_line(token):find(" ! %d+$") and not session_ok(token), "expired in shadow: session never valid")
 set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
 token = login()
 f = assert(io.open(sessions .. "/" .. token, "w"))
@@ -182,11 +182,46 @@ f:close()
 check(not session_ok(token), "old session format without a mark: 401")
 set_shadow(nil)
 token = login()
-check(first_line(token):find(" %-$") and session_ok(token), "user not in shadow (other backend): mark -, valid")
+check(first_line(token):find(" %- %d+$") and session_ok(token), "user not in shadow (other backend): mark -, valid")
 A.shadow_file = tmp .. "/no-such-shadow"
 check(session_ok(token), "mark -: not checked again")
 set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
 A.shadow_file = shadow
+
+-- the PAM account phase, again every recheck_s (security audit run-2)
+check(auth.new({}).account_cmd[2] == "-a" and auth.new({}).account_cmd[3] == "bmcli-api",
+  "account_cmd: derived from our PAM helper")
+check(A.account_cmd == nil and auth.new({ auth_cmd = { "/x/bmcli-checkpassword-pam", "s" },
+  account_cmd = false }).account_cmd == false, "account_cmd: not derived from another program, false: none")
+local deny = tmp .. "/deny"
+os.remove(deny)
+A.account_cmd = { "lua5.4", dir .. "/checkpassword.lua", "-a", deny }
+local function set_checked(t, when)
+  local l = first_line(t)
+  local sf = assert(io.open(sessions .. "/" .. t, "w"))
+  sf:write((l:gsub("%d+$", tostring(when))), "\n")
+  sf:close()
+end
+for _, mk in ipairs({ "shadow", "-" }) do
+  set_shadow(mk == "shadow" and "admin:$6$salt$new:20000:0:99999:7:::" or nil)
+  token = login()
+  local wd = io.open(deny, "w"); wd:write("removed from the group\n"); wd:close()
+  check(session_ok(token), mk .. ": within recheck_s: not checked again")
+  set_checked(token, os.time() - 61)
+  check(not session_ok(token) and not io.open(sessions .. "/" .. token),
+    mk .. ": PAM refuses the account: session ended")
+  os.remove(deny)
+  token = login()
+  set_checked(token, os.time() - 61)
+  check(session_ok(token) and tonumber(first_line(token):match("(%d+)$")) >= os.time() - 1,
+    mk .. ": PAM lets in: checked time renewed")
+  wd = io.open(deny, "w"); wd:write("broken\n"); wd:close()
+  set_checked(token, os.time() - 61)
+  check(session_ok(token) and io.open(sessions .. "/" .. token), mk .. ": temporary PAM error: session kept")
+  os.remove(deny)
+end
+set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
+A.account_cmd = nil
 local A2 = auth.new({ cookie_secure = true })
 check(A2:cookie("ab"):find("; Secure"), "cookie_secure: Secure")
 

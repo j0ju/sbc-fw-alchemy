@@ -3,12 +3,18 @@
  * (C) 2026 Joerg Jungermann
  *
  * bmcli-checkpassword-pam SERVICE [PROG ARGS...]
+ * bmcli-checkpassword-pam -a SERVICE
  *
  * The checkpassword interface (D. J. Bernstein) with PAM behind it, for
  * the bmcli API's logins: reads "user\0password\0timestamp\0" (at most 512
  * bytes) from fd 3, checks user and password with the PAM service SERVICE
  * (pam_authenticate, pam_acct_mgmt), then runs PROG ARGS (or exits 0).
  * Exit: 0 ok (or PROG's), 1 refused, 2 usage, 111 temporary error.
+ *
+ * -a: the account only (pam_acct_mgmt, no password; the password field
+ * is ignored, it may be empty): bmcli re-checks the user of a session
+ * with it, so a user PAM no longer lets in loses its sessions too (group
+ * rules, password aging, other backends; security audit run-2).
  *
  * Written for bmcli: checkpassword-pam (0.99, 2003) is not packaged in
  * Alpine. Runs as root (pam_unix reads /etc/shadow).
@@ -55,11 +61,16 @@ int main(int argc, char **argv) {
   char *user, *pass;
   pam_handle_t *h = NULL;
   struct pam_conv pc;
-  int rc;
+  int rc, account = 0;
 
-  if (argc < 2) {
-    fprintf(stderr, "usage: %s SERVICE [PROG ARGS...]\n", argv[0]);
+  if (argc >= 2 && strcmp(argv[1], "-a") == 0) account = 1;
+  if (argc < 2 || (account && argc != 3)) {
+    fprintf(stderr, "usage: %s SERVICE [PROG ARGS...] | -a SERVICE\n", argv[0]);
     return 2;
+  }
+  if (account) {
+    argv++;
+    argc--;
   }
   while (len < MAX) {
     got = read(3, buf + len, MAX - len);
@@ -80,7 +91,7 @@ int main(int argc, char **argv) {
   pc.appdata_ptr = pass;
   rc = pam_start(argv[1], user, &pc, &h);
   if (rc != PAM_SUCCESS) { wipe(); return 111; }
-  rc = pam_authenticate(h, PAM_SILENT | PAM_DISALLOW_NULL_AUTHTOK);
+  rc = account ? PAM_SUCCESS : pam_authenticate(h, PAM_SILENT | PAM_DISALLOW_NULL_AUTHTOK);
   if (rc == PAM_SUCCESS) rc = pam_acct_mgmt(h, PAM_SILENT);
   pam_end(h, rc);
   wipe();

@@ -122,8 +122,9 @@ self-signed certificate after a warning (assumed).
     `M:checkpassword`; `src/bmcli-checkpassword-pam.c` `main`, `wipe`.
   - I8 Session tokens are 32 bytes of `/dev/urandom` as 64 hex, checked for that form before any file access;
     a session file (0600, directory 0700) expires idle after 1800 s, absolutely after 43200 s, and when the
-    shadow mark of the user changes. Enforced: `lib/bmcli/auth.lua` `valid_token`, `M:session`, `M:new_session`,
-    `M:account_mark`.
+    shadow mark of the user changes; at most every 60 s the user goes through the PAM account phase again
+    (`bmcli-checkpassword-pam -a`), refused there the session ends. Enforced: `lib/bmcli/auth.lua` `valid_token`,
+    `M:session`, `M:new_session`, `M:account_mark`, `M:account_ok`.
   - I9 Token compares are constant time for equal lengths. Enforced: `lib/bmcli/auth.lua` `same`.
   - I10 A static token passes only for paths equal to or below `/api/v1/<scope>` (`/metrics` for `metrics`),
     checked on the same decoded path that routing uses. Enforced: `lib/bmcli/auth.lua` `M.in_scope`;
