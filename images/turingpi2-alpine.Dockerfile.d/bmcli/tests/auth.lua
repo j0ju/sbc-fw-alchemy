@@ -140,6 +140,12 @@ local old = os.time() - 3600
 require("posix.utime").utime(sessions .. "/" .. token, old, old)
 st = call("GET", "/api/v1/node", { authorization = "Bearer " .. token })
 check(st == 401 and not io.open(sessions .. "/" .. token), "idle session expired and removed")
+-- a login (sweep) leaves the other sessions' idle time alone
+token = login()
+old = os.time() - 1000
+require("posix.utime").utime(sessions .. "/" .. token, old, old)
+login()
+check(require("posix.sys.stat").stat(sessions .. "/" .. token).st_mtime == old, "sweep: other sessions not touched")
 token = login()
 f = assert(io.open(sessions .. "/" .. token, "w"))
 f:write("admin ", os.time() - 50000, " -\n")

@@ -308,12 +308,13 @@ local function write_session(p, user, created, mark, checked)
   return true
 end
 
--- the user of a valid session, touched | nil
+-- the user of a valid session, touched | nil (sweep: only removed when
+-- expired; neither touched nor checked by PAM)
 -- Every recheck_s the user's account goes through PAM again (account_cmd):
 -- refused there, the session ends (group rules, password aging, other
 -- backends; security audit run-2). A temporary error keeps the session,
 -- the next request checks again.
-function M:session(token)
+function M:session(token, sweep)
   if not valid_token(token) then return nil end
   local p = self:session_path(token)
   local f = io.open(p, "r")
@@ -327,6 +328,7 @@ function M:session(token)
     os.remove(p)
     return nil
   end
+  if sweep then return user end
   checked = tonumber(checked) or tonumber(created)
   if self.account_cmd and (checked + self.recheck_s <= t or checked > t) then
     local ok = self:account_ok(user)
@@ -340,14 +342,15 @@ function M:session(token)
   return user
 end
 
--- removes the expired session files
+-- removes the expired session files (without touching the others: a
+-- login must not keep every other session alive)
 function M:sweep()
   local ok, dirent = pcall(require, "posix.dirent")
   if not ok then return end
   local okf, files = pcall(dirent.files, self.sessions_dir)
   if not okf then return end
   for name in files do
-    if valid_token(name) then self:session(name) end
+    if valid_token(name) then self:session(name, true) end
   end
 end
 
