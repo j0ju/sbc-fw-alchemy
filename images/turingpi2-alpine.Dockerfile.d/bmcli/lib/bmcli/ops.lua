@@ -26,6 +26,10 @@ function ops:event(fmt, ...)
 end
 
 local function trim(s) return s and (s:gsub("%s+$", "")) end
+-- a string the node chose (USB descriptors, SCSI inquiry): control
+-- characters replaced, 128 bytes at most (security audit run-2: an ESC
+-- sequence reached the operator's terminal through the status views)
+local function printable(s) return s and (s:gsub("[%c\127]", "_"):sub(1, 128)) end
 local function bit(x, b) return math.floor(x / 2 ^ b) % 2 end
 
 -- v2.5: the latch line of each node's rail, from the consumer names of
@@ -523,7 +527,7 @@ end
 function ops:usb_strings(dir)
   local t = {}
   for _, a in ipairs({ "manufacturer", "product", "serial", "configuration" }) do
-    t[a] = nonempty(trim(self.hal.read(dir .. "/" .. a)))
+    t[a] = nonempty(printable(trim(self.hal.read(dir .. "/" .. a))))
   end
   return t
 end
@@ -631,7 +635,7 @@ function ops:usbboot_disks(drv, n)
         node_name = nonempty((trim(model) or ""):gsub("[^%w_.-]", "_"))
       end
       list[#list + 1] = { name = b, dev = "/dev/" .. b, size = sectors and sectors * 512, id = id,
-        model = nonempty(trim(model)) or nonempty(trim(vendor)), node_name = node_name, bus = bus }
+        model = nonempty(printable(trim(model))) or nonempty(printable(trim(vendor))), node_name = node_name, bus = bus }
     end
   end
   table.sort(list, function(x, y) return x.name < y.name end)

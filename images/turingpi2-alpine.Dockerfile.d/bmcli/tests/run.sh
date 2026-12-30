@@ -1540,6 +1540,13 @@ node power off all'
     expect_file "$BMCLI_STATE_CACHE" 'node3_serial="x_node1_power=on_zz=y"'
     current="state: no line from a node's string"
     if grep -q '^node1_power=on$\|^zz=' "$BMCLI_STATE_CACHE"; then fail "$(cat "$BMCLI_STATE_CACHE")"; else ok; fi
+    # a node's USB serial with an ESC sequence: not on the terminal
+    mock file /sys/bus/usb/devices/2-1/serial "$(printf 'x\033[2Jy')"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
+    run 0 node 3
+    expect "serial x_[2Jy"
+    current="usb strings: no ESC in the output"
+    if grep -q "$(printf '\033')" "$tmp/out"; then fail "ESC printed"; else ok; fi
     mock file /sys/bus/usb/devices/2-1/serial 10000000a1b2c3d4
     BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
     run 0 node msd stop 3
