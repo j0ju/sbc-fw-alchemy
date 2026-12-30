@@ -493,18 +493,23 @@ local function connection(fd, peer, opts, t0)
     http.write_response(fd, s, h, b)
     if req.auth_failed then
       -- control characters out: the name is the client's
-      opts.log:warning("api: failed login from %s as %s", peer, (req.auth_failed:gsub("%c", "?")))
+      opts.log:warning("api: failed login from %s as %s", peer, api.printable(req.auth_failed))
     end
   elseif st then
     http.write_response(fd, st, { ["content-type"] = "application/json" },
       api.encode({ ok = false, error = { kind = "usage", message = msg } }) .. "\n")
   end
   if status then
-    opts.log:info("%s %s %s %d %s %dms", peer, req and req.method or "-", req and req.target or "-",
-      status, user, http.now_ms() - t0)
+    -- the target and user as the client sent them: control characters out
+    -- (an ESC sequence would reach a terminal reading the log)
+    opts.log:info("%s %s %s %d %s %dms", peer, req and req.method or "-", api.printable(req and req.target or "-"),
+      status, api.printable(user), http.now_ms() - t0)
   end
   return req and req.auth_failed and api.EXIT_AUTH_FAILED or 0
 end
+
+-- s with control characters (C0, DEL) as "?", for log lines
+function api.printable(s) return (tostring(s):gsub("[%c\127]", "?")) end
 
 -- the exit code of a request process whose credentials were wrong: the
 -- server counts them per address

@@ -116,6 +116,9 @@ st = tcp(port, "POST", "/api/v1/node/power/on", { authorization = "Bearer tok-ap
 check(st == 200, "tcp: POST power on 4")
 tcp(port, "POST", "/api/v1/node/power/off", { authorization = "Bearer tok-apistart-1",
   ["content-type"] = "application/json" }, '{"nodes":[4]}')
+-- control characters in the target: not in the access line
+st = tcp(port, "GET", "/api/v1/x\27[31mred\127")
+check(st == 404 or st == 401, "tcp: target with ESC answered (got " .. tostring(st) .. ")")
 -- the local token: in BMCLI_RUN_DIR (the tests), 0600, full access from
 -- 127.0.0.1
 local ltf = run_dir .. "/local-token"
@@ -139,6 +142,8 @@ check(log:find("N: api: serving unix:", 1, true) and log:find("N: api: stopped",
 check(log:find("I: unix GET /api/v1/node/power?nodes=1 200 unix", 1, true), "access line, unix")
 check(log:find("GET /api/v1/node 401 -", 1, true) and log:find("200 ops", 1, true), "access lines, tcp users")
 check(log:find("GET /api/v1/board 200 local", 1, true), "access line, the local token's user")
+check(log:find("GET /api/v1/x?[31mred? ", 1, true) and not log:find("\27", 1, true) and not log:find("\127", 1, true),
+  "access line: control characters replaced")
 check(not log:find(ltok or "-", 1, true), "the local token is not logged")
 check(log:find("N: power: node4 off -> on", 1, true), "events in the server log")
 
