@@ -2150,7 +2150,18 @@ node power off all'
   expect "(reverted)"
   if [ -e "$BMCLI_RUN_DIR/network.pending" ]; then fail "pending file left"; else ok; fi
   if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
+  # the step back fails too: the try stays pending, its timer kept
+  mock file /mock/net_fail "ge0 master"
+  mock clear
+  run 2 board network set mode bond
+  expect "(revert failed too: still pending as "
+  if [ -e "$BMCLI_RUN_DIR/network.pending" ]; then ok; else fail "pending file gone"; fi
+  if mock log | grep -q "kill timer"; then fail "the timer killed"; else ok; fi
   mock file /mock/net_fail ""
+  id=$(pending_id)
+  run 0 board network revert "$id"
+  expect "network: mode bond (id $id) reverted"
+  if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
   rm -f "$BMCLI_RUN_DIR/network.pending"
 
   #--- board save: the ifupdown-ng files of the switch (ifaces.lua)

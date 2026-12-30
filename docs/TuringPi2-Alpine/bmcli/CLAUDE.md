@@ -937,7 +937,7 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   `setsid sh -c 'sleep N; exec bmcli -L board network revert ID'`,
   `BMCLI_LOCK_WAIT=60`); a revert by the timer never kills the timer
   (same process group), a manual one does (`hal.kill_timer` checks the
-  cmdline first). A failed try reverts at once ("(reverted)").
+  cmdline first). A failed try reverts at once ("(reverted)"); if that fails too, the try stays pending for its timer (audit run-2).
 - hal: `net_show` (`ip -j -d link show` + `bridge -j vlan show`, cjson),
   `net(argv)` (only `ip`, `bridge`); mock: a link table (masters, bond,
   VLANs per port), `/mock/net_fail` makes commands (or "show...") fail,
