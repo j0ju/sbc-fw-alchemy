@@ -2050,8 +2050,17 @@ node power off all'
   run 0 board network revert 0000
   expect "network: nothing to revert"
   mock clear
-  run 0 board network revert "$id"
-  expect "network: mode bond (id $id) reverted"
+  if command -v hold > /dev/null; then
+    # the timer's call while the board lock is busy (2 s, longer than its
+    # wait): tried again, not lost
+    hold 2
+    BMCLI_LOCK_WAIT=0.3 run 0 board network revert "$id"
+    expect "network: mode bond (id $id) reverted"
+    wait "$holder" 2> /dev/null
+  else
+    run 0 board network revert "$id"
+    expect "network: mode bond (id $id) reverted"
+  fi
   if mock log | grep -q "kill timer"; then fail "the timer killed itself"; else ok; fi
   if mock net | grep -q "^bond0"; then fail "bond0 left"; else ok; fi
   if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi

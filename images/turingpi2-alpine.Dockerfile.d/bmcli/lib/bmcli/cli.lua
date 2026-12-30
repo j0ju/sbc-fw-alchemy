@@ -1600,7 +1600,8 @@ end
 
 function network.revert(argv, i, ctx)
   if argv[i + 1] then return err("unexpected '" .. argv[i + 1] .. "'") end
-  local r, e = ctx.actions.net_revert(ctx, { id = argv[i] })
+  -- with an id: the timer's call, tried again while the lock is busy
+  local r, e = ctx.actions.net_revert(ctx, { id = argv[i], retry = argv[i] ~= nil })
   if not r then return nil, e end
   if r.nothing then
     out("network: nothing to revert")

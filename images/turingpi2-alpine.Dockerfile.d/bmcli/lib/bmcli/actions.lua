@@ -832,15 +832,35 @@ function A.net_confirm(ctx, req)
   end)
 end
 
+-- the timer's call (req.retry): a failed attempt (board lock busy, apply
+-- failed) is tried again after a pause, while the try is still pending
+A.NET_REVERT_TRIES = 30
+A.NET_REVERT_PAUSE_MS = 5000
+
 -- req.id: only this try (the timer's call; a late one finds nothing).
 -- { id, what, steps, vlans } | { nothing = true }
 function A.net_revert(ctx, req)
-  return locked(ctx, "board network revert", function()
-    local r, e = net.revert(ctx.ops, req.id, req.id ~= nil)
-    if not r then return nil, e end
-    if r.nothing then return { nothing = true } end
-    return { id = r.id, what = r.what, steps = r.applied.steps, vlans = r.applied.vlans }
-  end)
+  local function once()
+    return locked(ctx, "board network revert", function()
+      local r, e = net.revert(ctx.ops, req.id, req.id ~= nil)
+      if not r then return nil, e end
+      if r.nothing then return { nothing = true } end
+      return { id = r.id, what = r.what, steps = r.applied.steps, vlans = r.applied.vlans }
+    end)
+  end
+  local r, e = once()
+  if r or not req.retry or ctx.dry then return r, e end
+  for n = 2, A.NET_REVERT_TRIES do
+    local p = net.pending(ctx.ops)
+    if not p or (req.id and p.id ~= req.id) then return { nothing = true } end
+    ctx.ops:event("net: revert of %s failed (%s), attempt %d of %d in %d s", p.id,
+      type(e) == "table" and tostring(e.errmsg) or tostring(e), n, A.NET_REVERT_TRIES,
+      A.NET_REVERT_PAUSE_MS // 1000)
+    ctx.ops.hal.sleep_ms(A.NET_REVERT_PAUSE_MS)
+    r, e = once()
+    if r then return r, e end
+  end
+  return nil, e
 end
 
 --- board ---
