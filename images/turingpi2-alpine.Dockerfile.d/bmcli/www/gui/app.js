@@ -657,7 +657,13 @@ function showLogin(msg) {
 }
 
 async function logout() {
-  await call("POST", API + "/logout", {});
+  const a = await call("POST", API + "/logout", {});
+  // a failed logout leaves the session valid: say so, stay (a 401: the
+  // session is gone already, call shows the login)
+  if (!a.ok && a.status !== 401) {
+    toast("Logout failed, the session is still valid: " + errText(a), "err");
+    return;
+  }
   sessionStorage.removeItem("bmcli_user");
   user = "";
   showLogin("logged out");
