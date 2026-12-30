@@ -68,6 +68,16 @@ local function basic(u, p) return { authorization = "Basic " .. require("bmcli.a
 check(auth.base64_decode("YWRtaW46czNjcmV0") == "admin:s3cret", "base64 decode")
 check(auth.base64_decode("YQ==") == "a" and auth.base64_decode("YWI=") == "ab", "base64 padding")
 check(auth.b64("admin:s3cret") == "YWRtaW46czNjcmV0", "base64 encode")
+-- padding stripped in linear time (gsub("=+$") backtracked: 1.4 s CPU for
+-- 16 KiB before auth; security audit run-2)
+do
+  local t0 = os.clock()
+  local r = auth.base64_decode(string.rep("=", 16300) .. "x")
+  local cpu = os.clock() - t0
+  check(r == nil, "base64: '=' inside is refused")
+  check(cpu < 0.5, string.format("base64: 16 KiB of '=' in linear time (%.3f s CPU)", cpu))
+  check(auth.base64_decode("YWI=\n") == "ab", "base64: padding and white space")
+end
 
 -- the unix socket: no credentials
 local st, a, h, req = call("GET", "/api/v1/node", {}, nil, "unix")
@@ -88,6 +98,8 @@ st, a = call("GET", "/api/v1/node", basic("broken", "x"))
 check(st == 503 and a.error.message:find("not available"), "Basic, checkpassword 111: 503")
 st = call("GET", "/api/v1/node", { authorization = "Basic !!!" })
 check(st == 401, "Basic malformed: 401")
+st = call("GET", "/api/v1/node", { authorization = "Basic " .. string.rep("A", 701) })
+check(st == 401, "Basic longer than any credential: 401")
 
 -- login, session by cookie and by Bearer, logout
 st = call("GET", "/api/v1/login")

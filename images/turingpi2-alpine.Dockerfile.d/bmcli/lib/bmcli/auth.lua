@@ -61,7 +61,12 @@ local B64I = {}
 for i = 1, 64 do B64I[B64:sub(i, i)] = i - 1 end
 
 function M.base64_decode(s)
-  s = s:gsub("%s", ""):gsub("=+$", "")
+  s = s:gsub("%s", "")
+  -- no gsub("=+$"): unanchored, it backtracks, O(n^2) on "<16000 '='>x"
+  -- before auth (1.4 s CPU; security audit run-2)
+  local e = #s
+  while e > 0 and s:byte(e) == 61 do e = e - 1 end
+  s = s:sub(1, e)
   local out, bits, n = {}, 0, 0
   for c in s:gmatch(".") do
     local v = B64I[c]
@@ -358,6 +363,8 @@ function M:check(req, path)
   local a = (req.headers or {}).authorization or ""
   local b64 = a:match("^[Bb]asic%s+(%S+)$")
   if b64 then
+    -- user:password is 481 bytes at most (checkpassword): 644 base64 chars
+    if #b64 > 700 then return refuse("malformed Basic credentials") end
     local up = M.base64_decode(b64) or ""
     local user, pass = up:match("^([^:]*):(.*)$")
     if not user then return refuse("malformed Basic credentials") end
