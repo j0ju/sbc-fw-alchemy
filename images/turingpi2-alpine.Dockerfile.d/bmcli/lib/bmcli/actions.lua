@@ -917,7 +917,18 @@ function A.board_save(ctx)
     if ctx.ops.hal.net_show then
       local live, le = net.live(ctx.ops)
       if live then
-        res.ifaces = require("bmcli.ifaces").write(ctx.ops, state.load_saved(ctx.ops.hal) or {}, live)
+        local t = state.load_saved(ctx.ops.hal) or {}
+        -- a try pending: its old config, not the live one (a reboot must
+        -- boot the old config; security audit run-2)
+        local pd = net.pending(ctx.ops)
+        if pd then
+          local t2 = {}
+          for k, v in pairs(t) do t2[k] = v end
+          net.cfg_to_state(t2, pd.old)
+          t = t2
+          res.pending = pd.id
+        end
+        res.ifaces = require("bmcli.ifaces").write(ctx.ops, t, live)
       else
         res.ifaces = { error = le }
       end

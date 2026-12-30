@@ -1418,6 +1418,9 @@ function boardcmd.save(argv, i, ctx)
   local res, e = ctx.actions.board_save(ctx)
   if not res then return nil, e end
   for _, s in ipairs(res.skipped) do ctx.log:warning("not saved, undefined state: %s", s) end
+  if res.pending then
+    ctx.log:warning("network: a try (id %s) is pending, its old config written", res.pending)
+  end
   local fi = res.ifaces
   if fi and fi.error then
     ctx.log:warning("%snetwork config not written%s: %s", srv(ctx), fi.dir and (" to " .. fi.dir) or "",

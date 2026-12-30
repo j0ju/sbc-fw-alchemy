@@ -2177,6 +2177,12 @@ node power off all'
   done
   run 0 board save
   expect "network config in $BMCLI_IFACES_DIR (unchanged)"
+  # a try pending: its old config written, not the tried one
+  run 0 board network set mode bond bond balance-xor
+  run 0 board save
+  expect "W: network: a try (id $(pending_id)) is pending, its old config written"
+  expect "network config in $BMCLI_IFACES_DIR (unchanged)"
+  run 0 board network revert
   run 0 node vlan set pvid none 10,20-21 2
   run 0 board network set mode bond bond balance-xor
   run 0 board network confirm
