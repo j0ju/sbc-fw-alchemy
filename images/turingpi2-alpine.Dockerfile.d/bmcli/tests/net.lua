@@ -223,6 +223,21 @@ check(pn.vlans.sw0 == nil, "parse_net: the bridge itself left out")
 local lp2 = net.port_from_live(pn.vlans.node1)
 check(lp2.pvid == 4094 and same(lp2.tagged, { 10, 11, 12 }), "port_from_live")
 
+--- the timer of hal/linux.lua inherits no fd of the caller (an API
+-- request's client socket: the answer waited for the timer)
+do
+  local unistd = require("posix.unistd")
+  local poll = require("posix.poll")
+  local r, w = unistd.pipe()
+  local pid = linux.spawn_detached({ "true" }, 3)
+  check(pid ~= nil, "spawn_detached: a pid")
+  unistd.close(w)
+  -- EOF at once if no one else holds the write end; else after 3 s
+  local ready = poll.rpoll(r, 1000)
+  check(ready == 1 and unistd.read(r, 1) == "", "spawn_detached: the timer holds no fd of the caller")
+  unistd.close(r)
+end
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 
