@@ -231,6 +231,35 @@ do
   check(rc ~= 0 and out:find("api_max_conn_host=0", 1, true), "per address: api_max_conn_host checked")
 end
 
+-- failed logins of all addresses (security audit run-2: a guesser spread
+-- over many addresses): past api_max_fail_all, an address with a failed
+-- login of its own gets 429, one without is served
+do
+  local gport = port + 5
+  pid, errf = start(string.format("nosync listen 127.0.0.1:%d", gport),
+    string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_FAIL=5 BMCLI_API_MAX_FAIL_ALL=2", tokens))
+  check(wait_for(function() return tcp(gport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+    "all addresses: server up")
+  local function from(addr, auth)
+    local c = assert(socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0))
+    assert(socket.bind(c, { family = socket.AF_INET, addr = addr, port = 0 }))
+    assert(socket.connect(c, { family = socket.AF_INET, addr = "127.0.0.1", port = gport }))
+    local st = http.request(c, "GET", "/api/v1/node", { authorization = "Bearer " .. auth }, "", 5000)
+    unistd.close(c)
+    os.execute("sleep 0.3")
+    return st
+  end
+  check(from("127.0.0.2", "wrong-a") == 401 and from("127.0.0.3", "wrong-b") == 401, "all addresses: two failed logins")
+  local st2 = from("127.0.0.2", "tok-apistart-1")
+  check(st2 == 429, "all addresses: 127.0.0.2 with a failure: 429 (got " .. tostring(st2) .. ")")
+  local st4 = from("127.0.0.4", "tok-apistart-1")
+  check(st4 == 200, "all addresses: 127.0.0.4 without one: 200 (got " .. tostring(st4) .. ")")
+  stop(pid)
+  log = read(errf)
+  check(log:find("W: api: 127.0.0.2: refused for now, 2 failed logins of all within 60s", 1, true),
+    "all addresses: warned")
+end
+
 -- tls: listeners (luasec; openssl and curl make the certificate and the
 -- requests); skipped without them
 local tspec = api.parse_listen("tls::8443")

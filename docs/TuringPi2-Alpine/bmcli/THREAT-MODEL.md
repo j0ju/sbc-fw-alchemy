@@ -102,8 +102,9 @@ self-signed certificate after a warning (assumed).
     before any fork; the handshake runs in the request process within 5 s. Enforced: `lib/bmcli/tls.lua`
     `M.context`, `M.accept`; `lib/bmcli/api.lua` `api.run`.
   - I4 TCP peers: at most `api_max_conn` (16) request processes, `api_max_conn_host` (4) of them from one
-    address (IPv6: one /64); an address with `api_max_fail` (10) failed
-    logins in 60 s gets 429 (over TLS after the handshake); unix socket peers are exempt. Enforced:
+    address (IPv6: one /64); an address (IPv6: one /64) with `api_max_fail` (10) failed
+    logins in 60 s gets 429 (over TLS after the handshake), past `api_max_fail_all` (60) of all addresses
+    in 60 s so does every address with one failed login; unix socket peers are exempt. Enforced:
     `lib/bmcli/api.lua` `api.serve`, `tls_connection`, `api.EXIT_AUTH_FAILED`.
   - I5 An internal error answers a generic 500 from the connection wrapper; the access log line uses the raw
     target and the failed-login name with control characters replaced. Enforced: `lib/bmcli/api.lua` `connection`.

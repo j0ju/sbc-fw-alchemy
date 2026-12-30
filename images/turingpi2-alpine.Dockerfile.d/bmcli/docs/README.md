@@ -986,10 +986,13 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     for the others.
 - Limits over TCP (the unix socket has none): at most `api_max_conn=`
   (16) requests at once, and `api_max_conn_host=` (4) of them from one
-  address (IPv6: one /64), more get 503 at once (TLS: closed); an address with
-  `api_max_fail=` (10) failed logins within 60 s gets 429 for the rest of
-  that minute (`W: api: ADDR: 10 failed logins within 60s, refused for
-  now`). Every failed login is a warning (`W: api: failed login from
+  address (IPv6: one /64), more get 503 at once (TLS: closed); an address
+  (IPv6: one /64) with `api_max_fail=` (10) failed logins within 60 s gets
+  429 for the rest of that minute (`W: api: ADDR: 10 failed logins within
+  60s, refused for now`); past `api_max_fail_all=` (60) failed logins of
+  all addresses within 60 s, every address with a failed login of its own
+  gets 429 too (a guesser spread over many addresses: one try per address
+  and minute; clients without a failed login are not affected). Every failed login is a warning (`W: api: failed login from
   ADDR:PORT as user NAME` or `as a token`). `delay` and `timeout` take 0 to
   3600 s (the board lock is held that long).
 - Who may log in: every local user PAM accepts (`pam_unix`), root too.

@@ -543,6 +543,11 @@ api.MAX_CONN = 16
 -- all (security audit run-2)
 api.MAX_CONN_HOST = 4
 api.MAX_FAIL = 10
+-- failed logins of all addresses together per minute; past it, an address
+-- with a failed login of its own is refused at once (a guesser spread
+-- over many addresses gets one try per address and minute)
+api.MAX_FAIL_ALL = 60
+api.ALL_FAILS = "*"
 api.FAIL_WINDOW_S = 60
 
 -- a short answer without a fork (limits); closing at once with the
@@ -606,8 +611,8 @@ end
 -- (returns "reexec": the caller execs itself again). opts: handle(req) ->
 -- status, headers, body; log (bmcli.log logger: access lines at info);
 -- unix (paths to remove at the end); timeout_ms, max_body; on_ready();
--- max_conn, max_conn_host, max_fail (TCP, default api.MAX_CONN,
--- api.MAX_CONN_HOST, api.MAX_FAIL); tls (fd ->
+-- max_conn, max_conn_host, max_fail, max_fail_all (TCP, default
+-- api.MAX_CONN, api.MAX_CONN_HOST, api.MAX_FAIL, api.MAX_FAIL_ALL); tls (fd ->
 -- true: the tls: listeners), tls_ctx (tls.context)
 function api.serve(fds, opts)
   local poll = require("posix.poll")
@@ -622,6 +627,7 @@ function api.serve(fds, opts)
   for _, fd in ipairs(fds) do pfds[fd] = { events = { IN = true } } end
   local max_conn, max_fail = opts.max_conn or api.MAX_CONN, opts.max_fail or api.MAX_FAIL
   local max_host = opts.max_conn_host or api.MAX_CONN_HOST
+  local max_fail_all = opts.max_fail_all or api.MAX_FAIL_ALL
   local children, tcp_children = {}, 0 -- pid -> host (nil for unix)
   local per_host = {}                   -- api.host_key -> request processes
   local fails, warned = {}, {}          -- host -> { times }, host -> until
@@ -651,9 +657,12 @@ function api.serve(fds, opts)
         local k = api.host_key(host)
         per_host[k] = (per_host[k] or 1) > 1 and per_host[k] - 1 or nil
         if how == "exited" and code == api.EXIT_AUTH_FAILED then
-          recent(host)
-          fails[host] = fails[host] or {}
-          table.insert(fails[host], os.time())
+          -- per address (IPv6: per /64, as the request slots) and in all
+          for _, fk in ipairs({ k, api.ALL_FAILS }) do
+            recent(fk)
+            fails[fk] = fails[fk] or {}
+            table.insert(fails[fk], os.time())
+          end
         end
       end
       children[pid] = nil
@@ -670,11 +679,18 @@ function api.serve(fds, opts)
             -- no answer without a handshake, none in the server: closed
             unistd.close(cfd)
             cfd = nil
-          elseif cfd and host and recent(host) >= max_fail then
-            if (warned[host] or 0) < os.time() then
-              opts.log:warning("api: %s: %d failed logins within %ds, refused for now", host, max_fail,
-                api.FAIL_WINDOW_S)
-              warned[host] = os.time() + api.FAIL_WINDOW_S
+          elseif cfd and host and (recent(api.host_key(host)) >= max_fail
+            or (recent(api.host_key(host)) > 0 and recent(api.ALL_FAILS) >= max_fail_all)) then
+            local k = api.host_key(host)
+            if (warned[k] or 0) < os.time() then
+              if recent(k) >= max_fail then
+                opts.log:warning("api: %s: %d failed logins within %ds, refused for now", k, max_fail,
+                  api.FAIL_WINDOW_S)
+              else
+                opts.log:warning("api: %s: refused for now, %d failed logins of all within %ds", k,
+                  recent(api.ALL_FAILS), api.FAIL_WINDOW_S)
+              end
+              warned[k] = os.time() + api.FAIL_WINDOW_S
             end
             if tls then
               -- the 429 over TLS: in the request process
@@ -776,7 +792,8 @@ function api.run(o)
   end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
   local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
-    on_ready = o.on_ready, max_conn = o.max_conn, max_conn_host = o.max_conn_host, max_fail = o.max_fail, tls = tls, tls_ctx = tls_ctx })
+    on_ready = o.on_ready, max_conn = o.max_conn, max_conn_host = o.max_conn_host, max_fail = o.max_fail,
+    max_fail_all = o.max_fail_all, tls = tls, tls_ctx = tls_ctx })
   if A and A.remove_local_token then A:remove_local_token() end
   if r == "reexec" then
     o.log:notice("api: SIGUSR1, executing itself again")
