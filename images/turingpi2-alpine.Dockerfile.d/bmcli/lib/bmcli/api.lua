@@ -511,6 +511,28 @@ end
 -- s with control characters (C0, DEL) as "?", for log lines
 function api.printable(s) return (tostring(s):gsub("[%c\127]", "?")) end
 
+-- the failed logins of host within FAIL_WINDOW_S before t (older ones
+-- dropped, the entry too when none is left)
+function api.recent_fails(fails, host, t)
+  local keep = {}
+  for _, x in ipairs(fails[host] or {}) do
+    if x + api.FAIL_WINDOW_S > t then keep[#keep + 1] = x end
+  end
+  fails[host] = #keep > 0 and keep or nil
+  return #keep
+end
+
+-- drops the hosts without recent failed logins and the warnings that ran
+-- out: the tables would else grow with every address ever refused
+function api.prune_fails(fails, warned, t)
+  local hosts = {}
+  for h in pairs(fails) do hosts[#hosts + 1] = h end
+  for _, h in ipairs(hosts) do api.recent_fails(fails, h, t) end
+  for h, u in pairs(warned) do
+    if u < t then warned[h] = nil end
+  end
+end
+
 -- the exit code of a request process whose credentials were wrong: the
 -- server counts them per address
 api.EXIT_AUTH_FAILED = 3
@@ -608,19 +630,17 @@ function api.serve(fds, opts)
     closing[#closing + 1] = { fd = fd, at = os.time() + 1 }
     if #closing > 64 then unistd.close(table.remove(closing, 1).fd) end
   end
-  local function recent(host)
-    local t, keep = os.time(), {}
-    for _, x in ipairs(fails[host] or {}) do
-      if x + api.FAIL_WINDOW_S > t then keep[#keep + 1] = x end
-    end
-    fails[host] = #keep > 0 and keep or nil
-    return #keep
-  end
+  local function recent(host) return api.recent_fails(fails, host, os.time()) end
+  local next_prune = os.time() + api.FAIL_WINDOW_S
   if opts.on_ready then opts.on_ready() end
   while not stop do
     local n = poll.poll(pfds, 1000)
     if stop then break end
     while closing[1] and closing[1].at <= os.time() do unistd.close(table.remove(closing, 1).fd) end
+    if os.time() >= next_prune then
+      api.prune_fails(fails, warned, os.time())
+      next_prune = os.time() + api.FAIL_WINDOW_S
+    end
     -- reap the finished request processes first: they count no more
     while true do
       local pid, how, code = wait.wait(-1, wait.WNOHANG)

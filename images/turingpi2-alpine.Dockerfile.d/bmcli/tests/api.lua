@@ -666,6 +666,17 @@ do
   check(st == 200, "trailing slashes still stripped: GET /api/v1/node/// 200")
 end
 
+-- the failed-login tables shrink (security audit run-2)
+do
+  local t = 100000
+  local fails = { ["10.0.0.1"] = { t - 120, t - 90 }, ["10.0.0.2"] = { t - 120, t - 10 } }
+  local warned = { ["10.0.0.1"] = t - 1, ["10.0.0.2"] = t + 50 }
+  api.prune_fails(fails, warned, t)
+  check(fails["10.0.0.1"] == nil and #fails["10.0.0.2"] == 1, "prune_fails: old failures and empty hosts dropped")
+  check(warned["10.0.0.1"] == nil and warned["10.0.0.2"] == t + 50, "prune_fails: warnings that ran out dropped")
+  check(api.recent_fails(fails, "10.0.0.2", t + 60) == 0 and fails["10.0.0.2"] == nil, "recent_fails: none left, entry gone")
+end
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 
