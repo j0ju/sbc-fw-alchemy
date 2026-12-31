@@ -10,6 +10,8 @@
 //    every 5 s while the page is visible and no action runs
 //  * switching actions ask first; errors as toasts; the answer log in
 //    "Last actions"
+//  * the header: the breadcrumb; the docs link, the theme switch and the
+//    user with "log out" on the right
 //  * a pending network change (board network set|vlan ... try) shows a
 //    banner with its countdown and Confirm/Revert on every page
 
@@ -182,6 +184,7 @@ function toast(text, cls) {
   setTimeout(() => t.remove(), cls === "err" ? 9000 : 4000);
 }
 function logAnswer(path, a) {
+  if (loginShown) return; // logged out: the sidebar stays empty
   const list = $("#actions");
   const time = new Date().toLocaleTimeString();
   const lines = (a.log || []).filter((l) => l.level !== "debug");
@@ -611,20 +614,12 @@ sub("board", "health", "Health", (el) => page(el,
     ];
   })));
 
-sub("board", "session", "Session", (el) => {
-  el.append(card("Session", kv([["user", user || "(unknown)"], ["board", info && info.model]]),
-    h("div", { class: "row" }, h("button", { type: "button", text: "Log out", onclick: logout })),
-    h("p", { class: "hint", text: "board save, sync and restore are on the CLI for now." })));
-  return null;
-});
-
 const SECTIONS = [
   { id: "dash", title: "Dash(board)" },
   { id: "nodes", title: "Nodes" },
   { id: "network", title: "Network" },
   { id: "images", title: "Images" },
   { id: "board", title: "Board" },
-  { id: "docs", title: "Docs", href: "/docs/" },
 ];
 
 //--- login, navigation, routing ---
@@ -636,6 +631,14 @@ function showLogin(msg) {
   loginShown = true;
   refresh = null;
   $("#title").textContent = "Log in";
+  // no session (any more): the bubble says so, the sidebar is empty
+  user = "";
+  sessionStorage.removeItem("bmcli_user");
+  showUser();
+  $("#nav").replaceChildren();
+  $("#actions").replaceChildren();
+  $("#lastlog").hidden = true;
+  $("#board").textContent = "";
   $("#pending").hidden = true;
   const err = h("p", { class: "err", id: "login-err", text: msg && msg !== "authentication required" ? msg : "" });
   const f = h("form", {},
@@ -656,6 +659,31 @@ function showLogin(msg) {
   f.user.focus();
 }
 
+// the header's bubble: the user and "log out", or "Logged out"
+function showUser() {
+  const who = $("#who");
+  who.classList.toggle("out", !user);
+  who.querySelector(".bubble").textContent = user ? user.slice(0, 1) : "";
+  who.title = user ? "logged in as " + user : "";
+  $("#who-name").textContent = user || "Logged out";
+  $("#logout").hidden = !user;
+}
+
+// the theme switch: the choice in localStorage, else the browser's
+const darkQuery = matchMedia("(prefers-color-scheme: dark)");
+function theme() { return document.documentElement.dataset.theme || (darkQuery.matches ? "dark" : "light"); }
+function showTheme() {
+  const dark = theme() === "dark", b = $("#theme");
+  b.textContent = dark ? "\u2600" : "\u263e";
+  b.title = dark ? "light mode" : "dark mode";
+  b.setAttribute("aria-label", b.title);
+}
+function setTheme(t) {
+  if (t) document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+}
+setTheme(localStorage.getItem("bmcli_theme"));
+
 async function logout() {
   const a = await call("POST", API + "/logout", {});
   // a failed logout leaves the session valid: say so, stay (a 401: the
@@ -664,8 +692,6 @@ async function logout() {
     toast("Logout failed, the session is still valid: " + errText(a), "err");
     return;
   }
-  sessionStorage.removeItem("bmcli_user");
-  user = "";
   showLogin("logged out");
 }
 
@@ -673,11 +699,6 @@ function buildNav() {
   const nav = $("#nav");
   nav.replaceChildren();
   for (const s of SECTIONS) {
-    if (s.href) {
-      nav.append(h("div", { class: "group", text: s.title }),
-        h("a", { href: s.href, target: "_blank", rel: "noopener", class: "ext", text: "Open the docs" }));
-      continue;
-    }
     nav.append(h("div", { class: "group", text: s.title }));
     for (const x of SUBS.filter((y) => y.section === s.id)) {
       nav.append(h("a", { href: `#/${x.section}/${x.sub}`, "data-route": `${x.section}/${x.sub}`, text: x.title }));
@@ -722,7 +743,8 @@ async function start() {
   }
   info = a.result;
   $("#board").textContent = info.model || info.board || "";
-  $("#who").textContent = user ? "user " + user : "";
+  showUser();
+  $("#lastlog").hidden = false;
   buildNav();
   route();
   refreshPending();
@@ -743,5 +765,17 @@ document.addEventListener("DOMContentLoaded", () => {
     $("#menu").setAttribute("aria-expanded", String(!side.classList.contains("closed")));
   });
   $("#side").classList.add("closed");
+  $("#logout").addEventListener("click", logout);
+  $("#theme").addEventListener("click", () => {
+    const t = theme() === "dark" ? "light" : "dark";
+    // back to the browser's choice when it matches
+    if (t === (darkQuery.matches ? "dark" : "light")) localStorage.removeItem("bmcli_theme");
+    else localStorage.setItem("bmcli_theme", t);
+    setTheme(localStorage.getItem("bmcli_theme"));
+    showTheme();
+  });
+  darkQuery.addEventListener("change", showTheme);
+  showTheme();
+  showUser();
   start();
 });

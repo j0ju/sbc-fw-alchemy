@@ -20,7 +20,7 @@
       <span id="board" class="muted"></span>
     </div>
     <nav id="nav" aria-label="sections"></nav>
-    <section id="lastlog" aria-label="last actions">
+    <section id="lastlog" aria-label="last actions" hidden>
       <h3>Last actions</h3>
       <ol id="actions"></ol>
     </section>
@@ -28,7 +28,15 @@
   <main id="main">
     <header id="bar">
       <h1 id="title">bmcli</h1>
-      <span id="who" class="muted"></span>
+      <div id="tools">
+        <a id="docs" class="ext" href="/docs/" target="_blank" rel="noopener">Docs</a>
+        <button id="theme" class="icon" type="button" aria-label="dark mode" title="dark mode">&#9790;</button>
+        <div id="who" class="who out">
+          <span class="bubble" aria-hidden="true"></span>
+          <span class="who-text"><span id="who-name">Logged out</span>
+            <button id="logout" class="link" type="button" hidden>log out</button></span>
+        </div>
+      </div>
     </header>
     <div id="pending" class="banner" hidden></div>
     <div id="content"></div>
