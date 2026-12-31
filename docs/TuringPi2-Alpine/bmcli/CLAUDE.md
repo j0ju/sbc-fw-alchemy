@@ -1072,7 +1072,15 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   theme too (light grey in light mode, user 12/2026). The brand row and
   the header share `--bar-h` (54 px, user: the smaller one), so their
   bottom lines align; `.brand` is `flex: none` (the sidebar's flex column
-  shrank it). Theme:
+  shrank it). Themes `40c3` and `40c3-light` (user, 12/2026): the 40C3
+  style guide (CC0; light after its "Light Interfaces" page, the "+4
+  light colours" of its changelog are not in v1.4); the switch cycles
+  light -> dark -> 40C3 -> 40C3 light and shows the next one. Fonts in
+  `www/gui/fonts/` (WOFF2 from the design package, Hack without italics,
+  licence texts next to them, `bmcli/LICENSES.external.md`): Jersey 10
+  is OFL, Hack is MIT + Bitstream Vera (not OFL). The server types
+  `.woff2` as `font/woff2`; 350 installs `www/gui` with subdirectories.
+  Numbers and units joined by a no-break space (Hack is wide). Theme:
   colours as `light-dark()`, `color-scheme` follows the browser unless
   `data-theme` on `<html>` (localStorage `bmcli_theme`, dropped when the
   choice equals the browser's).
