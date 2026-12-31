@@ -517,7 +517,7 @@ serves its `index.html`. GET and HEAD only (else 405). Only paths of
 no symlinks: anything else is 404. Headers: `Content-Security-Policy:
 default-src 'self'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options:
 DENY`, `Cache-Control: no-cache`; the type by extension (html, css, js,
-svg, png, json, txt, else `application/octet-stream`).
+svg, png, json, txt, woff2, else `application/octet-stream`).
 
 ### `GET /metrics`
 

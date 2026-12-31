@@ -80,12 +80,12 @@ function bytes(n, dec) {
   const u = dec ? ["B", "kB", "MB", "GB", "TB"] : ["B", "KiB", "MiB", "GiB", "TiB"];
   let i = 0;
   while (n >= base && i < u.length - 1) { n /= base; i++; }
-  return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];
+  return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + "\u00a0" + u[i]; // no-break space: number and unit stay together
 }
 // a disk size as bmcli shows it: GiB with one decimal, below 0.9 GiB whole MiB
 function diskSize(n) {
   if (n === undefined || n === null) return "–";
-  return n < 0.9 * 2 ** 30 ? Math.round(n / 2 ** 20) + " MiB" : (n / 2 ** 30).toFixed(1) + " GiB";
+  return n < 0.9 * 2 ** 30 ? Math.round(n / 2 ** 20) + "\u00a0MiB" : (n / 2 ** 30).toFixed(1) + "\u00a0GiB";
 }
 function dur(s) {
   if (s === undefined || s === null) return "–";
@@ -307,7 +307,7 @@ sub("dash", "overview", "Overview", (el) => page(el,
         const on = m.get("bmcd_node_power_on_seconds", { node: "node" + n });
         return card([dot(powerCls(st.power)), "node" + n, h("span", { class: "right muted", text: inv.type || "" })],
           kv([["power", st.power], ["on for", on !== undefined ? dur(on) : null],
-            ["link", link === undefined ? null : link ? (speed ? speed / 1e6 + " Mb/s" : "up") : "down"],
+            ["link", link === undefined ? null : link ? (speed ? speed / 1e6 + "\u00a0Mb/s" : "up") : "down"],
             ["msd", byNode(b.status.msd, n) ? "yes" : null]]),
           h("div", { class: "row" },
             st.power === "on"
@@ -500,7 +500,7 @@ sub("network", "uplinks", "Uplinks", (el) => {
       h("label", { class: "inline" }, h("input", { type: "checkbox", name: "ports", value: u.port, checked: keep.has(u.port) }), u.port)));
     return card("Uplink ports", table(["port", "in use", "master", "link", "PVID", "tagged", "live"], n.uplinks.map((u) =>
       h("tr", {}, td(u.port), td(u.active ? pill("yes", "on") : "no"), td(u.master || "–"),
-        td(u.carrier === undefined ? "–" : u.carrier ? `up${u.speed ? " " + u.speed + " Mb/s" : ""}` : "down"),
+        td(u.carrier === undefined ? "–" : u.carrier ? `up${u.speed ? " " + u.speed + "\u00a0Mb/s" : ""}` : "down"),
         td(pvidText(u.pvid)), td(vids(u.tagged)),
         td(u.differs ? pill(`differs: ${pvidText(u.live && u.live.pvid)} / ${vids(u.live && u.live.tagged)}`, "warn") : u.active ? pill("as set", "on") : "–")))));
   }), card("Change", form));
@@ -520,7 +520,7 @@ sub("network", "switch", "Switch", (el) => page(el,
       const orx = m.get("bmcd_switch_port_rx_octets_total", { port }), otx = m.get("bmcd_switch_port_tx_octets_total", { port });
       const l = link !== undefined ? link : v.carrier;
       return card([dot(l ? "on" : ""), port, h("span", { class: "right muted", text: up ? "uplink" : "node" })],
-        kv([["link", l === undefined ? "–" : l ? (speed ? speed / 1e6 + " Mb/s" : v.speed ? v.speed + " Mb/s" : "up") : "down"],
+        kv([["link", l === undefined ? "–" : l ? (speed ? speed / 1e6 + "\u00a0Mb/s" : v.speed ? v.speed + "\u00a0Mb/s" : "up") : "down"],
           ["rx / tx", rx !== undefined || tx !== undefined ? `${bytes(rx)} / ${bytes(tx)}` : null],
           ["switch rx / tx", orx !== undefined || otx !== undefined ? `${bytes(orx)} / ${bytes(otx)}` : null],
           ["master", v.master], ["PVID", v.active === false ? null : pvidText(v.pvid)],
@@ -669,17 +669,25 @@ function showUser() {
   $("#logout").hidden = !user;
 }
 
-// the theme switch: the choice in localStorage, else the browser's
+// the theme switch: light -> dark -> 40C3 -> 40C3 light -> light; the
+// choice in localStorage, else the browser's; the button shows the next one
 const darkQuery = matchMedia("(prefers-color-scheme: dark)");
-function theme() { return document.documentElement.dataset.theme || (darkQuery.matches ? "dark" : "light"); }
+const THEMES = { light: ["\u2600", "light mode"], dark: ["\u263e", "dark mode"],
+  "40c3": ["\u25a3", "40C3 dark"], "40c3-light": ["\u25a2", "40C3 light"] };
+const browserTheme = () => (darkQuery.matches ? "dark" : "light");
+function theme() { return document.documentElement.dataset.theme || browserTheme(); }
+function nextTheme() {
+  const names = Object.keys(THEMES);
+  return names[(names.indexOf(theme()) + 1) % names.length];
+}
 function showTheme() {
-  const dark = theme() === "dark", b = $("#theme");
-  b.textContent = dark ? "\u2600" : "\u263e";
-  b.title = dark ? "light mode" : "dark mode";
-  b.setAttribute("aria-label", b.title);
+  const [icon, title] = THEMES[nextTheme()], b = $("#theme");
+  b.textContent = icon;
+  b.title = title;
+  b.setAttribute("aria-label", title);
 }
 function setTheme(t) {
-  if (t) document.documentElement.dataset.theme = t;
+  if (t && THEMES[t]) document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
 }
 setTheme(localStorage.getItem("bmcli_theme"));
@@ -767,9 +775,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#side").classList.add("closed");
   $("#logout").addEventListener("click", logout);
   $("#theme").addEventListener("click", () => {
-    const t = theme() === "dark" ? "light" : "dark";
+    const t = nextTheme();
     // back to the browser's choice when it matches
-    if (t === (darkQuery.matches ? "dark" : "light")) localStorage.removeItem("bmcli_theme");
+    if (t === browserTheme()) localStorage.removeItem("bmcli_theme");
     else localStorage.setItem("bmcli_theme", t);
     setTheme(localStorage.getItem("bmcli_theme"));
     showTheme();

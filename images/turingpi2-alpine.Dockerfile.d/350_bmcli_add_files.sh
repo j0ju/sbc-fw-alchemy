@@ -40,9 +40,10 @@ for f in "$BMCLI_SRC"/lib/bmcli/hal/linux.lua "$BMCLI_SRC"/lib/bmcli/hal/dryrun.
 done
 # the web GUI, static files served by the API server below /gui/
 # (api_www=, default /opt/bmcli/www); /docs/ next to it comes from 150
+# (with fonts/: the 40C3 themes' fonts and their licences)
 mkdir -p "/target$BMCLI_PREFIX/www/gui"
-for f in "$BMCLI_SRC"/www/gui/*; do
-  install -m 0644 "$f" "/target$BMCLI_PREFIX/www/gui/"
+( cd "$BMCLI_SRC/www/gui" && find . -type f ) | while read -r f; do
+  install -D -m 0644 "$BMCLI_SRC/www/gui/$f" "/target$BMCLI_PREFIX/www/gui/$f"
 done
 # user callables in PATH: relative symlinks in /usr/local/bin
 mkdir -p /target/usr/local/bin

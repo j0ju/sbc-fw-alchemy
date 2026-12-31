@@ -454,6 +454,7 @@ do
   put("/gui/logo.svg", "<svg/>")
   put("/gui/sub/index.html", "sub")
   put("/gui/data.bin", "\0")
+  put("/gui/sub/f.woff2", "wOF2")
   put("/docs/index.html", "<p>docs</p>")
   put("/secret.txt", "secret")
   local refused = 0
@@ -475,6 +476,7 @@ do
     and h["x-frame-options"] == "DENY" and h["cache-control"] == "no-cache", "static: security headers")
   for p, ty in pairs({ ["/gui/app.js"] = "^text/javascript", ["/gui/app.css"] = "^text/css",
     ["/gui/logo.svg"] = "^image/svg%+xml", ["/gui/data.bin"] = "^application/octet%-stream",
+    ["/gui/sub/f.woff2"] = "^font/woff2$",
     ["/docs/index.html"] = "^text/html" }) do
     st, h = get(p)
     check(st == 200 and h["content-type"]:find(ty), "static: content type of " .. p)
