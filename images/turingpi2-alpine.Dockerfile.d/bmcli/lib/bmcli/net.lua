@@ -556,7 +556,7 @@ function net.try(o, old, new, seconds, what)
   local ok, e = pending_write(o, p)
   if not ok then return nil, e end
   local pid, pe = o.hal.spawn_detached({ net.bmcli_bin(), "-L", "board", "network", "revert", p.id }, seconds,
-    { BMCLI_LOCK_WAIT = "60" })
+    { BMCLI_LOCK_WAIT = "60", BMCLI_NET_TIMER = "1" })
   if not pid then
     o.hal.remove(net.pending_path(o))
     return nil, pe
@@ -570,11 +570,19 @@ function net.try(o, old, new, seconds, what)
   end
   local r, ae = net.apply(o, new)
   if not r then
-    -- back to old, now
+    -- back to old, now; if that fails too, the try stays pending and its
+    -- timer tries again (security audit run-2: the timer was killed, the
+    -- half applied config stayed with nothing left to undo it)
     local back = net.apply(o, old)
+    if not back then
+      o:event("net: change %s failed, the revert too: the timer tries again in %d s", p.id, seconds)
+      ae.errmsg = ae.errmsg .. string.format(" (revert failed too: still pending as %s, reverted in %d s,"
+        .. " or 'board network revert')", p.id, seconds)
+      return nil, ae
+    end
     o.hal.kill_timer(pid, p.id)
     o.hal.remove(net.pending_path(o))
-    ae.errmsg = ae.errmsg .. (back and " (reverted)" or " (revert failed too)")
+    ae.errmsg = ae.errmsg .. " (reverted)"
     return nil, ae
   end
   return { id = p.id, seconds = seconds, deadline = p.deadline, applied = r }
@@ -594,7 +602,9 @@ function net.confirm(o, id, t)
 end
 
 -- the pending try undone: its old config applied. id given and not the
--- pending one (a late timer): { nothing = true }. { id, applied } | nil, err
+-- pending one (a late timer): { nothing = true }. timer: the call of the
+-- try's own timer (it is not killed; the event says why). { id, applied }
+-- | nil, err
 function net.revert(o, id, timer)
   local p = net.pending(o)
   if not p or (id and id ~= p.id) then return { nothing = true } end

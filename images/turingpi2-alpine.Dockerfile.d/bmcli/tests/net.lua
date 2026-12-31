@@ -163,7 +163,7 @@ if run_dir then
   check(p and p.id == tr.id and p.pid and p.old.mode == "bridge" and p.new.mode == "bond", "try: pending file")
   check(p and p.remaining and p.remaining <= 120 and p.remaining >= 118, "try: deadline")
   local log = table.concat(mock.ctl_log(), "\n")
-  check(log:find("timer %d+: 120s BMCLI_LOCK_WAIT=60 /opt/bmcli/bin/bmcli %-L board network revert " .. tr.id),
+  check(log:find("timer %d+: 120s BMCLI_LOCK_WAIT=60 BMCLI_NET_TIMER=1 /opt/bmcli/bin/bmcli %-L board network revert " .. tr.id),
     "try: timer started")
   local _, be = net.try(o, old, new, 60, "again")
   check(be and be.kind == "busy", "try: a second one busy")
@@ -222,6 +222,21 @@ check(#pn.vlans.node1 == 4 and pn.vlans.node1[1].pvid and pn.vlans.node1[4].vid 
 check(pn.vlans.sw0 == nil, "parse_net: the bridge itself left out")
 local lp2 = net.port_from_live(pn.vlans.node1)
 check(lp2.pvid == 4094 and same(lp2.tagged, { 10, 11, 12 }), "port_from_live")
+
+--- the timer of hal/linux.lua inherits no fd of the caller (an API
+-- request's client socket: the answer waited for the timer)
+do
+  local unistd = require("posix.unistd")
+  local poll = require("posix.poll")
+  local r, w = unistd.pipe()
+  local pid = linux.spawn_detached({ "true" }, 3)
+  check(pid ~= nil, "spawn_detached: a pid")
+  unistd.close(w)
+  -- EOF at once if no one else holds the write end; else after 3 s
+  local ready = poll.rpoll(r, 1000)
+  check(ready == 1 and unistd.read(r, 1) == "", "spawn_detached: the timer holds no fd of the caller")
+  unistd.close(r)
+end
 
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)

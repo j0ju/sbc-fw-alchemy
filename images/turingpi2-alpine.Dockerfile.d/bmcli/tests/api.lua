@@ -619,6 +619,64 @@ do
   check(cpu < 1, string.format("16 KiB header parsed in linear time (%.3f s CPU)", cpu))
 end
 
+-- the request head: read in linear time when the peer sends it in tiny
+-- pieces (buf .. chunk and a find on all of buf per recv: 3 s CPU for 16 KiB
+-- in 1-byte records; security audit run-2). A fake connection gives 1 byte
+-- per recv; a blank line split over two recvs is still found.
+do
+  local function conn(data)
+    local i = 0
+    return { recv = function(_, _) i = i + 1; if i > #data then return "" end return data:sub(i, i) end }
+  end
+  local head = "GET /api/v1 HTTP/1.1\r\nX: " .. string.rep("a", 16300) .. "\r\n\r\n"
+  local t0 = os.clock()
+  local req = http.read_request(conn(head), { timeout_ms = 20000 })
+  local cpu = os.clock() - t0
+  check(req and req.headers.x == string.rep("a", 16300), "1-byte recvs: the head is read")
+  check(cpu < 0.5, string.format("1-byte recvs: 16 KiB head in linear time (%.3f s CPU)", cpu))
+  req = http.read_request(conn("POST /x HTTP/1.1\nContent-Length: 3\n\nabcdef"), { timeout_ms = 5000 })
+  check(req and req.body == "abc" and req.path == "/x", "1-byte recvs: LF only head, body by Content-Length")
+  local st = select(2, http.read_request(conn("GET / HTTP/1.1\r\nX: " .. string.rep("a", 17000)), { timeout_ms = 5000 }))
+  check(st == 431, "1-byte recvs: a head over 16 KiB gets 431")
+end
+
+-- the answer is written within a deadline: a peer that stops reading does
+-- not hold the request process forever (security audit run-2: the plain
+-- listener's slots were held so)
+do
+  local a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0)
+  local t0 = http.now_ms()
+  local ok, e = http.send_all(a, string.rep("x", 8 * 1024 * 1024), 500)
+  local dt = http.now_ms() - t0
+  unistd.close(a)
+  unistd.close(b)
+  check(not ok and e == "timeout", "send_all to a peer that does not read: timeout (" .. tostring(e) .. ")")
+  check(dt >= 400 and dt < 3000, "send_all: within its deadline (" .. dt .. " ms)")
+end
+
+-- the request path: trailing slashes stripped in linear time, before auth
+-- ("/" x 16300 .. "x" took 1.4 s CPU; security audit run-2)
+do
+  local t0 = os.clock()
+  local st = call("GET", string.rep("/", 16300) .. "x")
+  local cpu = os.clock() - t0
+  check(st == 404 or st == 401, "16 KiB slash path: answered (" .. tostring(st) .. ")")
+  check(cpu < 0.5, string.format("16 KiB slash path in linear time (%.3f s CPU)", cpu))
+  st = call("GET", "/api/v1/node///")
+  check(st == 200, "trailing slashes still stripped: GET /api/v1/node/// 200")
+end
+
+-- the failed-login tables shrink (security audit run-2)
+do
+  local t = 100000
+  local fails = { ["10.0.0.1"] = { t - 120, t - 90 }, ["10.0.0.2"] = { t - 120, t - 10 } }
+  local warned = { ["10.0.0.1"] = t - 1, ["10.0.0.2"] = t + 50 }
+  api.prune_fails(fails, warned, t)
+  check(fails["10.0.0.1"] == nil and #fails["10.0.0.2"] == 1, "prune_fails: old failures and empty hosts dropped")
+  check(warned["10.0.0.1"] == nil and warned["10.0.0.2"] == t + 50, "prune_fails: warnings that ran out dropped")
+  check(api.recent_fails(fails, "10.0.0.2", t + 60) == 0 and fails["10.0.0.2"] == nil, "recent_fails: none left, entry gone")
+end
+
 print(string.format("checks: %d, failed: %d", checks, failed))
 os.exit(failed == 0 and 0 or 1)
 

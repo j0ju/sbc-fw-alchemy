@@ -284,7 +284,11 @@ function api.handle(req, env)
   if not cjson_ok then return 500, { ["content-type"] = "text/plain" }, "lua5.4-cjson is missing\n" end
   local sst, sh, sb = api.static(req, env.www)
   if sst then return sst, sh, sb end
-  local path = req.path:gsub("/+$", "")
+  -- no gsub("/+$"): unanchored, it backtracks, O(n^2) on "//...//x" before
+  -- auth (1.4 s CPU for 16 KiB; security audit run-2)
+  local e = #req.path
+  while e > 0 and req.path:byte(e) == 47 do e = e - 1 end
+  local path = req.path:sub(1, e)
   if env.auth then
     if path == "/api/v1/login" then
       if req.method ~= "POST" then return fail(405, "usage", "use POST") end
@@ -489,17 +493,44 @@ local function connection(fd, peer, opts, t0)
     http.write_response(fd, s, h, b)
     if req.auth_failed then
       -- control characters out: the name is the client's
-      opts.log:warning("api: failed login from %s as %s", peer, (req.auth_failed:gsub("%c", "?")))
+      opts.log:warning("api: failed login from %s as %s", peer, api.printable(req.auth_failed))
     end
   elseif st then
     http.write_response(fd, st, { ["content-type"] = "application/json" },
       api.encode({ ok = false, error = { kind = "usage", message = msg } }) .. "\n")
   end
   if status then
-    opts.log:info("%s %s %s %d %s %dms", peer, req and req.method or "-", req and req.target or "-",
-      status, user, http.now_ms() - t0)
+    -- the target and user as the client sent them: control characters out
+    -- (an ESC sequence would reach a terminal reading the log)
+    opts.log:info("%s %s %s %d %s %dms", peer, req and req.method or "-", api.printable(req and req.target or "-"),
+      status, api.printable(user), http.now_ms() - t0)
   end
   return req and req.auth_failed and api.EXIT_AUTH_FAILED or 0
+end
+
+-- s with control characters (C0, DEL) as "?", for log lines
+function api.printable(s) return (tostring(s):gsub("[%c\127]", "?")) end
+
+-- the failed logins of host within FAIL_WINDOW_S before t (older ones
+-- dropped, the entry too when none is left)
+function api.recent_fails(fails, host, t)
+  local keep = {}
+  for _, x in ipairs(fails[host] or {}) do
+    if x + api.FAIL_WINDOW_S > t then keep[#keep + 1] = x end
+  end
+  fails[host] = #keep > 0 and keep or nil
+  return #keep
+end
+
+-- drops the hosts without recent failed logins and the warnings that ran
+-- out: the tables would else grow with every address ever refused
+function api.prune_fails(fails, warned, t)
+  local hosts = {}
+  for h in pairs(fails) do hosts[#hosts + 1] = h end
+  for _, h in ipairs(hosts) do api.recent_fails(fails, h, t) end
+  for h, u in pairs(warned) do
+    if u < t then warned[h] = nil end
+  end
 end
 
 -- the exit code of a request process whose credentials were wrong: the
@@ -508,7 +539,15 @@ api.EXIT_AUTH_FAILED = 3
 -- TCP limits: requests at once; failed logins per address and minute, then
 -- 429 for the rest of that minute (the local unix socket has none)
 api.MAX_CONN = 16
+-- of them from one address (IPv6: one /64) at most: one peer cannot take
+-- all (security audit run-2)
+api.MAX_CONN_HOST = 4
 api.MAX_FAIL = 10
+-- failed logins of all addresses together per minute; past it, an address
+-- with a failed login of its own is refused at once (a guesser spread
+-- over many addresses gets one try per address and minute)
+api.MAX_FAIL_ALL = 60
+api.ALL_FAILS = "*"
 api.FAIL_WINDOW_S = 60
 
 -- a short answer without a fork (limits); closing at once with the
@@ -548,11 +587,32 @@ local function peer_host(addr)
   return addr and addr.addr and tostring(addr.addr) or "-"
 end
 
+-- the address a per-address limit counts: IPv4 (also IPv4-mapped IPv6) as
+-- it is, IPv6 as its /64 (a host has many of those)
+function api.host_key(host)
+  local v4 = host:match("^::[fF][fF][fF][fF]:(%d+%.%d+%.%d+%.%d+)$")
+  if v4 then return v4 end
+  if not host:find(":", 1, true) then return host end
+  local a, b = host:match("^(.-)::(.*)$")
+  local head = {}
+  for g in (a or host):gmatch("[^:]+") do head[#head + 1] = g end
+  if a then
+    local tail = 0
+    for _ in b:gmatch("[^:]+") do tail = tail + 1 end
+    for _ = 1, 8 - #head - tail do head[#head + 1] = "0" end
+    for g in b:gmatch("[^:]+") do head[#head + 1] = g end
+  end
+  local t = {}
+  for i = 1, 4 do t[i] = string.format("%x", tonumber(head[i] or "0", 16) or 0) end
+  return table.concat(t, ":") .. "::/64"
+end
+
 -- serves the listener fds until SIGTERM or SIGINT (returns true) or SIGUSR1
 -- (returns "reexec": the caller execs itself again). opts: handle(req) ->
 -- status, headers, body; log (bmcli.log logger: access lines at info);
 -- unix (paths to remove at the end); timeout_ms, max_body; on_ready();
--- max_conn, max_fail (TCP, default api.MAX_CONN, api.MAX_FAIL); tls (fd ->
+-- max_conn, max_conn_host, max_fail, max_fail_all (TCP, default
+-- api.MAX_CONN, api.MAX_CONN_HOST, api.MAX_FAIL, api.MAX_FAIL_ALL); tls (fd ->
 -- true: the tls: listeners), tls_ctx (tls.context)
 function api.serve(fds, opts)
   local poll = require("posix.poll")
@@ -566,26 +626,27 @@ function api.serve(fds, opts)
   local pfds = {}
   for _, fd in ipairs(fds) do pfds[fd] = { events = { IN = true } } end
   local max_conn, max_fail = opts.max_conn or api.MAX_CONN, opts.max_fail or api.MAX_FAIL
+  local max_host = opts.max_conn_host or api.MAX_CONN_HOST
+  local max_fail_all = opts.max_fail_all or api.MAX_FAIL_ALL
   local children, tcp_children = {}, 0 -- pid -> host (nil for unix)
+  local per_host = {}                   -- api.host_key -> request processes
   local fails, warned = {}, {}          -- host -> { times }, host -> until
   local closing = {}                     -- refused: { fd, at }, closed 1 s later (64 at most)
   local function refused(fd)
     closing[#closing + 1] = { fd = fd, at = os.time() + 1 }
     if #closing > 64 then unistd.close(table.remove(closing, 1).fd) end
   end
-  local function recent(host)
-    local t, keep = os.time(), {}
-    for _, x in ipairs(fails[host] or {}) do
-      if x + api.FAIL_WINDOW_S > t then keep[#keep + 1] = x end
-    end
-    fails[host] = #keep > 0 and keep or nil
-    return #keep
-  end
+  local function recent(host) return api.recent_fails(fails, host, os.time()) end
+  local next_prune = os.time() + api.FAIL_WINDOW_S
   if opts.on_ready then opts.on_ready() end
   while not stop do
     local n = poll.poll(pfds, 1000)
     if stop then break end
     while closing[1] and closing[1].at <= os.time() do unistd.close(table.remove(closing, 1).fd) end
+    if os.time() >= next_prune then
+      api.prune_fails(fails, warned, os.time())
+      next_prune = os.time() + api.FAIL_WINDOW_S
+    end
     -- reap the finished request processes first: they count no more
     while true do
       local pid, how, code = wait.wait(-1, wait.WNOHANG)
@@ -593,10 +654,15 @@ function api.serve(fds, opts)
       local host = children[pid]
       if host then
         tcp_children = tcp_children - 1
+        local k = api.host_key(host)
+        per_host[k] = (per_host[k] or 1) > 1 and per_host[k] - 1 or nil
         if how == "exited" and code == api.EXIT_AUTH_FAILED then
-          recent(host)
-          fails[host] = fails[host] or {}
-          table.insert(fails[host], os.time())
+          -- per address (IPv6: per /64, as the request slots) and in all
+          for _, fk in ipairs({ k, api.ALL_FAILS }) do
+            recent(fk)
+            fails[fk] = fails[fk] or {}
+            table.insert(fails[fk], os.time())
+          end
         end
       end
       children[pid] = nil
@@ -608,15 +674,23 @@ function api.serve(fds, opts)
           local host = addr and addr.family ~= socket.AF_UNIX and peer_host(addr) or nil
           local tls = opts.tls and opts.tls[fd]
           local locked = false
-          if cfd and host and tls and tcp_children >= max_conn then
+          local full = host and (tcp_children >= max_conn or (per_host[api.host_key(host)] or 0) >= max_host)
+          if cfd and full and tls then
             -- no answer without a handshake, none in the server: closed
             unistd.close(cfd)
             cfd = nil
-          elseif cfd and host and recent(host) >= max_fail then
-            if (warned[host] or 0) < os.time() then
-              opts.log:warning("api: %s: %d failed logins within %ds, refused for now", host, max_fail,
-                api.FAIL_WINDOW_S)
-              warned[host] = os.time() + api.FAIL_WINDOW_S
+          elseif cfd and host and (recent(api.host_key(host)) >= max_fail
+            or (recent(api.host_key(host)) > 0 and recent(api.ALL_FAILS) >= max_fail_all)) then
+            local k = api.host_key(host)
+            if (warned[k] or 0) < os.time() then
+              if recent(k) >= max_fail then
+                opts.log:warning("api: %s: %d failed logins within %ds, refused for now", k, max_fail,
+                  api.FAIL_WINDOW_S)
+              else
+                opts.log:warning("api: %s: refused for now, %d failed logins of all within %ds", k,
+                  recent(api.ALL_FAILS), api.FAIL_WINDOW_S)
+              end
+              warned[k] = os.time() + api.FAIL_WINDOW_S
             end
             if tls then
               -- the 429 over TLS: in the request process
@@ -626,7 +700,7 @@ function api.serve(fds, opts)
               refused(cfd)
               cfd = nil
             end
-          elseif cfd and host and tcp_children >= max_conn then
+          elseif cfd and full then
             refuse_now(cfd, 503, "too many requests at once, try again")
             refused(cfd)
             cfd = nil
@@ -653,7 +727,11 @@ function api.serve(fds, opts)
               opts.log:err("fork failed")
             else
               children[pid] = host or false
-              if host then tcp_children = tcp_children + 1 end
+              if host then
+                tcp_children = tcp_children + 1
+                local k = api.host_key(host)
+                per_host[k] = (per_host[k] or 0) + 1
+              end
             end
           end
         end
@@ -714,7 +792,8 @@ function api.run(o)
   end
   o.log:notice("api: serving %s", table.concat(o.listen, ", "))
   local r = api.serve(fds, { handle = function(req) return api.handle(req, o.env) end, log = o.log, unix = unix,
-    on_ready = o.on_ready, max_conn = o.max_conn, max_fail = o.max_fail, tls = tls, tls_ctx = tls_ctx })
+    on_ready = o.on_ready, max_conn = o.max_conn, max_conn_host = o.max_conn_host, max_fail = o.max_fail,
+    max_fail_all = o.max_fail_all, tls = tls, tls_ctx = tls_ctx })
   if A and A.remove_local_token then A:remove_local_token() end
   if r == "reexec" then
     o.log:notice("api: SIGUSR1, executing itself again")

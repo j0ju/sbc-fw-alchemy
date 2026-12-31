@@ -899,7 +899,9 @@ network: mode bond (id bcb4d708) confirmed, stored
   once, reverted after `try` seconds (default 120, 10..3600) unless
   `bmcli board network confirm` comes first; `revert` goes back at once.
   One try at a time (another one is refused: busy). The timer is a
-  detached `bmcli board network revert ID`; a reboot before the
+  detached `bmcli board network revert ID` (with `BMCLI_NET_TIMER=1`: it
+  retries while the board is busy); `revert ID` by hand or the GUI's
+  Revert stops the timer and fails at once when busy; a reboot before the
   confirmation boots the stored (old) config. Confirmed changes go into
   the state (`net_mode`, `net_bond_mode`, `net_bond_hash`,
   `net_bond_lacp_rate`, `uplink_<port>_vlan_pvid|tagged`), `board sync`
@@ -972,8 +974,10 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     user's `/etc/shadow` entry changes: a new password, `passwd -l`,
     `userdel`, or its expiry date passing (the session file keeps a hash
     of the password field and the expiry date, checked on every use).
-    Users not in `/etc/shadow` (another PAM backend) are not checked
-    again: end their sessions by hand. Sessions live in
+    Once a minute at most, a session's user goes through the account
+    phase of PAM again (`bmcli-checkpassword-pam -a bmcli-api`, no
+    password): refused there (a group rule, password aging, another
+    backend), the session ends at its next use. Sessions live in
     `/run/bmcli/sessions` (gone at reboot); `rm /run/bmcli/sessions/*`
     ends all of them.
   - A static token (`Authorization: Bearer TOKEN`) from
@@ -983,10 +987,14 @@ error. `bmcli -v` names the route first: `I: hal linux, board v2_4
     `image`, `metrics` = `/metrics`, `*` all; `/api/v1`, the route list, always), 403
     for the others.
 - Limits over TCP (the unix socket has none): at most `api_max_conn=`
-  (16) requests at once, more get 503 at once; an address with
-  `api_max_fail=` (10) failed logins within 60 s gets 429 for the rest of
-  that minute (`W: api: ADDR: 10 failed logins within 60s, refused for
-  now`). Every failed login is a warning (`W: api: failed login from
+  (16) requests at once, and `api_max_conn_host=` (4) of them from one
+  address (IPv6: one /64), more get 503 at once (TLS: closed); an address
+  (IPv6: one /64) with `api_max_fail=` (10) failed logins within 60 s gets
+  429 for the rest of that minute (`W: api: ADDR: 10 failed logins within
+  60s, refused for now`); past `api_max_fail_all=` (60) failed logins of
+  all addresses within 60 s, every address with a failed login of its own
+  gets 429 too (a guesser spread over many addresses: one try per address
+  and minute; clients without a failed login are not affected). Every failed login is a warning (`W: api: failed login from
   ADDR:PORT as user NAME` or `as a token`). `delay` and `timeout` take 0 to
   3600 s (the board lock is held that long).
 - Who may log in: every local user PAM accepts (`pam_unix`), root too.

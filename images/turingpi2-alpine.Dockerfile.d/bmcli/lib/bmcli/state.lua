@@ -60,9 +60,12 @@ function state.parse(text)
   return t
 end
 
--- a value as the shell reads it back: plain, or in double quotes
+-- a value as the shell reads it back: plain, or in double quotes; one line
+-- always: control characters (a newline in a node's USB string, eg.) become
+-- "_", so a value cannot add lines (other nodes' power, the uplink VLANs)
+-- or break the file (security audit run-2)
 local function shell_value(v)
-  v = tostring(v)
+  v = tostring(v):gsub("[%c\127]", "_")
   if v:find("^[%w_.:,/+%-]*$") then return v end
   return '"' .. v:gsub('["\\$`]', "_") .. '"'
 end

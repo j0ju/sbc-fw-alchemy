@@ -370,10 +370,32 @@ function hal.net(argv)
   return hal.exec(argv)
 end
 
+-- marks every fd above 2 of this process close-on-exec: a shell started
+-- after it (io.popen) inherits none of them. An API request process holds
+-- the client's socket and the listening one: a timer holding them kept
+-- the client from its answer until the timer ran (the try could not be
+-- confirmed from it) and the port bound after the server ended
+local function cloexec_all()
+  local okd, dirent = pcall(require, "posix.dirent")
+  local okf, fcntl = pcall(require, "posix.fcntl")
+  if not okd or not okf or not fcntl.F_SETFD or not fcntl.FD_CLOEXEC then return end
+  local ok, names = pcall(dirent.dir, "/proc/self/fd")
+  if not ok or type(names) ~= "table" then return end
+  for _, n in ipairs(names) do
+    local fd = tonumber(n)
+    if fd and fd > 2 then
+      local fl = fcntl.fcntl(fd, fcntl.F_GETFD)
+      if fl then fcntl.fcntl(fd, fcntl.F_SETFD, fl | fcntl.FD_CLOEXEC) end
+    end
+  end
+end
+hal.cloexec_all = cloexec_all
+
 -- argv run after delay_s seconds, detached (own session, so neither the
 -- caller's exit nor a closed terminal stops it): its pid | nil, err.
--- env: extra variables for argv
+-- env: extra variables for argv. Inherits no fd above 2 (cloexec_all)
 function hal.spawn_detached(argv, delay_s, env)
+  cloexec_all()
   local q = {}
   for i, a in ipairs(argv) do q[i] = shquote(a) end
   local e = {}

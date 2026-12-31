@@ -116,6 +116,9 @@ st = tcp(port, "POST", "/api/v1/node/power/on", { authorization = "Bearer tok-ap
 check(st == 200, "tcp: POST power on 4")
 tcp(port, "POST", "/api/v1/node/power/off", { authorization = "Bearer tok-apistart-1",
   ["content-type"] = "application/json" }, '{"nodes":[4]}')
+-- control characters in the target: not in the access line
+st = tcp(port, "GET", "/api/v1/x\27[31mred\127")
+check(st == 404 or st == 401, "tcp: target with ESC answered (got " .. tostring(st) .. ")")
 -- the local token: in BMCLI_RUN_DIR (the tests), 0600, full access from
 -- 127.0.0.1
 local ltf = run_dir .. "/local-token"
@@ -139,6 +142,8 @@ check(log:find("N: api: serving unix:", 1, true) and log:find("N: api: stopped",
 check(log:find("I: unix GET /api/v1/node/power?nodes=1 200 unix", 1, true), "access line, unix")
 check(log:find("GET /api/v1/node 401 -", 1, true) and log:find("200 ops", 1, true), "access lines, tcp users")
 check(log:find("GET /api/v1/board 200 local", 1, true), "access line, the local token's user")
+check(log:find("GET /api/v1/x?[31mred? ", 1, true) and not log:find("\27", 1, true) and not log:find("\127", 1, true),
+  "access line: control characters replaced")
 check(not log:find(ltok or "-", 1, true), "the local token is not logged")
 check(log:find("N: power: node4 off -> on", 1, true), "events in the server log")
 
@@ -190,6 +195,70 @@ stop(pid)
 log = read(errf)
 check(log:find("W: api: failed login from 127.0.0.1:%d+ as a token"), "limits: failed login warned")
 check(log:find("W: api: 127.0.0.1: 2 failed logins within 60s, refused for now", 1, true), "limits: lockout warned")
+
+-- TCP limits per address: one address (127.0.0.2) holds api_max_conn_host
+-- (2) idle connections, its third gets 503, another address (127.0.0.1)
+-- is still served (security audit run-2: one peer took all slots)
+do
+  check(api.host_key("192.0.2.7") == "192.0.2.7" and api.host_key("::ffff:192.0.2.7") == "192.0.2.7",
+    "host_key: IPv4, IPv4-mapped")
+  check(api.host_key("2001:db8:1:2:3:4:5:6") == "2001:db8:1:2::/64" and api.host_key("2001:db8::1") == "2001:db8:0:0::/64"
+    and api.host_key("2001:db8:0:0:ffff::9") == "2001:db8:0:0::/64" and api.host_key("::1") == "0:0:0:0::/64",
+    "host_key: IPv6 as its /64")
+  local hport = port + 4
+  pid, errf = start(string.format("nosync listen 127.0.0.1:%d", hport),
+    string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_CONN_HOST=2", tokens))
+  check(wait_for(function() return tcp(hport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+    "per address: server up")
+  local function from2()
+    local c = assert(socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0))
+    assert(socket.bind(c, { family = socket.AF_INET, addr = "127.0.0.2", port = 0 }))
+    assert(socket.connect(c, { family = socket.AF_INET, addr = "127.0.0.1", port = hport }))
+    return c
+  end
+  local i1, i2 = from2(), from2()
+  os.execute("sleep 0.3")
+  local c3 = from2()
+  local st3 = http.request(c3, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }, "", 5000)
+  unistd.close(c3)
+  check(st3 == 503, "per address: the third from 127.0.0.2: 503 (got " .. tostring(st3) .. ")")
+  check(tcp(hport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200,
+    "per address: 127.0.0.1 still served")
+  unistd.close(i1)
+  unistd.close(i2)
+  stop(pid)
+  rc, out = sh("BMCLI_API_MAX_CONN_HOST=0 lua5.4 " .. bmcli .. " api start nosync listen 127.0.0.1:" .. hport)
+  check(rc ~= 0 and out:find("api_max_conn_host=0", 1, true), "per address: api_max_conn_host checked")
+end
+
+-- failed logins of all addresses (security audit run-2: a guesser spread
+-- over many addresses): past api_max_fail_all, an address with a failed
+-- login of its own gets 429, one without is served
+do
+  local gport = port + 5
+  pid, errf = start(string.format("nosync listen 127.0.0.1:%d", gport),
+    string.format("BMCLI_API_TOKENS=%s BMCLI_API_MAX_FAIL=5 BMCLI_API_MAX_FAIL_ALL=2", tokens))
+  check(wait_for(function() return tcp(gport, "GET", "/api/v1", { authorization = "Bearer tok-apistart-1" }) == 200 end),
+    "all addresses: server up")
+  local function from(addr, auth)
+    local c = assert(socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0))
+    assert(socket.bind(c, { family = socket.AF_INET, addr = addr, port = 0 }))
+    assert(socket.connect(c, { family = socket.AF_INET, addr = "127.0.0.1", port = gport }))
+    local st = http.request(c, "GET", "/api/v1/node", { authorization = "Bearer " .. auth }, "", 5000)
+    unistd.close(c)
+    os.execute("sleep 0.3")
+    return st
+  end
+  check(from("127.0.0.2", "wrong-a") == 401 and from("127.0.0.3", "wrong-b") == 401, "all addresses: two failed logins")
+  local st2 = from("127.0.0.2", "tok-apistart-1")
+  check(st2 == 429, "all addresses: 127.0.0.2 with a failure: 429 (got " .. tostring(st2) .. ")")
+  local st4 = from("127.0.0.4", "tok-apistart-1")
+  check(st4 == 200, "all addresses: 127.0.0.4 without one: 200 (got " .. tostring(st4) .. ")")
+  stop(pid)
+  log = read(errf)
+  check(log:find("W: api: 127.0.0.2: refused for now, 2 failed logins of all within 60s", 1, true),
+    "all addresses: warned")
+end
 
 -- tls: listeners (luasec; openssl and curl make the certificate and the
 -- requests); skipped without them

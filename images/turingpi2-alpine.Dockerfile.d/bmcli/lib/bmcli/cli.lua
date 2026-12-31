@@ -250,8 +250,13 @@ local USAGE_API = [[
                               api_auth_cmd=, api_cookie_secure= (default
                               yes with a tls: listener),
                               api_max_conn= (16 TCP requests at once),
+                              api_max_conn_host= (4 of them from one
+                              address, IPv6: one /64),
                               api_max_fail= (10 failed logins per address
-                              and minute, then 429 for that minute),
+                              (IPv6: /64) and minute, then 429 for that
+                              minute), api_max_fail_all= (60 of all
+                              addresses per minute, then an address
+                              with one of them gets 429),
                               api_www= (/opt/bmcli/www: /gui/, /docs/,
                               no login; / leads to /gui/)]]
 
@@ -1413,6 +1418,9 @@ function boardcmd.save(argv, i, ctx)
   local res, e = ctx.actions.board_save(ctx)
   if not res then return nil, e end
   for _, s in ipairs(res.skipped) do ctx.log:warning("not saved, undefined state: %s", s) end
+  if res.pending then
+    ctx.log:warning("network: a try (id %s) is pending, its old config written", res.pending)
+  end
   local fi = res.ifaces
   if fi and fi.error then
     ctx.log:warning("%snetwork config not written%s: %s", srv(ctx), fi.dir and (" to " .. fi.dir) or "",
@@ -1598,7 +1606,11 @@ end
 
 function network.revert(argv, i, ctx)
   if argv[i + 1] then return err("unexpected '" .. argv[i + 1] .. "'") end
-  local r, e = ctx.actions.net_revert(ctx, { id = argv[i] })
+  -- the try's timer (net.try: BMCLI_NET_TIMER=1 in its environment): its
+  -- call is tried again while the lock is busy; a person's revert, with an
+  -- id or not, stops the timer and fails at once
+  local timer = argv[i] ~= nil and os.getenv("BMCLI_NET_TIMER") == "1"
+  local r, e = ctx.actions.net_revert(ctx, { id = argv[i], timer = timer, retry = timer })
   if not r then return nil, e end
   if r.nothing then
     out("network: nothing to revert")
@@ -1907,7 +1919,8 @@ function apicmd.start(argv, i, ctx)
   })
   -- TCP limits: requests at once, failed logins per address and minute
   local limits = {}
-  for k, env_name in pairs({ max_conn = "BMCLI_API_MAX_CONN", max_fail = "BMCLI_API_MAX_FAIL" }) do
+  for k, env_name in pairs({ max_conn = "BMCLI_API_MAX_CONN", max_conn_host = "BMCLI_API_MAX_CONN_HOST",
+    max_fail = "BMCLI_API_MAX_FAIL", max_fail_all = "BMCLI_API_MAX_FAIL_ALL" }) do
     local v = config.get(conf, "api_" .. k, env_name, "")
     if v ~= "" then
       limits[k] = tonumber(v)
@@ -1973,7 +1986,8 @@ function apicmd.start(argv, i, ctx)
   while true do
     local tls_cert = config.get(conf, "api_tls_cert", "BMCLI_API_TLS_CERT", "/etc/ssl/bmcli/bmcli.pem")
     local r, e = api.run({ listen = o.listen, log = slog, env = env, max_conn = limits.max_conn,
-      max_fail = limits.max_fail, tls_cert = tls_cert,
+      max_conn_host = limits.max_conn_host, max_fail = limits.max_fail,
+      max_fail_all = limits.max_fail_all, tls_cert = tls_cert,
       tls_key = config.get(conf, "api_tls_key", "BMCLI_API_TLS_KEY", tls_cert) })
     if r ~= "reexec" then return r, e end
     local why = reexec()

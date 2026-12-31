@@ -1524,6 +1524,31 @@ node power off all'
     expect "node3 on       on    1   device 0    115200  4094 -         rpiboot"
     run 2 node inventory refresh 1
     expect "node3 is in msd; Turing Pi 2 (v2.4) routes one node at a time"
+    # mem= from the gadget: digits only, bounded (security audit run-2:
+    # "mem=1e30" looped forever under the board lock)
+    current="ram_of_kb: bounded"
+    if LIB="$tests_dir/../lib" timeout 10 "$LUA" -e 'package.path = os.getenv("LIB") .. "/?.lua;" .. package.path
+      local r = require("bmcli.ops").ram_of_kb
+      assert(r("7998084") == "8GiB" and r(16063212) == "16GiB" and r("512000") == "500MiB")
+      for _, v in ipairs({ "1e30", "4.8e21", "1e400", "99999999999999999999999", "4.5", "-5", "0x10", "" }) do
+        assert(r(v) == nil, v)
+      end' > "$tmp/out" 2>&1; then ok; else fail "see above"; fi
+    # a node's USB serial with newlines: one state value, no lines of its
+    # own (security audit run-2: it set other nodes' power, uplink VLANs)
+    mock file /sys/bus/usb/devices/2-1/serial "$(printf 'x\nnode1_power=on\nzz=y')"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
+    expect_file "$BMCLI_STATE_CACHE" 'node3_serial="x_node1_power=on_zz=y"'
+    current="state: no line from a node's string"
+    if grep -q '^node1_power=on$\|^zz=' "$BMCLI_STATE_CACHE"; then fail "$(cat "$BMCLI_STATE_CACHE")"; else ok; fi
+    # a node's USB serial with an ESC sequence: not on the terminal
+    mock file /sys/bus/usb/devices/2-1/serial "$(printf 'x\033[2Jy')"
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
+    run 0 node 3
+    expect "serial x_[2Jy"
+    current="usb strings: no ESC in the output"
+    if grep -q "$(printf '\033')" "$tmp/out"; then fail "ESC printed"; else ok; fi
+    mock file /sys/bus/usb/devices/2-1/serial 10000000a1b2c3d4
+    BMCLI_CM4_MSG64="$tmp/msg64.bin" BMCLI_RUN_DIR="$tmp/run" run 0 node inventory refresh 3
     run 0 node msd stop 3
     mock sata 3 0
     # inventory: status, the table of all nodes; -v changes nothing
@@ -2013,7 +2038,7 @@ node power off all'
   expect "network: confirm within 120 s ('bmcli board network confirm'), else it is reverted"
   id="$(pending_id)"
   if [ -n "$id" ]; then ok; else fail "no pending id"; fi
-  if mock log | grep -q "^timer [0-9]*: 120s BMCLI_LOCK_WAIT=60 /opt/bmcli/bin/bmcli -L board network revert $id$"; then ok
+  if mock log | grep -q "^timer [0-9]*: 120s BMCLI_LOCK_WAIT=60 BMCLI_NET_TIMER=1 /opt/bmcli/bin/bmcli -L board network revert $id$"; then ok
   else mock log > "$tmp/out"; fail "no timer"; fi
   if mock net | grep -qx "bond0 master=sw0 kind=bond up bond=802.3ad/layer2+3/slow vlans=4094PU"; then ok
   else mock net > "$tmp/out"; fail "no bond0"; fi
@@ -2029,16 +2054,40 @@ node power off all'
   run 2 board network set hash layer2
   expect "waits for 'board network confirm' or 'revert'"
   # the timer's call with another id: nothing; with its id: reverted
-  run 0 board network revert 0000
+  BMCLI_NET_TIMER=1 run 0 board network revert 0000
   expect "network: nothing to revert"
   mock clear
-  run 0 board network revert "$id"
-  expect "network: mode bond (id $id) reverted"
+  if command -v hold > /dev/null; then
+    # the timer's call while the board lock is busy (2 s, longer than its
+    # wait): tried again, not lost
+    hold 2
+    BMCLI_NET_TIMER=1 BMCLI_LOCK_WAIT=0.3 run 0 board network revert "$id"
+    expect "network: mode bond (id $id) reverted"
+    wait "$holder" 2> /dev/null
+  else
+    BMCLI_NET_TIMER=1 run 0 board network revert "$id"
+    expect "network: mode bond (id $id) reverted"
+  fi
   if mock log | grep -q "kill timer"; then fail "the timer killed itself"; else ok; fi
   if mock net | grep -q "^bond0"; then fail "bond0 left"; else ok; fi
   if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
   run 0 board network revert
   expect "network: nothing to revert"
+  # a person's revert by id (the GUI's Revert, 'board network revert ID'):
+  # the timer stopped, no retry while the lock is busy (not the timer's)
+  run 0 board network set mode bond
+  id="$(pending_id)"
+  if command -v hold > /dev/null; then
+    hold 2
+    BMCLI_LOCK_WAIT=0.3 run 2 board network revert "$id"
+    expect "busy"
+    wait "$holder" 2> /dev/null
+  fi
+  mock clear
+  run 0 board network revert "$id"
+  expect "network: mode bond (id $id) reverted"
+  if mock log | grep -q "kill timer"; then ok; else mock log > "$tmp/out"; fail "the timer not killed"; fi
+  if mock net | grep -q "^bond0"; then fail "bond0 left"; else ok; fi
   # confirm: stored, the timer stopped
   run 0 board network set mode bond bond balance-xor hash layer2 try 60
   expect "network: mode bond bond balance-xor hash layer2, applied"
@@ -2123,7 +2172,18 @@ node power off all'
   expect "(reverted)"
   if [ -e "$BMCLI_RUN_DIR/network.pending" ]; then fail "pending file left"; else ok; fi
   if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
+  # the step back fails too: the try stays pending, its timer kept
+  mock file /mock/net_fail "ge0 master"
+  mock clear
+  run 2 board network set mode bond
+  expect "(revert failed too: still pending as "
+  if [ -e "$BMCLI_RUN_DIR/network.pending" ]; then ok; else fail "pending file gone"; fi
+  if mock log | grep -q "kill timer"; then fail "the timer killed"; else ok; fi
   mock file /mock/net_fail ""
+  id=$(pending_id)
+  run 0 board network revert "$id"
+  expect "network: mode bond (id $id) reverted"
+  if mock net | grep -qx "ge0 master=sw0 kind=dsa up vlans=4094PU"; then ok; else mock net > "$tmp/out"; fail "ge0 not back"; fi
   rm -f "$BMCLI_RUN_DIR/network.pending"
 
   #--- board save: the ifupdown-ng files of the switch (ifaces.lua)
@@ -2139,6 +2199,12 @@ node power off all'
   done
   run 0 board save
   expect "network config in $BMCLI_IFACES_DIR (unchanged)"
+  # a try pending: its old config written, not the tried one
+  run 0 board network set mode bond bond balance-xor
+  run 0 board save
+  expect "W: network: a try (id $(pending_id)) is pending, its old config written"
+  expect "network config in $BMCLI_IFACES_DIR (unchanged)"
+  run 0 board network revert
   run 0 node vlan set pvid none 10,20-21 2
   run 0 board network set mode bond bond balance-xor
   run 0 board network confirm
@@ -2610,7 +2676,8 @@ for x in "sda 2-1 2207 350b Rockchip:Rockusb_device__" "sdb 1-1 0a5c 0001 RPi-MS
     "sdc 3-1 2207 350a Rockchip:Rockusb_device__" "sdd 4-1 0781 5567 SanDisk_:Cruzer_Blade____" \
     "sde 5-1 0a5c 0104 mmcblk0_:________________" "sdf 5-1 0a5c 0104 nvme0n1_:________________" \
     "sdg 5-1 0a5c 0104 sda_____:________________" "sdh 5-1 0a5c 0104 mmcblk0b:oot0____________" \
-    "sdi 5-1 0a5c 0104 ________:________________"; do
+    "sdi 5-1 0a5c 0104 ________:________________" "sdy 5-1 0a5c 0104 ..______:________________" \
+    "sdz 5-1 0a5c 0104 .hidden_:________________"; do
   set -- $x
   u="$md/sys/devices/usb/$2"
   mkdir -p "$u/$2:1.0/host0/block/$1/device"
@@ -2675,6 +2742,13 @@ for m in sde1 sde sdf2 sdf sdg1 sdg sdh; do hook remove $m; done
 expect_nolink node1
 # no name in the inquiry string: not linked
 hook add sdi
+expect_nolink node1
+# a name with a leading dot ("..": the node's choice): not linked
+hook add sdy
+expect_nolink node1
+current="mdev hook: '..' refused"
+if [ -L "$md/dev/sdy" ] || [ -L "$md/dev/.." ]; then fail "a link outside the node's dir"; else ok; fi
+hook add sdz
 expect_nolink node1
 # other ids (another Rockchip id, a USB stick): not linked
 hook add sdc sdc; hook add sdd sdd

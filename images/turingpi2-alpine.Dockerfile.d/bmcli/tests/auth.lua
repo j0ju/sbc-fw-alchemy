@@ -68,6 +68,16 @@ local function basic(u, p) return { authorization = "Basic " .. require("bmcli.a
 check(auth.base64_decode("YWRtaW46czNjcmV0") == "admin:s3cret", "base64 decode")
 check(auth.base64_decode("YQ==") == "a" and auth.base64_decode("YWI=") == "ab", "base64 padding")
 check(auth.b64("admin:s3cret") == "YWRtaW46czNjcmV0", "base64 encode")
+-- padding stripped in linear time (gsub("=+$") backtracked: 1.4 s CPU for
+-- 16 KiB before auth; security audit run-2)
+do
+  local t0 = os.clock()
+  local r = auth.base64_decode(string.rep("=", 16300) .. "x")
+  local cpu = os.clock() - t0
+  check(r == nil, "base64: '=' inside is refused")
+  check(cpu < 0.5, string.format("base64: 16 KiB of '=' in linear time (%.3f s CPU)", cpu))
+  check(auth.base64_decode("YWI=\n") == "ab", "base64: padding and white space")
+end
 
 -- the unix socket: no credentials
 local st, a, h, req = call("GET", "/api/v1/node", {}, nil, "unix")
@@ -88,6 +98,8 @@ st, a = call("GET", "/api/v1/node", basic("broken", "x"))
 check(st == 503 and a.error.message:find("not available"), "Basic, checkpassword 111: 503")
 st = call("GET", "/api/v1/node", { authorization = "Basic !!!" })
 check(st == 401, "Basic malformed: 401")
+st = call("GET", "/api/v1/node", { authorization = "Basic " .. string.rep("A", 701) })
+check(st == 401, "Basic longer than any credential: 401")
 
 -- login, session by cookie and by Bearer, logout
 st = call("GET", "/api/v1/login")
@@ -128,6 +140,12 @@ local old = os.time() - 3600
 require("posix.utime").utime(sessions .. "/" .. token, old, old)
 st = call("GET", "/api/v1/node", { authorization = "Bearer " .. token })
 check(st == 401 and not io.open(sessions .. "/" .. token), "idle session expired and removed")
+-- a login (sweep) leaves the other sessions' idle time alone
+token = login()
+old = os.time() - 1000
+require("posix.utime").utime(sessions .. "/" .. token, old, old)
+login()
+check(require("posix.sys.stat").stat(sessions .. "/" .. token).st_mtime == old, "sweep: other sessions not touched")
 token = login()
 f = assert(io.open(sessions .. "/" .. token, "w"))
 f:write("admin ", os.time() - 50000, " -\n")
@@ -149,7 +167,7 @@ local function first_line(t)
   return l or ""
 end
 token = login()
-check(first_line(token):find("^admin %d+ %x+$") and session_ok(token), "session bound to the account mark")
+check(first_line(token):find("^admin %d+ %x+ %d+$") and session_ok(token), "session bound to the account mark")
 set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
 check(not session_ok(token) and not io.open(sessions .. "/" .. token), "password changed: session ended")
 token = login()
@@ -161,7 +179,7 @@ set_shadow(nil)
 check(not session_ok(token), "user removed: session ended")
 set_shadow("admin:$6$salt$new:20000:0:99999:7::1:")
 token = login()
-check(first_line(token):find(" !$") and not session_ok(token), "expired in shadow: session never valid")
+check(first_line(token):find(" ! %d+$") and not session_ok(token), "expired in shadow: session never valid")
 set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
 token = login()
 f = assert(io.open(sessions .. "/" .. token, "w"))
@@ -170,11 +188,46 @@ f:close()
 check(not session_ok(token), "old session format without a mark: 401")
 set_shadow(nil)
 token = login()
-check(first_line(token):find(" %-$") and session_ok(token), "user not in shadow (other backend): mark -, valid")
+check(first_line(token):find(" %- %d+$") and session_ok(token), "user not in shadow (other backend): mark -, valid")
 A.shadow_file = tmp .. "/no-such-shadow"
 check(session_ok(token), "mark -: not checked again")
 set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
 A.shadow_file = shadow
+
+-- the PAM account phase, again every recheck_s (security audit run-2)
+check(auth.new({}).account_cmd[2] == "-a" and auth.new({}).account_cmd[3] == "bmcli-api",
+  "account_cmd: derived from our PAM helper")
+check(A.account_cmd == nil and auth.new({ auth_cmd = { "/x/bmcli-checkpassword-pam", "s" },
+  account_cmd = false }).account_cmd == false, "account_cmd: not derived from another program, false: none")
+local deny = tmp .. "/deny"
+os.remove(deny)
+A.account_cmd = { "lua5.4", dir .. "/checkpassword.lua", "-a", deny }
+local function set_checked(t, when)
+  local l = first_line(t)
+  local sf = assert(io.open(sessions .. "/" .. t, "w"))
+  sf:write((l:gsub("%d+$", tostring(when))), "\n")
+  sf:close()
+end
+for _, mk in ipairs({ "shadow", "-" }) do
+  set_shadow(mk == "shadow" and "admin:$6$salt$new:20000:0:99999:7:::" or nil)
+  token = login()
+  local wd = io.open(deny, "w"); wd:write("removed from the group\n"); wd:close()
+  check(session_ok(token), mk .. ": within recheck_s: not checked again")
+  set_checked(token, os.time() - 61)
+  check(not session_ok(token) and not io.open(sessions .. "/" .. token),
+    mk .. ": PAM refuses the account: session ended")
+  os.remove(deny)
+  token = login()
+  set_checked(token, os.time() - 61)
+  check(session_ok(token) and tonumber(first_line(token):match("(%d+)$")) >= os.time() - 1,
+    mk .. ": PAM lets in: checked time renewed")
+  wd = io.open(deny, "w"); wd:write("broken\n"); wd:close()
+  set_checked(token, os.time() - 61)
+  check(session_ok(token) and io.open(sessions .. "/" .. token), mk .. ": temporary PAM error: session kept")
+  os.remove(deny)
+end
+set_shadow("admin:$6$salt$new:20000:0:99999:7:::")
+A.account_cmd = nil
 local A2 = auth.new({ cookie_secure = true })
 check(A2:cookie("ab"):find("; Secure"), "cookie_secure: Secure")
 

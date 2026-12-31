@@ -43,11 +43,24 @@ function M.parse_query(q)
   return t
 end
 
--- reads until "pred(buf)" or timeout; returns buf | nil, why ("timeout",
--- "closed", errmsg)
-local function read_until(fd, buf, pred, max, deadline, now_ms)
-  while not pred(buf) do
-    if #buf > max then return nil, "too large" end
+-- reads until the end of the head (stop "head": a blank line) or until
+-- `stop` bytes (a number), or timeout; returns buf | nil, why ("timeout",
+-- "closed", "too large", errmsg). Linear in the bytes received, however a
+-- peer splits them: chunks go into a table, and only new bytes (with 3 of
+-- the old for a split blank line) are searched; buf .. chunk and a find on
+-- all of buf per recv cost 3 s CPU for a 16 KiB head sent in 1-byte
+-- records, before auth (security audit run-2)
+local function read_until(fd, buf, stop, max, deadline, now_ms)
+  local parts, total = { buf }, #buf
+  local window = buf
+  while true do
+    if stop == "head" then
+      if window:find("\r?\n\r?\n") then return table.concat(parts) end
+      window = window:sub(-3)
+    elseif total >= stop then
+      return table.concat(parts)
+    end
+    if total > max then return nil, "too large" end
     local left = deadline - now_ms()
     if left <= 0 then return nil, "timeout" end
     local chunk, e
@@ -59,9 +72,10 @@ local function read_until(fd, buf, pred, max, deadline, now_ms)
     end
     if not chunk then return nil, tostring(e) end
     if chunk == "" then return nil, "closed" end
-    buf = buf .. chunk
+    parts[#parts + 1] = chunk
+    total = total + #chunk
+    if stop == "head" then window = window .. chunk end
   end
-  return buf
 end
 
 local function now_ms()
@@ -70,13 +84,24 @@ local function now_ms()
 end
 M.now_ms = now_ms
 
--- sends all of s
-function M.send_all(fd, s)
+-- sends all of s, within timeout_ms (default 10000) on a plain fd: each
+-- send waits at most the time left (SO_SNDTIMEO), so a peer that stops
+-- reading cannot hold a request process (and its TCP slot) forever; it
+-- did on the plain listener (security audit run-2). A TLS connection
+-- bounds each send itself (tls.lua). returns true | nil, err ("timeout")
+function M.send_all(fd, s, timeout_ms)
   if type(fd) == "table" then return fd:send(s) end
+  local deadline = now_ms() + (timeout_ms or 10000)
   local i = 1
   while i <= #s do
-    local n, e = socket.send(fd, s:sub(i))
-    if not n then return nil, tostring(e) end
+    local left = deadline - now_ms()
+    if left <= 0 then return nil, "timeout" end
+    socket.setsockopt(fd, socket.SOL_SOCKET, socket.SO_SNDTIMEO, left // 1000, (left % 1000) * 1000)
+    local n, e, code = socket.send(fd, s:sub(i))
+    if not n then
+      if code == require("posix.errno").EAGAIN then return nil, "timeout" end
+      return nil, tostring(e)
+    end
     i = i + n
   end
   return true
@@ -115,7 +140,7 @@ local function head_end(buf) return buf:find("\r?\n\r?\n") end
 function M.read_request(fd, opts)
   opts = opts or {}
   local deadline = now_ms() + (opts.timeout_ms or 10000)
-  local buf, why = read_until(fd, "", head_end, opts.max_header or 16384, deadline, now_ms)
+  local buf, why = read_until(fd, "", "head", opts.max_header or 16384, deadline, now_ms)
   if not buf then
     if why == "too large" then return nil, 431, "request head too large" end
     if why == "timeout" then return nil, 408, "request timeout" end
@@ -140,7 +165,7 @@ function M.read_request(fd, opts)
   if len > #rest and (headers.expect or ""):lower() == "100-continue" then
     M.send_all(fd, "HTTP/1.1 100 Continue\r\n\r\n")
   end
-  local body, berr = read_until(fd, rest, function(b) return #b >= len end, len + 1, deadline, now_ms)
+  local body, berr = read_until(fd, rest, len, len + 1, deadline, now_ms)
   if not body then
     if berr == "timeout" then return nil, 408, "request timeout" end
     return nil, nil, berr
@@ -180,7 +205,7 @@ function M.request(fd, method, target, headers, body, timeout_ms)
   local ok, e = M.send_all(fd, table.concat(t, "\r\n") .. "\r\n\r\n" .. body)
   if not ok then return nil, e end
   local deadline = now_ms() + (timeout_ms or 600000)
-  local buf = ""
+  local parts = {}
   while true do
     local left = deadline - now_ms()
     if left <= 0 then return nil, "timeout" end
@@ -188,8 +213,9 @@ function M.request(fd, method, target, headers, body, timeout_ms)
     local chunk, re = socket.recv(fd, 65536)
     if not chunk then return nil, tostring(re) end
     if chunk == "" then break end
-    buf = buf .. chunk
+    parts[#parts + 1] = chunk
   end
+  local buf = table.concat(parts)
   local s, e2 = head_end(buf)
   if not s then return nil, "malformed answer" end
   local start, rh = parse_head(buf:sub(1, s - 1))
