@@ -4,9 +4,14 @@
 set -eu
 umask 022
 
-OVERLAY_DIR=/mmc/TP2
+MMC=/mmc
+OVERLAY_DIR=$MMC/TP2
 CURRENT=overlay.CURRENT
 SNAPSHOT_PREFIX=SNAP.
+# the files of the installed mmc-data seed (paths relative to /mmc, one a
+# line, itself too), from the seed itself or written by "OS seed"
+SEED_LIST=$OVERLAY_DIR/mmc-data.seed.files
+SEED_BACKUP=$OVERLAY_DIR/seed.PREVIOUS
 
 update_root() {
   [ -z "${TRACE:-}" ] || set -x
@@ -405,6 +410,167 @@ snapshot() {
   esac
   }
 
+# seed [-n] [-b] <SEED>: replaces the installed mmc-data seed with SEED
+# (.tar[.zst|.gz|.xz|.bz2]): 1. removes (-b: moves to $SEED_BACKUP) the
+# files $SEED_LIST names and the directories left empty, 2. extracts SEED
+# to $MMC, 3. writes SEED's file list to $SEED_LIST. Nothing else under $MMC
+# is touched. -n: only show what it would do
+seed_paths_ok() { # stdin: paths; prints the bad ones, fails if any
+  awk '
+    $0 == "" { next }
+    /^\// || /(^|\/)\.\.(\/|$)/ || /^overlay(\/|$)/ ||
+      /^TP2\/(overlay|SNAP\.|seed\.PREVIOUS)/ { print "    " $0; bad = 1 }
+    END { exit bad }'
+  }
+seed_update() {
+  local dry= backup= f d n
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -n | --dry-run ) dry=1 ;;
+      -b | --backup )  backup=1 ;;
+      -* ) echo "E: seed: unknown option '$1'" >&2; exit 1 ;;
+      * ) break ;;
+    esac
+    shift
+  done
+  if [ "$#" != 1 ]; then
+    echo "E: usage: ${0##*/} seed [-n] [-b] <SEED>" >&2
+    exit 1
+  fi
+  SEED="$1"
+  if ! [ -f "$SEED" ]; then
+    echo "E: seed '$SEED' not found, ABORT" >&2
+    exit 1
+  fi
+  if ! mountpoint -q "$MMC"; then
+    echo "E: MMC is not mounted, ABORT" >&2
+    exit 1
+  fi
+  case "$SEED" in
+    *.tar.zst | *.tar.zstd | *.tzst ) DEC="zstd -dc" ;;
+    *.tar.gz | *.tgz )                DEC="gzip -dc" ;;
+    *.tar.xz | *.txz )                DEC="xz -dc" ;;
+    *.tar.bz2 | *.tbz2 )              DEC="bzip2 -dc" ;;
+    *.tar )                           DEC="cat" ;;
+    * )
+      echo "E: seed '$SEED': not a .tar[.zst|.gz|.xz|.bz2], ABORT" >&2
+      exit 1
+      ;;
+  esac
+  SEED_TMP="$(mktemp -d)"
+  RESTORE_RO=
+  export LC_ALL=C   # sort, comm: the order of the lists the build writes
+  trap 'rc=$?; rm -rf "$SEED_TMP"; [ -z "$RESTORE_RO" ] || RO > /dev/null || rc=1; exit $rc' EXIT
+  rel_list="${SEED_LIST#$MMC/}"
+
+  # the new seed: regular files and directories only, relative paths
+  if ! $DEC < "$SEED" | tar -tvf - > "$SEED_TMP/tv"; then
+    echo "E: seed '$SEED' could not be read, ABORT" >&2
+    exit 1
+  fi
+  if ! awk -v l="$SEED_TMP/new" -v b="$SEED_TMP/bad" '
+      { t = substr($1, 1, 1); s = $3; n = $0
+        for (i = 1; i <= 5; i++) sub(/^[^ ]+ +/, "", n)
+        sub(/^\.\//, "", n); sub(/\/$/, "", n)
+        if (n == "" || n == ".") next
+        if (t == "d") { print n > (l ".dirs"); next }
+        if (t != "-") { print "    " $0 > b; bad = 1; next }
+        print n > l; kb += s / 1024 }
+      END { printf "%d\n", kb + 1 > (l ".kb"); exit bad }' "$SEED_TMP/tv"; then
+    echo "E: seed '$SEED': entries that are not files or directories, ABORT" >&2
+    cat "$SEED_TMP/bad" >&2
+    exit 1
+  fi
+  touch "$SEED_TMP/new" "$SEED_TMP/new.dirs"
+  if ! cat "$SEED_TMP/new" "$SEED_TMP/new.dirs" | seed_paths_ok > "$SEED_TMP/bad"; then
+    echo "E: seed '$SEED': paths outside the seed's place, ABORT" >&2
+    cat "$SEED_TMP/bad" >&2
+    exit 1
+  fi
+  { cat "$SEED_TMP/new"; echo "$rel_list"; } | sort -u > "$SEED_TMP/new.list"
+  NEW_kb="$(cat "$SEED_TMP/new.kb")"
+
+  # the installed seed: the files of its list that are there
+  : > "$SEED_TMP/old"
+  if [ -f "$SEED_LIST" ]; then
+    grep -v -e '^#' -e '^$' "$SEED_LIST" | sort -u > "$SEED_TMP/old.list" || :
+    if ! seed_paths_ok < "$SEED_TMP/old.list" > "$SEED_TMP/bad"; then
+      echo "E: $SEED_LIST: paths outside the seed's place, ABORT" >&2
+      cat "$SEED_TMP/bad" >&2
+      exit 1
+    fi
+    while IFS= read -r f; do
+      if [ -f "$MMC/$f" ] && ! [ -L "$MMC/$f" ]; then
+        echo "$f" >> "$SEED_TMP/old"
+      fi
+    done < "$SEED_TMP/old.list"
+  else
+    echo "W: no $SEED_LIST: no installed seed known, nothing is removed (the new seed overwrites its own files)" >&2
+  fi
+  OLD_kb=0
+  if [ -s "$SEED_TMP/old" ] && [ -z "$backup" ]; then
+    OLD_kb="$( (cd "$MMC" && tr '\n' '\0' < "$SEED_TMP/old" | xargs -0 du -ck) | awk 'END { print $1 }')"
+  fi
+  FREE_kb="$(df -Pk "$MMC" | awk 'NR == 2 { print $4 }')"
+  STALE="$(comm -23 "$SEED_TMP/old" "$SEED_TMP/new.list" | wc -l)"
+
+  echo "I: seed:            $SEED"
+  echo "I: installed files: $(wc -l < "$SEED_TMP/old") ($([ -n "$backup" ] && echo "to $SEED_BACKUP" || echo removed), $STALE not in the new seed)"
+  echo "I: new files:       $(wc -l < "$SEED_TMP/new.list"), $NEW_kb KB"
+  echo "I: free:            $FREE_kb KB (+ $OLD_kb KB freed)"
+  if [ "$NEW_kb" -gt $(( FREE_kb + OLD_kb - 5120 )) ]; then
+    echo "E: too little space on $MMC, ABORT" >&2
+    exit 1
+  fi
+  if [ -n "$dry" ]; then
+    sed "s|^|would $([ -n "$backup" ] && echo "move to ${SEED_BACKUP#$MMC/}:" || echo remove:) |" "$SEED_TMP/old"
+    comm -23 "$SEED_TMP/old" "$SEED_TMP/new.list" | sed 's|^|  (not in the new seed) |'
+    echo "would extract $SEED to $MMC, write $SEED_LIST"
+    exit 0
+  fi
+
+  status_RO_RW
+  if [ "$STATUS_RO_RW" != RW ]; then
+    RW > /dev/null
+    RESTORE_RO=1
+  fi
+
+  # 1. the installed seed's files, then the directories left empty
+  if [ -n "$backup" ]; then
+    rm -rf "$SEED_BACKUP"
+    mkdir -p "$SEED_BACKUP"
+  fi
+  : > "$SEED_TMP/dirs"
+  while IFS= read -r f; do
+    if [ -n "$backup" ]; then
+      case "$f" in */* ) mkdir -p "$SEED_BACKUP/${f%/*}" ;; esac
+      mv -f "$MMC/$f" "$SEED_BACKUP/$f"
+    else
+      rm -f "$MMC/$f"
+    fi
+    d="$f"
+    while case "$d" in */* ) true ;; * ) false ;; esac; do
+      d="${d%/*}"
+      echo "$d" >> "$SEED_TMP/dirs"
+    done
+  done < "$SEED_TMP/old"
+  sort -ur "$SEED_TMP/dirs" | while IFS= read -r d; do
+    [ "$MMC/$d" = "$OVERLAY_DIR" ] || rmdir "$MMC/$d" 2> /dev/null || :
+  done
+  echo "I: $(wc -l < "$SEED_TMP/old") installed seed files $([ -n "$backup" ] && echo "moved to $SEED_BACKUP" || echo removed)"
+
+  # 2. the new seed, 3. its file list
+  if ! $DEC < "$SEED" | tar -xf - -C "$MMC" --numeric-owner --no-overwrite-dir; then
+    echo "E: extracting '$SEED' to $MMC failed" >&2
+    exit 1
+  fi
+  mkdir -p "${SEED_LIST%/*}"
+  cp "$SEED_TMP/new.list" "$SEED_LIST.tmp"
+  mv -f "$SEED_LIST.tmp" "$SEED_LIST"
+  sync
+  echo "I: $SEED extracted to $MMC, file list: $SEED_LIST"
+  }
+
 dump() {
   if [ "$#" != 2 ]; then
     echo "E: invalid number of arguments" >&2
@@ -442,6 +608,12 @@ cat <<-EOF
 	   cleanup
 	   prune     [-f]  - collect and cleanup old ROOTFS image
 
+	   seed [-n] [-b] <SEED> - replace the installed mmc-data seed by SEED
+	                     (.tar[.zst|.gz|.xz|.bz2]): removes the files
+	                     $SEED_LIST names (-b: moves them to
+	                     $SEED_BACKUP), extracts SEED to $MMC, writes
+	                     its file list; -n: show only
+
 	   status          - display status of MMC/eMMC/SD card and boot targets
 
 	   rw              - mount /mmc & overlay read-write ( via /etc/init.d/mmc )
@@ -474,6 +646,7 @@ shift 2> /dev/null || :
 case "$CMD" in
   update | up )          update_root "$@" ;;
   prune | cleanup )      cleanup_root "$@" ;;
+  seed )                 seed_update "$@" ;;
 
   rw | ro )              /etc/init.d/mmc reload ; /etc/init.d/mmc "$CMD" ; status ;;
   status | stat | st )   status ;;
