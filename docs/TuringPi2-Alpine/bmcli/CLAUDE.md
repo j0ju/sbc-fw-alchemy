@@ -1063,6 +1063,19 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   `WWW-Authenticate` on its 401 then (no browser Basic dialog over the
   login form). Node maps come as an array when the keys are 1..n
   (`byNode`). `inventory/show` answers 404 when nothing is stored.
+- Header (user, 12/2026): breadcrumb left; right, from the right: the
+  user bubble (initial, name, "log out" below; "Logged out" on the login
+  form, a 401 clears the user), the light/dark switch, the docs link. No
+  Board › Session page and no Docs group in the sidebar any more. Logged
+  out the sidebar is empty (no sections, last actions hidden and cleared,
+  no board name; no action logged after a 401). The sidebar follows the
+  theme too (light grey in light mode, user 12/2026). The brand row and
+  the header share `--bar-h` (54 px, user: the smaller one), so their
+  bottom lines align; `.brand` is `flex: none` (the sidebar's flex column
+  shrank it). Theme:
+  colours as `light-dark()`, `color-scheme` follows the browser unless
+  `data-theme` on `<html>` (localStorage `bmcli_theme`, dropped when the
+  choice equals the browser's).
 - `GET /api/v1/board/metrics`: `A.board_metrics` routed (scope board);
   so `bmcli board metrics` goes through the API socket too (same output).
 - Checked (12/2026) on the mock: API server in the image (IRun, TCP,
