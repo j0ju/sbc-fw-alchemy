@@ -9,7 +9,9 @@ umask 022
 #    BSP: per module variant the RCM images of tegraflash's rcmboot (flash.sh
 #    --no-flash --rcm-boot), with our kernel and initramfs in the blob:
 #      - kernel: the BSP's (an uncompressed Image: L4TLauncher boots PE
-#        images only), in a boot.img (mkbootimg)
+#        images only), in an Android boot image (mkbootimg: kernel,
+#        initramfs, command line), kernel.bootimg: not .img, which bmcli
+#        lists as a disk image
 #      - initramfs: static busybox (Debian busybox-static, arm64), the RK1
 #        storage gadget's /init, inittab, profile, autologin
 #        (rk1-mass-storage-gadget64.build.sh.d; host name orin-ums, a
@@ -191,7 +193,7 @@ umask 022
   # file name in the output: by type, kernel and DTB by what they are
   oname() {
     case "$1" in
-      kernel )     echo boot.img ;;
+      kernel )     echo kernel.bootimg ;;
       kernel_dtb ) echo kernel.dtb ;;
       * )          echo "${2##*/}" | sed 's/^[0-9][0-9]-//' ;;
     esac
@@ -246,6 +248,7 @@ storage-gadget.<variant>.usbboot/; boot one with: l4tboot -C <variant dir>
 L4T BSP: ${BSP##*/} ($BSP_VERSION), kernel $KVER
 variants: $VARIANTS
 kernel command line: $CMDLINE
+kernel.bootimg: an Android boot image (mkbootimg): kernel, initramfs, command line
 firmware: NVIDIA's, see the L4T license (Tegra_Software_License_Agreement)
 EOF
   ( cd "$G/.." && find ORIN -type f | sort | xargs ls -la ) >&2
