@@ -106,6 +106,18 @@ For further details see [Documents](#documents).
  * `prune [-f]` (`cleanup`) - without `-f` it shows which old
    `ROOTFS.*` it would delete; with `-f` it deletes them (all but the
    running one and the next boot)
+ * `seed [-n] [-b] SEED` - replace the installed mmc-data seed (the USB
+   boot images in `/mmc/<type>/`) by SEED
+   (`turingpi2-alpine.mmc-data.seed.tar.zst`, also `.tar`, `.gz`, `.xz`,
+   `.bz2`): removes the files `/mmc/TP2/mmc-data.seed.files` names
+   (`-b`: moves them to `/mmc/TP2/seed.PREVIOUS`, overwritten each time)
+   and the directories left empty, extracts SEED to `/mmc`, writes its file
+   list. Files a newer seed drops or renames go; nothing else under `/mmc`
+   is touched (OS images, user files). Without an installed list (older
+   cards) nothing is removed, SEED overwrites its own files. Refuses
+   seeds with other than files and directories, absolute or `..` paths,
+   paths in the overlay or the snapshots; switches `/mmc` read-write for it
+   and back. `-n`: show only
  * `status` (`stat`, `st`) - the `mmc` service, the root images with size,
    `CURRENT` and `NEXT BOOT`, the free space
  * `rw`, `ro` - `/mmc` and the overlay read-write or read-only (the
@@ -298,6 +310,8 @@ A layout that works well:
    (USB boot images: `make output/turingpi2-alpine.mmc-data.seed.tar.zst`, in
    `output/turingpi2-alpine.sqfs.img` already)
  * `/mmc/TP2` - scripts and development, the snapshots of `OS snapshot`
+   (`TP2/mmc-data.seed.files`: the files of the mmc-data seed, to delete
+   before unpacking a newer one)
  * `/mmc/overlay` - a symlink to the overlay in use (`overlay.1stboot` on
    a fresh card, `TP2/overlay.CURRENT` after `OS snapshot rollback`)
 

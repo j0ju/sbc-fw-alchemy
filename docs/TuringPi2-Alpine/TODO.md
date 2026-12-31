@@ -95,14 +95,21 @@ Image files are named relative to `images/turingpi2-alpine.Dockerfile.d/`.
     gadget dirs
   * updates of a running BMC: the rootfs with `OS update <sqfs>` (`MMC
     update`); the `/mmc` files are not in the sqfs, so on every sqfs update
-    the mmc seed has to be updated as well, today by hand: `MMC rw`,
-    `rm -rf /mmc/ORIN`, `tar -xf turingpi2-alpine.mmc-data.seed.tar.zst -C
-    /mmc`, `MMC ro` (the tar replaces only its own files, the OS images
-    in `/mmc/<type>/` stay)
+    the mmc seed has to be updated as well: `OS seed
+    turingpi2-alpine.mmc-data.seed.tar.zst` (the seed's own files only,
+    the OS images in `/mmc/<type>/` stay)
   * idea: `OS update` updates the seed too (eg. `OS update SQFS [SEED]`, or
     a seed found next to the sqfs, or the seed shipped in the sqfs and
     unpacked to `/mmc` when it is newer), so rootfs and USB boot images
     never drift apart
+  * (/) seed upgrade workflow using the seed's file list
+    `/mmc/TP2/mmc-data.seed.files` (paths relative to `/mmc`, files only,
+    itself included; in the seed since 12/2026): `OS seed [-n] [-b] SEED`
+    (12/2026) 1. deletes (`-b`: moves to `TP2/seed.PREVIOUS`) the files the
+    installed list names and the directories left empty, 2. `tar -xf` SEED
+    `-C /mmc`, 3. writes SEED's list. Only the seed's own files go, nothing
+    else under `/mmc` is touched. No installed list (older cards): nothing
+    is removed. Open: part of `OS update` (the idea above)
   * running from NAND: the NAND overlay has only the RK1 and CM4 USB boot
     images (`NAND_SEED_SKIP`: CM5, ORIN, to save NAND); msd of a CM5 or a
     Jetson Orin needs the SD/MMC card with its mmc-data partition on

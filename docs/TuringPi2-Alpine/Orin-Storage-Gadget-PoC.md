@@ -96,7 +96,9 @@ need its keys.
 2. initramfs: static busybox (Debian, arm64), the RK1 gadget's `/init`
    (`soc=` from `nvidia,tegra*`, sets the USB role switch to `device`),
    the L4T modules (`kernel_supplements.tbz2`); `boot.img` with the BSP's
-   uncompressed `Image` (mkbootimg, `console=ttyTCU0,115200 ums.wait=20`).
+   uncompressed `Image` (mkbootimg, `console=ttyTCU0,115200 ums.wait=20`),
+   in the output `storage-gadget.common/kernel.bootimg` (an Android boot
+   image, not an initrd; `.img` is what bmcli lists as a disk image).
 3. Per variant: `USER=root BOARDID=3767 BOARDSKU=<sku> FAB=301 BOARDREV=G.1
    RAMCODE=1 ./flash.sh --no-flash --rcm-boot -r jetson-orin-nano-devkit-super
    internal` (values from `docs/L4T/braindump.md`), `l4tboot --split` of
