@@ -152,6 +152,13 @@ umask 022
     fi
   fi
 
+#- kernel patches (kernel.patches/*.patch), applied once: the source is
+  #  a fresh copy (Armbian) or extracted once (kernel.org)
+  for p in "$SRC"/kernel.patches/*.patch; do
+    [ -f "$p" ] || continue
+    ( cd "$KSRC" && { git apply --check --reverse "$p" 2> /dev/null || git apply "$p"; } )
+  done
+
 #- kernel: allnoconfig + fragment, everything not in the fragment stays off
   rm -f "$KBUILD/.config"
   make -s -C "$KSRC" O="$KBUILD" ARCH=arm64 KCONFIG_ALLCONFIG="$SRC/kernel.config" allnoconfig

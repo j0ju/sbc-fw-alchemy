@@ -6,13 +6,21 @@
 # rk1-mass-storage-gadget64.build.sh, see
 # docs/TuringPi2-Alpine/RK1-Storage-Gadget-PoC.md). The same interface as the
 # CM4 storage gadget (cm4-mass-storage-gadget64.build.sh.d/init): exports the RK1's whole block devices (mmcblk0,
-# nvme0n1, sda, ...) as USB mass storage, one function each, the device name
-# in the SCSI inquiry string, read-write, plus an ACM serial console (ttyGS0);
+# nvme0n1, sda, ...) as USB mass storage, the device name in the SCSI
+# inquiry string, read-write, plus an ACM serial console (ttyGS0);
 # USB 1d6b:0104, serial = the RK1's serial number, the configuration string
 # carries SoC, memory, ethernet MAC and model (bmcli node inventory). Then busybox init:
 # gettys of /etc/inittab.
 #
 # USB disks on the node (the RK1's USB host ports) are exported too.
+#
+# Two ways to export the disks:
+#  - UAS (kernel with the LIO target and f_tcm): one function, each disk a
+#    LUN of it (an iblock backstore), UNMAP (discard/TRIM) where the disk
+#    can discard; BOT as its alternate setting for hosts without uas;
+#    "ACM+UAS;luns=N;..." in the configuration string (bmcli waits for N
+#    disks),
+#  - else f_mass_storage: one function per disk, no UNMAP, "ACM+MSD;...".
 #
 # The ORIN storage gadget (Jetson Orin NX/Nano, orin-storage-gadget.build.sh)
 # uses this /init as it is, with the L4T kernel's modules (lib/modules/order).
@@ -23,6 +31,7 @@
 #                                       (U-Boot's CONFIG_BOOTARGS sets ums.ro=0)
 #   ums.wait=<seconds>                  max. time to wait for devices (default: 15)
 #   ums.settle=<seconds>                auto: disk list unchanged that long (default: 2)
+#   ums.uas=1|0                         UAS (f_tcm) if the kernel has it (default: 1)
 
 /bin/busybox --install -s /bin
 export PATH=/bin
@@ -38,12 +47,14 @@ DEVICES=auto
 RO=0
 WAIT=15
 SETTLE=2
+UAS=1
 for opt in $(cat /proc/cmdline); do
   case "$opt" in
     ums.devices=* ) DEVICES="${opt#*=}" ;;
     ums.ro=* )      RO="${opt#*=}" ;;
     ums.wait=* )    WAIT="${opt#*=}" ;;
     ums.settle=* )  SETTLE="${opt#*=}" ;;
+    ums.uas=* )     UAS="${opt#*=}" ;;
   esac
 done
 
@@ -147,9 +158,94 @@ eth_mac() {
   [ -n "$a" ] || return 0
   od -An -tx1 "/proc/device-tree$a/local-mac-address" 2> /dev/null | tr -d ' \n'
 }
-# inventory for the BMC (bmcli node inventory): SoC, memory in kB, ethernet
-# MAC, model; key=value;..., a USB string: at most 126 chars (the model
-# last, it is cut first)
+
+# the disks there, in order
+EXPORT=
+for d in $DISKS; do
+  if [ -b "/dev/$d" ]; then
+    EXPORT="$EXPORT $d"
+  else
+    log "W: /dev/$d not found, skipped"
+  fi
+done
+
+# UAS: the tcm function and the LIO target (usb_gadget fabric), one iblock
+# backstore per disk as LUN 0..N-1; the order configfs needs: function,
+# target portal group, LUNs, nexus, enable, then the function goes into the
+# configuration. The name in the inquiry's vendor(8) + product(16) as
+# f_mass_storage has it, the bus in revision(4); a unit serial (the
+# module's serial, the disk's name): without one LIO reports no VPD pages,
+# the host then misses the logical block provisioning page and falls back to
+# WRITE SAME, which LIO refuses; UNMAP (emulate_tpu) only where the disk
+# can discard (else the kernel refuses it)
+T=/sys/kernel/config/target
+uas_export() {
+  [ "$UAS" = 1 ] && [ -d "$T" ] || return 1
+  mkdir functions/tcm.0 2> /dev/null || return 1
+  P="$T/usb_gadget/naa.6001405000000001/tpgt_1"
+  if ! mkdir -p "$P"; then
+    rmdir functions/tcm.0
+    return 1
+  fi
+  l=0
+  for d in $EXPORT; do
+    B="$T/core/iblock_$l/$d"
+    mkdir -p "$B"
+    echo "udev_path=/dev/$d,readonly=$RO" > "$B/control"
+    echo 1 > "$B/enable" || { log "E: /dev/$d: backstore not enabled"; continue; }
+    p=
+    [ "${#d}" -gt 8 ] && p="${d#????????}"
+    echo "$(printf '%.8s' "$d")" > "$B/wwn/vendor_id"
+    echo "$(printf '%.16s' "$p")" > "$B/wwn/product_id"
+    echo "$(disk_bus "$d")"      > "$B/wwn/revision"
+    echo "$(cat strings/0x409/serialnumber)-$d" > "$B/wwn/vpd_unit_serial"
+    u=no
+    if [ "$RO" != 1 ] && echo 1 2> /dev/null > "$B/attrib/emulate_tpu"; then u=yes; fi
+    mkdir "$P/lun/lun_$l"
+    ln -s "$B" "$P/lun/lun_$l/$d"
+    log "/dev/$d ($(( $(cat "/sys/block/$d/size") / 2097152 )) GiB, ro=$RO, unmap=$u): LUN $l"
+    l=$((l + 1))
+  done
+  echo naa.6001405000000002 > "$P/nexus"
+  echo 1 > "$P/enable"
+  ln -s functions/tcm.0 configs/c.1/
+  N="$l"
+}
+
+# f_mass_storage: one function per disk
+msd_export() {
+  n=0
+  for d in $EXPORT; do
+    F="functions/mass_storage.usb$n"
+    mkdir -p "$F"
+    echo 1     > "$F/stall"
+    echo 0     > "$F/lun.0/removable"
+    echo 0     > "$F/lun.0/cdrom"
+    echo 0     > "$F/lun.0/nofua"
+    echo "$RO" > "$F/lun.0/ro"
+    # the device name in vendor(8) + product(16), the BMC joins both; the bus
+    # in revision(4)
+    printf '%-24.24s%-4.4s' "$d" "$(disk_bus "$d")" > "$F/lun.0/inquiry_string"
+    echo "/dev/$d" > "$F/lun.0/file"
+    ln -s "$F" configs/c.1/
+    log "/dev/$d ($(( $(cat "/sys/block/$d/size") / 2097152 )) GiB, ro=$RO)"
+    n=$((n + 1))
+  done
+  N="$n"
+}
+
+N=0
+if [ -n "$EXPORT" ] && uas_export; then
+  FUNCS="ACM+UAS;luns=$N"
+else
+  [ -z "$EXPORT" ] || msd_export
+  FUNCS="ACM+MSD"
+fi
+[ "$N" -gt 0 ] || log "E: no devices exported"
+
+# inventory for the BMC (bmcli node inventory): functions (UAS: the number
+# of disks), SoC, memory in kB, ethernet MAC, model; key=value;..., a USB
+# string: at most 126 chars (the model last, it is cut first)
 SOC=
 for c in $(tr '\0' ' ' < /proc/device-tree/compatible 2> /dev/null); do
   case "$c" in
@@ -159,32 +255,9 @@ for c in $(tr '\0' ' ' < /proc/device-tree/compatible 2> /dev/null); do
 done
 read -r k MEM u < /proc/meminfo
 MODEL="$(tr -d '\0' < /proc/device-tree/model 2> /dev/null)"
-printf '%.126s' "ACM+MSD;soc=$SOC;mem=$MEM;mac=$(eth_mac);model=$MODEL" > configs/c.1/strings/0x409/configuration
+printf '%.126s' "$FUNCS;soc=$SOC;mem=$MEM;mac=$(eth_mac);model=$MODEL" > configs/c.1/strings/0x409/configuration
 log "$(cat configs/c.1/strings/0x409/configuration)"
 echo 500                    > configs/c.1/MaxPower
-
-n=0
-for d in $DISKS; do
-  if [ ! -b "/dev/$d" ]; then
-    log "W: /dev/$d not found, skipped"
-    continue
-  fi
-  F="functions/mass_storage.usb$n"
-  mkdir -p "$F"
-  echo 1     > "$F/stall"
-  echo 0     > "$F/lun.0/removable"
-  echo 0     > "$F/lun.0/cdrom"
-  echo 0     > "$F/lun.0/nofua"
-  echo "$RO" > "$F/lun.0/ro"
-  # the device name in vendor(8) + product(16), the BMC joins both; the bus
-  # in revision(4)
-  printf '%-24.24s%-4.4s' "$d" "$(disk_bus "$d")" > "$F/lun.0/inquiry_string"
-  echo "/dev/$d" > "$F/lun.0/file"
-  ln -s "$F" configs/c.1/
-  log "/dev/$d ($(( $(cat "/sys/block/$d/size") / 2097152 )) GiB, ro=$RO)"
-  n=$((n + 1))
-done
-[ "$n" -gt 0 ] || log "E: no devices exported"
 
 mkdir -p functions/acm.usb0
 ln -s functions/acm.usb0 configs/c.1/

@@ -1,0 +1,34 @@
+From: J0erg Jungermann
+Subject: [PATCH] usb: gadget: f_tcm: at most 256 KiB per command
+
+Without scatter-gather in the UDC (dwc2 in buffer DMA mode, as on the
+BCM2711 of a Raspberry Pi CM4) f_tcm hands a command's data to the UDC as
+one usb_request; dwc2 moves one longer than 1023 packets in more than one
+transfer. A 512 KiB READ (1024 packets of 512 bytes at high speed: 1023 +
+1) never completes on a CM4, the host's uas driver aborts it after 30 s,
+resets the device and takes the LUN offline; 508 KiB (1016 packets) works.
+
+Set max_data_sg_nents: LIO reports the limit as MAXIMUM TRANSFER LENGTH in
+the block limits VPD page (the host caps its requests to it) and enforces
+it. 64 pages (256 KiB) for every UDC: the same throughput at USB 2.0.
+
+Storage gadget of the Turing Pi 2 nodes (sbc-img-alchemy), 6.18.
+
+---
+--- a/drivers/usb/gadget/function/f_tcm.c
++++ b/drivers/usb/gadget/function/f_tcm.c
+@@ -2020,6 +2020,14 @@
+ static const struct target_core_fabric_ops usbg_ops = {
+ 	.module				= THIS_MODULE,
+ 	.fabric_name			= "usb_gadget",
++	/*
++	 * at most 256 KiB per command: a UDC without scatter-gather (dwc2
++	 * in buffer DMA mode, BCM2711) moves a longer one in more than one
++	 * transfer (1023 packets each), the continuation of a 512 KiB IN
++	 * request never completes there; reported to the host as the
++	 * MAXIMUM TRANSFER LENGTH (block limits VPD page)
++	 */
++	.max_data_sg_nents		= 64,
+ 	.tpg_get_wwn			= usbg_get_fabric_wwn,
+ 	.tpg_get_tag			= usbg_get_tag,
+ 	.tpg_check_demo_mode		= usbg_check_true,

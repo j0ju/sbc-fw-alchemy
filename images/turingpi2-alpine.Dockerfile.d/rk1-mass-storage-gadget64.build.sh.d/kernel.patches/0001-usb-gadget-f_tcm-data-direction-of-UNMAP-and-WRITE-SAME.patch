@@ -1,0 +1,25 @@
+From: J0erg Jungermann
+Subject: [PATCH] usb: gadget: f_tcm: data direction of UNMAP and WRITE SAME
+
+A UAS command IU (and the BOT path of f_tcm) carries no data direction,
+get_cmd_dir() looks it up by opcode. UNMAP, WRITE SAME and WRITE SAME(16)
+send a parameter list resp. one block to the device but are not in the
+table: the gadget logs "Unknown data direction for SCSI Opcode 0x42" and
+fails the command, the host sees ILLEGAL REQUEST (ASC 0x20) and cannot
+discard, although the backstore (iblock, emulate_tpu) supports it.
+
+Storage gadget of the Turing Pi 2 nodes (sbc-img-alchemy), 6.18.
+
+---
+--- a/drivers/usb/gadget/function/f_tcm.c
++++ b/drivers/usb/gadget/function/f_tcm.c
+@@ -1051,6 +1051,9 @@
+ 	case MAINTENANCE_OUT:
+ 	case SECURITY_PROTOCOL_OUT:
+ 	case ACCESS_CONTROL_OUT:
++	case UNMAP:
++	case WRITE_SAME:
++	case WRITE_SAME_16:
+ 		ret = DMA_TO_DEVICE;
+ 		break;
+ 	case ALLOW_MEDIUM_REMOVAL:
