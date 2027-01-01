@@ -16,7 +16,10 @@ umask 022
 #        storage gadget's /init, inittab, profile, autologin
 #        (rk1-mass-storage-gadget64.build.sh.d; host name orin-ums, a
 #        getty on ttyTHS1 too), the L4T modules for the USB device
-#        controller, configfs gadgets and NVMe
+#        controller, configfs gadgets and NVMe; the LIO target, iblock and
+#        the UAS function f_tcm (UNMAP), which the L4T kernel lacks: built
+#        as modules for it from kernel.org sources of its series with the
+#        storage gadgets' f_tcm patches, against the BSP's kernel headers
 #      - kernel DTB: the variant's, USB port usb2-0 peripheral (no role
 #        switch)
 #  * splits the blobs (l4tboot --split) and keeps what all variants share
@@ -41,7 +44,7 @@ umask 022
 # unpacked BSP cached in /workspace/orin-gadget).
 #
 # usage: orin-storage-gadget.build.sh <output tar> <L4T BSP tar.bz2>
-# env:   ORIN_VARIANTS="NX16:0000 ...", ORIN_CMDLINE
+# env:   ORIN_VARIANTS="NX16:0000 ...", ORIN_CMDLINE, TCM_VERSION, TCM_SHA256
 
 #- debug
   trap 'exit $?' EXIT
@@ -63,7 +66,16 @@ umask 022
   # the gadget's modules (and what they depend on), in load order;
   # spi-tegra210-quad: the QSPI flash (MTD, mtdblock, SPI-NOR are built in),
   # exported as mtdblock0 (64 MiB: BCT, boot chains A/B, UEFI variables)
-  MODULES="tegra-xudc usb_f_mass_storage usb_f_acm libcomposite nvme pcie-tegra194 phy-tegra194-p2u phy-tegra-xusb spi-tegra210-quad"
+  # target_core_iblock, usb_f_tcm: ours (TCM_VERSION, below), the UAS
+  # function with UNMAP; usb_f_mass_storage stays for ums.uas=0
+  MODULES="tegra-xudc usb_f_mass_storage usb_f_acm libcomposite target_core_iblock usb_f_tcm nvme pcie-tegra194 phy-tegra194-p2u phy-tegra-xusb spi-tegra210-quad"
+  # the L4T kernel's series (6.8.12-*-tegra: Ubuntu's noble kernel on
+  # 6.8.12): LIO and f_tcm from that kernel.org release
+  TCM_VERSION="${TCM_VERSION:-6.8.12}"
+  TCM_SHA256="${TCM_SHA256:-19b31956d229b5b9ca5671fa1c74320179682a3d8d00fc86794114b21da86039}"
+  TCM_URL="https://cdn.kernel.org/pub/linux/kernel/v${TCM_VERSION%%.*}.x/linux-$TCM_VERSION.tar.xz"
+  # the storage gadgets' f_tcm patches (UNMAP, at most 256 KiB per command)
+  KPATCHES="$GSRC/kernel.patches"
   # usb2-0: the port to the BMC (Turing Pi 2), the devkit's Type-C one
   USB_PORT=/bus@0/padctl@3520000/ports/usb2-0
 
@@ -72,8 +84,8 @@ umask 022
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends \
     binutils bzip2 lbzip2 cpio cpp device-tree-compiler file gcc kmod libc6-dev \
-    libxml2-utils lz4 openssh-client openssl python3 python3-yaml python-is-python3 \
-    uuid-runtime xmlstarlet xxd zstd > /dev/null
+    libxml2-utils lz4 make openssh-client openssl patch python3 python3-yaml python-is-python3 \
+    uuid-runtime wget ca-certificates xmlstarlet xxd xz-utils zstd > /dev/null
   [ -e /etc/lsb-release ] || echo DISTRIB_RELEASE=24.04 > /etc/lsb-release
 
 #- BSP: unpacked once per tarball
@@ -105,12 +117,65 @@ umask 022
   done
   file "$BB" | grep -q 'ELF 64-bit.*aarch64.*statically linked' || { echo "E: $BB: $(file -b "$BB")" >&2; exit 1; }
 
+#- LIO target (target_core_mod), iblock, f_tcm (usb_f_tcm) for the L4T
+#  kernel: not in it, built as external modules against the BSP's kernel
+#  headers (its .config and Module.symvers: the kernel's ABI, modversions;
+#  no randstruct) from the kernel.org release of its series, with the
+#  storage gadgets' f_tcm patches; not signed (signatures are checked but
+#  not enforced: the kernel is tainted, nothing else)
+  DL=/workspace/dl
+  mkdir -p "$DL"
+  TARBALL="$DL/linux-$TCM_VERSION.tar.xz"
+  if ! echo "$TCM_SHA256  $TARBALL" | sha256sum -c - > /dev/null 2>&1; then
+    wget -q -O "$TARBALL.part" "$TCM_URL"
+    mv "$TARBALL.part" "$TARBALL"
+    echo "$TCM_SHA256  $TARBALL" | sha256sum -c -
+  fi
+  # the headers tree with host tools for this machine
+  case "$(uname -m)" in
+    aarch64 ) HTREE='linux-headers-*-ubuntu*_aarch64' ;;
+    * )       HTREE='linux-headers-*-linux_x86_64'; export CROSS_COMPILE=aarch64-linux-gnu-
+              apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu > /dev/null ;;
+  esac
+  mkdir -p "$TMP/kh" "$TMP/tcm"
+  tar -C "$TMP/kh" -I lbzip2 -xf "$L4T/kernel/kernel_headers.tbz2" --wildcards "$HTREE/*"
+  KH="$(ls -d "$TMP"/kh/linux-headers-*/3rdparty/canonical/linux-noble)"
+  [ -f "$KH/Module.symvers" ] && [ -f "$KH/.config" ] || { echo "E: no kernel headers tree in $L4T/kernel/kernel_headers.tbz2" >&2; exit 1; }
+  tar -C "$TMP/tcm" --strip-components=1 -xJf "$TARBALL" \
+    --wildcards "linux-$TCM_VERSION/drivers/target/target_core_*" \
+    "linux-$TCM_VERSION/drivers/usb/gadget/configfs.h" \
+    "linux-$TCM_VERSION/drivers/usb/gadget/function/f_tcm.c" \
+    "linux-$TCM_VERSION/drivers/usb/gadget/function/tcm.h" \
+    "linux-$TCM_VERSION/drivers/usb/gadget/function/u_tcm.h"
+  for p in "$KPATCHES"/*.patch; do
+    [ -f "$p" ] || continue
+    patch -s -p1 -d "$TMP/tcm" < "$p"
+  done
+  # drivers/target/Makefile: target_core_mod, target_core_iblock
+  cat > "$TMP/tcm/Kbuild" << 'EOF2'
+obj-m := target_core_mod.o target_core_iblock.o usb_f_tcm.o
+target_core_mod-y := $(patsubst %,drivers/target/target_core_%.o,configfs device fabric_configfs \
+  fabric_lib hba pr alua tmr tpg transport sbc spc ua rd stat xcopy)
+target_core_iblock-y := drivers/target/target_core_iblock.o
+usb_f_tcm-y := drivers/usb/gadget/function/f_tcm.o
+ccflags-y := -I$(src)/drivers/target -I$(src)/drivers/usb/gadget
+EOF2
+  make -s -C "$KH" ARCH=arm64 M="$TMP/tcm" -j"$(nproc)" modules
+  for m in target_core_mod target_core_iblock usb_f_tcm; do
+    modinfo -F vermagic "$TMP/tcm/$m.ko"
+  done
+
 #- initramfs: busybox, the L4T modules, the RK1 gadget's /init and friends
   R="$TMP/initramfs"
   mkdir -p "$R/bin" "$R/dev" "$R/proc" "$R/sys" "$R/tmp" "$R/root" "$R/etc" "$R/lib/modules" "$TMP/sup"
   tar -C "$TMP/sup" -I lbzip2 -xf "$L4T/kernel/kernel_supplements.tbz2" lib/modules
   KVER="$(ls "$TMP/sup/lib/modules")"
   M="$TMP/sup/lib/modules/$KVER"
+  # ours (LIO, f_tcm) next to them
+  mkdir -p "$M/extra"
+  cp "$TMP/tcm"/*.ko "$M/extra/"
+  depmod -b "$TMP/sup" "$KVER"
+  modinfo -F vermagic "$M/extra/usb_f_tcm.ko" | grep -q "^$KVER " || { echo "E: usb_f_tcm.ko is not for $KVER" >&2; exit 1; }
   : > "$TMP/order"
   for m in $MODULES; do
     grep -q "/$m.ko" "$M/modules.builtin" && continue
