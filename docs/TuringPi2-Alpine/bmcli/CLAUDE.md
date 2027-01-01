@@ -483,6 +483,28 @@ the table in `API.md`. Unknown values are left out, never 0 (as bmcd).
   The CM4 bootloader prints timestamps in seconds since power-on, the RK1 has
   a root shell on its console: both prove whether a node was power cycled.
 
+## Storage gadgets over UAS (01/2027, branch tpi2-gadget-uas)
+
+Details and numbers: `docs/TuringPi2-Alpine/Storage-Gadget.md`, "UAS and
+UNMAP". For work on the gadgets or `ops:msd`:
+
+- Gadget config string `ACM+UAS;luns=N;...`: one interface, N LUNs (they
+  come one after another); `ACM+MSD;...` is the `f_mass_storage` fallback
+  (`ums.uas=0`). bmcli takes the disk count from `luns=` and re-counts on
+  every poll of `wait_disks` (the RK1's maskrom device can linger at the
+  first poll: it counted as 1 disk and msd returned after LUN0).
+- No `wwn/vpd_unit_serial` on a LUN = no VPD pages = no UNMAP on the BMC
+  (writesame_16). vendor_id/product_id: write with a newline.
+- `f_tcm` needs our patches (UNMAP data direction; 256 KiB per command:
+  CM4 `dwc2` hangs on a 512 KiB READ and the BMC takes the LUN offline).
+- Safe UNMAP test: discard only sectors outside partitions (GPT gaps) and
+  watch the node disk's discard counter, or a RAM disk LUN added at run time
+  (`echo "0 0 N" > /sys/class/scsi_host/hostX/scan`; the uas host's
+  proc_name reads "(null)").
+- Mock: `mockctl uas 1` makes the gadgets UAS (RK1: LUN1 100 ms after
+  LUN0).
+- CM5 over UAS: not tested on hardware yet.
+
 ## Observed, not explained
 
 - FIXED (local kernel patch): kernel BUG, switch driver vs. GPIO (6.18.63).
