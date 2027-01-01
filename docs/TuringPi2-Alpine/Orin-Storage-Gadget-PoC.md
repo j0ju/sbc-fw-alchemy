@@ -233,6 +233,29 @@ needed.
 
 Its GPT is only at the end (the BCT is at sector 0, no primary GPT), so the
 BMC kernel makes no partition devices: partitions by offset from the backup
-GPT (60 entries), or the whole image. Writing works in principle
-(mtdblock rewrites each erase block; not safe against power loss); not
-tried yet.
+GPT (60 entries), or the whole image.
+
+### Writing the QSPI from the BMC (tested, 01/2027)
+
+A full rewrite of the QSPI was done by hand on the Orin NX 16GB:
+
+1. `bmcli node msd N`, then the whole `/dev/nodeN/mtdblock0` saved on the
+   BMC with `dd` (the backup, 64 MiB).
+2. On the gadget's serial console (the node's UART or ACM): the MTD erased
+   with mtd-utils (`/dev/mtd0`).
+3. Power cycle: the Orin's console showed no boot at all any more (the boot
+   ROM finds no BCT in the QSPI). RCM still works, it is in the boot ROM:
+   an erased or broken QSPI can always be recovered this way.
+4. `bmcli node msd N` again; the exported disk read back on the BMC as all
+   `0xFF`: erased.
+5. The backup written back from the BMC with `dd` to
+   `/dev/nodeN/mtdblock0`, `bs=128k`: a multiple of the erase size that
+   `/proc/mtd` on the module reports (4 KiB), so each write covers whole
+   erase blocks and mtdblock does not read-modify-write a block per
+   sector.
+
+Writing to `mtdblock0` without erasing first works too (mtdblock erases
+and rewrites each block it touches), but it is not safe against power loss:
+a block erased and not yet written back is lost. Erasing first, checking
+for `0xFF`, then writing, makes a failure visible; keep the backup until
+the module has booted from the new contents.
