@@ -30,7 +30,11 @@ umask 022
 # Both chips run the same kernel8.img and initramfs; a file per chip (user,
 # 12/2026), each carries only its chip's firmware and DTBs.
 #
-# usage: cm4-mass-storage-gadget64.build.sh OUT [2711|2712]   (default 2711)
+# usage: cm4-mass-storage-gadget64.build.sh OUT [2711|2712 [KERNEL8]]
+#   2711 (default) or 2712: the chip; KERNEL8: the gadget kernel
+#   (rpi-msg64-kernel.build.sh: usbboot's config + the UAS function f_tcm,
+#   everything built in, no modules), else usbboot's kernel8.img and its
+#   modules (f_mass_storage only, no UNMAP)
 #
 # Turing Pi 2 quirk, in cmdline.txt:
 #  * pcie_aspm=off: node 3 has the ASM1061 SATA controller on its PCIe lane;
@@ -51,6 +55,7 @@ umask 022
   OUT="$1"
   # the chip (the boot ROM's USB product id), served as <chip>/<file>
   CHIP="${2:-2711}"
+  KERNEL8="${3:-}"
   SRC="$(cd "${0%/*}" && pwd)"
   INIT="$SRC/${0##*/}.d/init"
   USBBOOT_REF=2a2d584a5d9c292ce9f82add97a7af4a561574d3
@@ -64,6 +69,8 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
   # modules of the mass-storage-gadget64 kernel that are not built in,
   # in load order (each after its dependencies)
   MODULES="dwc2 libcomposite u_serial usb_f_acm usb_f_mass_storage libata libahci ahci"
+  # our kernel (KERNEL8) has them built in
+  [ -z "$KERNEL8" ] || MODULES=
   # boot files from boot.img (FAT): for both chips, then per chip;
   # CM5: the bootloader picks the DTB by the board (cm5io for CM5 and CM5
   # Lite; the cm4io ones only by device_tree=); on a BCM2712 D0 it applies
@@ -111,6 +118,10 @@ mass-storage-gadget64/boot.img:e68d4614a0cbdb8404670e350b2ab261f4233dfba5e05e6d7
     mcopy -n -i "$FAT" "::$f" "$P/$f"
   done
   mv "$P/rootfs.cpio.zst" rootfs.cpio.zst
+  if [ -n "$KERNEL8" ]; then
+    gzip -t "$KERNEL8"
+    cp "$KERNEL8" "$P/kernel8.img"
+  fi
 
 #- modules out of the gadget's rootfs
   mkdir rootfs

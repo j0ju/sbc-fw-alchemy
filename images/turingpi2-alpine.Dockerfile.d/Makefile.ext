@@ -76,9 +76,24 @@ input/artifacts/turingpi2-alpine-l4tboot.tar.zst: \
 	$(E) BUILD $@
 	$(Q) ./bin/img-mangler --name turingpi2-build-l4tboot -w /workspace -v sbc-turingpi2-buildroot:/workspace -e HOME=/workspace sh $(SHOPT) /src/$< $@
 
-# CM4 msd, a slim storage gadget from usbboot's mass-storage-gadget64,
-# Turing Pi 2 quirks: a bootfiles.bin for "rpiboot -d DIR" (DIR/bootfiles.bin),
-# not in the rootfs (output/turingpi2-alpine.mmc-data.seed.tar.zst)
+# the kernel of the CM4/CM5 storage gadgets: raspberrypi/linux with usbboot's
+# config + the UAS function (f_tcm) and the LIO target, no modules
+# runs in img-mangler, sources and build cached in the turingpi2-buildroot volume
+input/turingpi2-alpine.CM.storage-gadget.kernel8.img: \
+  images/turingpi2-alpine.Dockerfile.d/rpi-msg64-kernel.build.sh \
+  images/turingpi2-alpine.Dockerfile.d/rpi-msg64-kernel.build.sh.d/kernel.config \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/kernel.patches/*.patch) \
+  .deps/img-mangler.built \
+  .deps/turingpi2-buildroot.volume \
+  #
+	$(E) BUILD $@
+	$(Q) mkdir -p input
+	$(Q) ./bin/img-mangler -w /workspace --init --name turingpi2-build-rpi-msg64-kernel -e HOME=/workspace -v $(NAME_PFX)$(NAME)-turingpi2-buildroot:/workspace sh $(SHOPT) /src/$< /src/$@ || { rm -f $@; exit 1; }
+
+# CM4 msd, a slim storage gadget from usbboot's mass-storage-gadget64 (its
+# firmware and DTBs, our kernel: UAS), Turing Pi 2 quirks: a bootfiles.bin
+# for "rpiboot -d DIR" (DIR/bootfiles.bin), not in the rootfs
+# (output/turingpi2-alpine.mmc-data.seed.tar.zst)
 # runs in the base image of turingpi2-alpine for its static busybox (armv7)
 input/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh \
@@ -86,11 +101,12 @@ input/turingpi2-alpine.CM4.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/inittab \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/profile \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/autologin \
+  input/turingpi2-alpine.CM.storage-gadget.kernel8.img \
   .deps/armv7-alpine-3.24.built \
   #
 	$(E) BUILD $@
 	$(Q) mkdir -p input
-	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@
+	$(Q) ./bin/img-mangler --name turingpi2-build-cm4-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@ 2711 /src/input/turingpi2-alpine.CM.storage-gadget.kernel8.img
 
 # CM5 msd, the same storage gadget for the BCM2712 (on the BMC:
 # /mmc/CM5/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar.zst): its firmware and DTBs, the same kernel and initramfs
@@ -100,11 +116,12 @@ input/turingpi2-alpine.CM5.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/inittab \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/profile \
   images/turingpi2-alpine.Dockerfile.d/cm4-mass-storage-gadget64.build.sh.d/autologin \
+  input/turingpi2-alpine.CM.storage-gadget.kernel8.img \
   .deps/armv7-alpine-3.24.built \
   #
 	$(E) BUILD $@
 	$(Q) mkdir -p input
-	$(Q) ./bin/img-mangler --name turingpi2-build-cm5-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@ 2712
+	$(Q) ./bin/img-mangler --name turingpi2-build-cm5-msg64 --image $(NAME_PFX)$(NAME):armv7-alpine-3.24 sh $(SHOPT) /src/$< $@ 2712 /src/input/turingpi2-alpine.CM.storage-gadget.kernel8.img
 
 # RK1 msd, the storage gadget for bmcli node msd and node inventory (on the
 # BMC: /mmc/RK1/storage-gadget.usbboot.bin, output/turingpi2-alpine.mmc-data.seed.tar.zst): a loader for "rkdeveloptool db", U-Boot + a minimal
@@ -116,6 +133,7 @@ input/turingpi2-alpine.RK1.mass-storage-gadget64.bin: \
   images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/*) \
   $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/u-boot.patches/*.patch) \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/kernel.patches/*.patch) \
   .deps/img-mangler.built \
   .deps/turingpi2-buildroot.volume \
   #
@@ -140,6 +158,7 @@ input/turingpi2-alpine.ORIN.storage-gadget.tar: \
   images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/inittab \
   images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/profile \
   images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/autologin \
+  $(wildcard images/turingpi2-alpine.Dockerfile.d/rk1-mass-storage-gadget64.build.sh.d/kernel.patches/*.patch) \
   $(TURINGPI2_ORIN_BSP) \
   .deps/img-mangler.built \
   .deps/turingpi2-buildroot.volume \
