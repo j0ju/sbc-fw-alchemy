@@ -1,4 +1,4 @@
-# Node storage gadgets: CM4 and RK1 disks on the BMC
+# Node storage gadgets: CM4, CM5, RK1 and Jetson Orin disks on the BMC
 
 `bmcli node msd N` boots node N from the BMC over USB into a small Linux
 that runs from RAM and exports every disk of the node as USB mass storage.
@@ -10,44 +10,52 @@ The BMC sees them as `/dev/sdX`, linked as the node names them:
 ```
 
 Nothing is written to the node, its installed OS does not matter. Done on
-branch `bmcli` (12/2026), replacing bmcd's `tpi` msd. Both gadgets also feed
+branch `bmcli` (12/2026), replacing bmcd's `tpi` msd. The gadgets also feed
 `bmcli node inventory` (model, RAM, serial, disks).
+
+Modules: CM4 and CM5 (rpiboot, one gadget built per chip), RK1 (maskrom),
+Jetson Orin NX/Nano (RCM, `l4tboot`; the RK1 gadget's `/init` on NVIDIA's
+L4T kernel). Older Jetsons (Nano, TX2 NX, Xavier NX) are refused.
 
 ## Supported modules
 
-| | CM4 (BCM2711) | RK1 (RK3588) |
-|---|---|---|
-| USB boot mode | rpiboot (`0a5c:2711`) | maskrom (`2207:350b`) |
-| loaded by | `rpiboot -d DIR` (`-p <port>` on v2.5) | `rkdeveloptool db` |
-| file on the BMC | `/mmc/CM4/storage-gadget.usbboot.bin` (~11.7 MB) | `/mmc/RK1/storage-gadget.usbboot.bin` (~11 MB) |
-| build | `make input/turingpi2-alpine.CM4.mass-storage-gadget64.bin` | `make input/turingpi2-alpine.RK1.mass-storage-gadget64.bin` |
-| build script | `cm4-mass-storage-gadget64.build.sh` (+ `.d/`) | `rk1-mass-storage-gadget64.build.sh` (+ `.d/`) |
-| what is in it | usbboot's `mass-storage-gadget64` kernel, firmware, DTB, `dwc2` overlay (`dr_mode=peripheral`); initramfs: static busybox, `/init`, 8 modules | mainline U-Boot (rkbin DDR init, TF-A) + FIT with an own minimal 6.18 kernel (no modules), `rk3588-turing-rk1` DTB with USB0 as peripheral, busybox initramfs, `/init` |
-| gadget USB id | `0a5c:0104` | `1d6b:0104` |
-| `msd N` (v2.4/v2.5) | ~19-20 s (eMMC + SATA) | ~14-16 s (eMMC, NVMe) |
-| fallback if the file is missing | legacy VideoCore msd firmware (eMMC only, `0a5c:0001`) | Rockchip usbplug loader + `rockusb` (eMMC only) |
+| | CM4 (BCM2711) | CM5 (BCM2712) | RK1 (RK3588) | Orin NX/Nano (Tegra234) |
+|---|---|---|---|---|
+| USB boot mode | rpiboot (`0a5c:2711`) | rpiboot (`0a5c:2712`) | maskrom (`2207:350b`) | RCM (`0955:7323` NX 16GB, `7423` NX 8GB, `7523` Nano 8GB, `7623` Nano 4GB) |
+| loaded by | `rpiboot -d DIR` (`-p <port>` on v2.5) | the same | `rkdeveloptool db` | `l4tboot -C DIR` (`-p <port>`), bmcli driver `tegrarcm` |
+| file on the BMC | `/mmc/CM4/storage-gadget.usbboot.bin` (~11.7 MB) | `/mmc/CM5/storage-gadget.usbboot.bin` (~9.5 MB) | `/mmc/RK1/storage-gadget.usbboot.bin` (~11 MB) | dirs `/mmc/ORIN/storage-gadget.common/` + `storage-gadget.<variant>.usbboot/` (`NX16`, `NX8`, `NANO8`, `NANO4`; 129 MB: 61 MB shared + 16 MB per variant) |
+| build | `make input/turingpi2-alpine.CM4.mass-storage-gadget64.bin` | `make input/turingpi2-alpine.CM5.mass-storage-gadget64.bin` | `make input/turingpi2-alpine.RK1.mass-storage-gadget64.bin` | `make input/turingpi2-alpine.ORIN.storage-gadget.tar` (needs the L4T BSP in `input/`, ~10 min) |
+| build script | `cm4-mass-storage-gadget64.build.sh` (+ `.d/`) | the same, chip `2712` | `rk1-mass-storage-gadget64.build.sh` (+ `.d/`) | `orin-storage-gadget.build.sh` |
+| what is in it | usbboot's `mass-storage-gadget64` kernel, firmware, DTB, `dwc2` overlay (`dr_mode=peripheral`); initramfs: static busybox, `/init`, 8 modules | the CM4's kernel and initramfs, usbboot's 2712 bootloader files, the CM5 DTBs, `overlays/bcm2712d0.dtbo` | mainline U-Boot (rkbin DDR init, TF-A) + FIT with an own minimal 6.18 kernel (no modules), `rk3588-turing-rk1` DTB with USB0 as peripheral, busybox initramfs, `/init` | NVIDIA's RCM blob (MB1/MB2, firmware, UEFI) as parts + blob list; `kernel.bootimg`: L4T 6.8 `Image`, the RK1 `/init`, L4T modules (xudc, configfs gadget, NVMe, PCIe, QSPI); DTB with usb2-0 as peripheral |
+| gadget USB id | `0a5c:0104` | `0a5c:0104` | `1d6b:0104` | `1d6b:0104` (told from the RK1 by `soc=`) |
+| disks | eMMC/SD, SATA (node 3), USB | as the CM4 (tested without storage only) | eMMC, NVMe, SATA (node 3), USB | NVMe, the QSPI boot flash (`mtdblock0`, bus `mtd`) |
+| `msd N` (v2.4/v2.5) | ~19-20 s (eMMC + SATA) | ~30 s (CM5 Lite without storage, v2.4) | ~14-16 s (eMMC, NVMe) | ~25 s (NVMe; l4tboot ~5 s, then ~20 s to the disk; v2.5) |
+| fallback if the file is missing | legacy VideoCore msd firmware (eMMC only, `0a5c:0001`) | none, `msd` fails | Rockchip usbplug loader + `rockusb` (eMMC only) | none, the node is switched off |
+| tested on | CM4 (v2.4, v2.5) | CM5 Lite (v2.4) | RK1 (v2.4, v2.5) | Orin NX 16GB (v2.5) |
 
-CM5 (BCM2712, rpiboot `0a5c:2712`, 12/2026): the CM4 gadget built for the
-BCM2712, a file of its own: `/mmc/CM5/storage-gadget.usbboot.bin`
-(~9.5 MB, `BMCLI_CM5_MSG64`), `make input/turingpi2-alpine.CM5.mass-storage-gadget64.bin`
-(the same build script, chip `2712`): the same kernel and initramfs, usbboot's
-2712 bootloader files, the CM5 DTBs and `overlays/bcm2712d0.dtbo` (a D0
-stepping stops silently after loading `boot.img` without it). No legacy
-fallback: without the file `msd` fails. Tested with a CM5 Lite without
-storage on a v2.4 board: the gadget is up ~16 s after rpiboot (`/init`
-waits `ums.wait` for a disk that never comes), `msd` ~30 s; inventory type
-`CM5` (also for a CM5 Lite, the model line names it).
+CM5 (12/2026): a D0 stepping stops silently after loading `boot.img`
+without `overlays/bcm2712d0.dtbo`. Without storage the gadget is up ~16 s
+after rpiboot (`/init` waits `ums.wait` for a disk that never comes);
+inventory type `CM5` (also for a CM5 Lite, the model line names it).
 
-Both gadgets have the same interface, the `/init` of the RK1 one is derived
-from the CM4's:
+Orin (12/2026): the module is not fused, so the RCM images carry no
+per-device data, one set per variant (by the RCM USB id). Every failure
+(no gadget dir, `l4tboot` fails, no disk, an unsupported Jetson) switches
+the node off: a failed RCM boot falls back to booting the module's own OS
+from its QSPI. The ORIN (and CM5) files are not copied to NAND, msd of an
+Orin needs the SD/MMC system. Details: `Orin-Storage-Gadget-PoC.md`.
+
+The gadgets have the same interface; CM4 and CM5 share one `/init`, the
+RK1's is derived from it, the Orin uses the RK1's:
 
 - every whole disk of the node (eMMC/SD, NVMe, SATA on node 3, USB disks on
   the node, eg. node 4's board USB 3 ports) as one LUN, read-write; the
   node's device name in the SCSI inquiry string, the bus (`mmc`, `sata`,
-  `nvme`, `usb`, `mtd`: an MTD flash as `mtdblock`, the Jetson Orin's
-  QSPI) in its revision,
+  `nvme`, `usb`, `mtd`: an MTD flash as `mtdblock`, the Orin's QSPI) in
+  its revision,
 - the USB configuration string carries the inventory:
-  `ACM+MSD;rev=;mem=;model=` (CM4) resp. `ACM+MSD;soc=;mem=;model=` (RK1),
+  `ACM+MSD;rev=;mem=;mac=;model=` (CM4, CM5) resp.
+  `ACM+MSD;soc=;mem=;mac=;model=` (RK1, Orin: `soc=tegra234`),
   the USB serial is the module's serial,
 - an ACM serial console (ttyGS0 on the node, a shell) and a shell on the
   node's UART,
@@ -57,7 +65,8 @@ from the CM4's:
 
 How a node gets there (bmcli): node off, its USB routed to the BMC (v2.4: USB
 mux, one node at a time; v2.5: the node's port on the hub, several at once),
-boot pin `nodeN-rpiboot` set, power on, load the gadget, release the boot pin,
+boot pin `nodeN-rpiboot` set, power on, load the gadget (rpiboot,
+rkdeveloptool or l4tboot, by the boot USB id), release the boot pin,
 wait for as many disks as the gadget has storage interfaces. The mdev hook
 `/etc/mdev.d/node-storage` links them to `/dev/nodeN/` (v2.5: node from the
 hub port, v2.4: from `/run/bmcli/msd`). Details: `bmcli/README.md`.
@@ -66,16 +75,17 @@ hub port, v2.4: from `/run/bmcli/msd`). Details: `bmcli/README.md`.
 
 What was there before: bmcd used Rockchip's usbplug for the RK1 and the
 VideoCore msd firmware (or usbboot's full `mass-storage-gadget64`) for the
-CM4. An RK1 PoC with U-Boot `ums` was also measured
+CM4; CM5 and Orin had no msd. An RK1 PoC with U-Boot `ums` was also measured
 (`RK1-Storage-Gadget-PoC.md`).
 
 - **All disks, not only eMMC.** usbplug, the VideoCore msd firmware and
   U-Boot `ums` export the eMMC (or one device type); the Linux gadgets export
   eMMC, NVMe, SATA and USB disks of the node at the same boot, each as its
-  own LUN.
+  own LUN (on the Orin also its QSPI boot flash).
 - **Faster where it counts.** RK1 eMMC read 38 MB/s vs. 17 MB/s with U-Boot
   ums, the USB 2.0 limit. CM4: 20 s instead of 25 s with usbboot's own
-  gadget (30 MB), with SATA, which the legacy firmware cannot.
+  gadget (30 MB), with SATA, which the legacy firmware cannot. Orin NVMe
+  37.7 MB/s.
 - **Read-only per LUN** (`ums.ro=1`, `lun.N/ro`), in the gadget itself.
 - **Disks named as the node names them** (`/dev/nodeN/nvme0n1`), so scripts
   do not depend on the BMC's `sdX` order.
@@ -95,7 +105,9 @@ CM4. An RK1 PoC with U-Boot `ums` was also measured
 
 Costs: the gadgets are not in the rootfs (they are in the mmc-data partition of
 `output/turingpi2-alpine.img`, else unpack `output/turingpi2-alpine.mmc-data.seed.tar.zst` into `/mmc`), and boot takes longer than the eMMC-only loaders (RK1 U-Boot
-ums 7.5 s, CM4 legacy msd 15 s).
+ums 7.5 s, CM4 legacy msd 15 s). The Orin gadget carries NVIDIA's firmware
+(L4T license) and is the largest part of the seed (~130 MB as tar); it is
+built from the BSP in `input/`.
 
 ## Requirements
 
@@ -108,15 +120,19 @@ ums 7.5 s, CM4 legacy msd 15 s).
   as fallback): `build_rpiboot.sh`, `100_install_rpiboot.sh`.
 - `rkdeveloptool` and the RK3588 usbplug loader (fallback, inventory):
   `build_rkdevelop.sh`, `100_install_rkdevloptool.sh`.
+- `l4tboot` (own code, streams NVIDIA's RCM protocol, for the Orin):
+  `build_l4tboot.sh`, `100_install_l4tboot.sh`.
 - bmcli (`lua5.4`, `libgpiod` tools) for routing, boot pin, power, waits:
   `150_bmcli_install_pkgs.sh`, `350_bmcli_add_files.sh`.
 - mdev hook `/etc/mdev.d/node-storage` with the rule
   `sd[a-z][0-9]* root:disk 660 */etc/mdev.d/node-storage` in `/etc/mdev.conf`
   (installed by `350_bmcli_add_files.sh`).
-- The gadget files `<type>/storage-gadget.usbboot.bin` (type RK1, CM4, CM5) in
-  `/mmc/`, else in `/opt/bmcli/lib/`; all three in
+- The gadget files `<type>/storage-gadget.usbboot.bin` (type RK1, CM4, CM5)
+  and the dirs `ORIN/storage-gadget.*` in `/mmc/`, else in
+  `/opt/bmcli/lib/`; all four in
   `make output/turingpi2-alpine.mmc-data.seed.tar.zst` (`BMCLI_CM4_MSG64`,
-  `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET` override the paths). Each type has
+  `BMCLI_CM5_MSG64`, `BMCLI_RK1_GADGET`, `BMCLI_ORIN_GADGET` override the
+  paths). Each type has
   a directory for its USB boot images, next to its OS images (`/mmc/RK1/`,
   since 12/2026): `storage-gadget.usbboot.bin`, `netgrub.usbboot.bin` for
   `bmcli node boot netgrub` (RK1, CM4; see bmcli's README), for the RK1
@@ -130,7 +146,8 @@ ums 7.5 s, CM4 legacy msd 15 s).
 The gadgets bring their own kernel, the node's installed kernel is not used.
 What each needs:
 
-**CM4** (usbboot's `mass-storage-gadget64` kernel, 6.18 `-v8`, aarch64):
+**CM4, CM5** (usbboot's `mass-storage-gadget64` kernel, 6.18 `-v8`,
+aarch64; the same kernel and initramfs for both):
 
 - built in: `xhci-pci`, `usb-storage` (node 4's VL805 USB 3 ports),
   `CONFIG_COMPAT` (the initramfs busybox is armv7),
@@ -138,7 +155,9 @@ What each needs:
   usb_f_acm usb_f_mass_storage libata libahci ahci`,
 - `dtoverlay=dwc2,dr_mode=peripheral`, `boot_ramdisk=1` in `config.txt`,
 - `pcie_aspm=off` on the command line: node 3's ASM1061 SATA controller
-  panics the kernel in ~1 of 4 boots otherwise.
+  panics the kernel in ~1 of 4 boots otherwise,
+- CM5: the BCM2712 bootloader reads `config.txt` (`[pi5]`: node UART
+  uart0) and needs `overlays/bcm2712d0.dtbo` on a D0 stepping.
 
 **RK1** (own config, `rk1-mass-storage-gadget64.build.sh.d/kernel.config`
 on top of `allnoconfig`, no modules):
@@ -161,6 +180,18 @@ on top of `allnoconfig`, no modules):
 - `maxcpus=4` (A55 only: without cpufreq the A76 cores run at 24 MHz),
   `ums.ro=0`, set in U-Boot `CONFIG_BOOTARGS`.
 
+**Orin** (stock L4T 6.8.12-tegra `Image`, uncompressed: L4TLauncher
+starts it as an EFI application, `Image.gz` fails):
+
+- as modules, from the BSP's `kernel_supplements.tbz2`: `tegra-xudc`,
+  `libcomposite`, `usb_f_mass_storage`, `u_serial`, `usb_f_acm`,
+  `nvme-core`, `nvme`, `pcie-tegra194`, `phy-tegra194-p2u`,
+  `spi-tegra210-quad` (QSPI; MTD, mtdblock, SPI-NOR are built in),
+- the USB role switch set to `device` by `/init` (the xudc connects only
+  then, nothing on the Turing Pi 2 carrier sets it); DTB usb2-0
+  `mode = "peripheral"`,
+- `console=ttyTCU0,115200 ums.wait=20`.
+
 To use a node's own OS kernel as a gadget instead (Part 2 of
 `RK1-Storage-Gadget-PoC.md`): RK1 Armbian vendor 6.1 needs the
 `rk3588-dwc3-peripheral` overlay, Armbian current/mainline has `dr_mode =
@@ -172,7 +203,11 @@ To use a node's own OS kernel as a gadget instead (Part 2 of
   (`tpi advanced msd`): removed, never tested on hardware.
 - Discard/TRIM: `f_mass_storage` has no UNMAP; use `blkdiscard` on the
   gadget's shell.
-- Jetson Orin nodes (RCM boot, x86-only tools).
+- Older Jetsons (Nano `0955:7f21`, TX2 NX `7c18`, Xavier NX `7e19`):
+  not in JetPack 7 nor `l4tboot`, refused.
+- Fused (secure boot) Orin modules: the RCM images would need their keys.
+- A slim Orin gadget kernel of our own (the stock `Image` is 53 MB).
 
 See also: `RK1-Storage-Gadget-PoC.md` (measurements, build details),
+`Orin-Storage-Gadget-PoC.md` (RCM protocol, variants, QSPI),
 `bmcli/README.md` (msd, inventory), `TuringPi2-USB-Routing.md`.
