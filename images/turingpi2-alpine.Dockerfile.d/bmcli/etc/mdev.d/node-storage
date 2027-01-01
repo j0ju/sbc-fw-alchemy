@@ -38,7 +38,8 @@ umask 022
 #  0a5c:0104  CM4 after rpiboot with usbboot mass-storage-gadget64, each
 #             disk of the CM4 (mmcblk0, nvme0n1, sda, ...)
 #  1d6b:0104  RK1 after rkdeveloptool db of the RK1 storage gadget, each
-#             disk of the RK1
+#             disk of the RK1 (also the ORIN gadget); with the UAS function
+#             (uas driver) the disks are LUNs of one interface, the same
 : "${NODE_STORAGE_IDS:=2207:350b:mmcblk0 0a5c:0001:mmcblk0 0a5c:0104:* 1d6b:0104:*}"
 # the USB hub of the nodes on v2.5 (GL850G), node N on its port N
 : "${NODE_HUB_ID:=05e3:0608}"

@@ -657,8 +657,10 @@ end
 -- storage gadget (drv.named) has one mass storage interface (class 08) per
 -- disk, all there when it enumerates (its /init binds the UDC after setting
 -- up every LUN): with its interfaces there but none of class 08 it has no
--- disk (a CM4 without eMMC and nothing attached: only the ACM console); the
--- other loaders bring one disk
+-- disk (a CM4 without eMMC and nothing attached: only the ACM console); one
+-- with the UAS function (f_tcm: one interface, each disk a LUN of it) says
+-- how many in its configuration string ("ACM+UAS;luns=N;..."); the other
+-- loaders bring one disk
 function ops:expected_disks(drv, n)
   local base = self.p.usb_devices
   for _, d in ipairs(self:usb_candidates(n)) do
@@ -672,7 +674,9 @@ function ops:expected_disks(drv, n)
           if trim(self.hal.read(base .. "/" .. d .. "/" .. i .. "/bInterfaceClass")) == "08" then n = n + 1 end
         end
       end
-      return intfs > 0 and n or nil
+      if intfs == 0 then return nil end
+      local luns = tonumber(kv(self.hal.read(base .. "/" .. d .. "/configuration")).luns or "")
+      return luns or n
     end
   end
   return nil
@@ -680,13 +684,16 @@ end
 
 -- waits for the disks of drv: all it brings (expected_disks), else the
 -- first one, then until the list is unchanged for disk_settle_ms; a storage
--- gadget without disks: {} at once
+-- gadget without disks: {} at once. The count is taken on every poll, not
+-- once: right after the load the boot device (eg. the RK1's maskrom, a
+-- loader id: one disk) can still be there, the gadget's count comes with
+-- the gadget (UAS: its LUNs show up one after the other)
 function ops:wait_disks(drv, n)
   local u = self.p.usb
   local timeout = u.disk_timeout_ms
   local want
   local last = self:wait_for(timeout, u.poll_ms, function()
-    want = want or self:expected_disks(drv, n)
+    want = self:expected_disks(drv, n) or want
     local l = self:usbboot_disks(drv, n)
     if want == 0 then return l end
     if #l == 0 then return nil end

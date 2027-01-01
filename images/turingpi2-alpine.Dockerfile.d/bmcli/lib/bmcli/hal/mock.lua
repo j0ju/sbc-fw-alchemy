@@ -252,6 +252,11 @@ end
 
 local function usb_remove(w, n)
   unlink_disks(w, n)
+  if w.pending then
+    local keep = {}
+    for _, e in ipairs(w.pending) do if e.n ~= n then keep[#keep + 1] = e end end
+    w.pending = #keep > 0 and keep or nil
+  end
   local d = devdir(w, n)
   w.dirs[d] = nil
   w.files[d .. "/idVendor"] = nil
@@ -514,14 +519,22 @@ local function add_intf(w, n, i, class)
   w.files[d .. "/bInterfaceClass"] = class .. "\n"
 end
 
--- rev: the inquiry revision (storage gadgets: the bus)
+-- rev: the inquiry revision (storage gadgets: the bus); "mockctl.lua uas
+-- 1": a storage gadget with the UAS function (f_tcm) has one mass storage
+-- interface, each disk a LUN of it
 local function add_disk(w, n, vendor, model, sectors, lun, rev)
   lun = lun or 0
   local disk = disk_path(w, n, lun)
   w.realpaths = w.realpaths or {}
-  w.realpaths[disk] = string.format("%s/%s:1.%d/host%d/target%d:0:0/%d:0:0:0/block/%s", devdir(w, n),
-    devname(w, n), lun, lun, lun, lun, disk:match("[^/]+$"))
-  add_intf(w, n, lun, "08")
+  if w.uas and rev then
+    w.realpaths[disk] = string.format("%s/%s:1.0/host0/target0:0:0/0:0:0:%d/block/%s", devdir(w, n),
+      devname(w, n), lun, disk:match("[^/]+$"))
+    if lun == 0 then add_intf(w, n, 0, "08") end
+  else
+    w.realpaths[disk] = string.format("%s/%s:1.%d/host%d/target%d:0:0/%d:0:0:0/block/%s", devdir(w, n),
+      devname(w, n), lun, lun, lun, lun, disk:match("[^/]+$"))
+    add_intf(w, n, lun, "08")
+  end
   w.dirs[disk] = true
   w.dirs[disk .. "/device"] = true
   w.files[disk .. "/size"] = sectors .. "\n"
@@ -537,6 +550,14 @@ local function add_disk(w, n, vendor, model, sectors, lun, rev)
     w.links[link] = "/dev/" .. disk:match("[^/]+$")
     w.realpaths[link] = w.links[link]
   end
+end
+
+-- a storage gadget with the UAS function ("mockctl.lua uas 1"): one mass
+-- storage interface, the number of disks (LUNs) in its configuration string
+local function uas_config(w, n, luns)
+  if not w.uas then return end
+  local c = devdir(w, n) .. "/configuration"
+  w.files[c] = w.files[c]:gsub("^ACM%+MSD;", "ACM+UAS;luns=" .. luns .. ";")
 end
 
 -- the nodes whose USB boot device is a Rockusb one (maskrom, usbplug)
@@ -617,11 +638,17 @@ function hal.exec(argv)
         w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
         usb_strings(w, n, u.mod == "cm5" and "msg64cm5" or "msg64")
         add_intf(w, n, 2, "02") -- ACM, not a disk
+        local luns = 0
         if not (w.noemmc and w.noemmc[n]) then
           add_disk(w, n, "mmcblk0 ", "                ", 124735488, 0, "mmc ")
+          luns = luns + 1
         end
         -- a SATA disk on the node (the CM4 slot with the SATA controller)
-        if w.sata and w.sata[n] then add_disk(w, n, "sda     ", "                ", 976773168, 1, "sata") end
+        if w.sata and w.sata[n] then
+          add_disk(w, n, "sda     ", "                ", 976773168, 1, "sata")
+          luns = luns + 1
+        end
+        uas_config(w, n, luns)
       else
         w.files[devdir(w, n) .. "/idProduct"] = "0001\n"
         usb_strings(w, n, "msd")
@@ -666,6 +693,7 @@ function hal.exec(argv)
     add_disk(w, n, "nvme0n1 ", "                ", 1000215216, 0, "nvme")
     -- the QSPI flash (64 MiB), mtdblock0
     add_disk(w, n, "mtdblock", "0               ", 131072, 1, "mtd ")
+    uas_config(w, n, 2)
     save()
     return 0, "l4tboot: blob sent, booting\n"
   end
@@ -698,6 +726,17 @@ function hal.exec(argv)
       return 0, "Downloading bootloader succeeded.\n"
     end
     local a3 = tostring(argv[3])
+    if (a3:find("RK1%.mass%-storage%-gadget") or a3:find("rk1%-gadget") or a3:find("RK1/storage%-gadget"))
+      and w.uas then
+      -- the gadget with the UAS function, as measured (tp25, 01/2027): the
+      -- maskrom device is still there for a poll after db, then the
+      -- gadget comes with LUN 0, LUN 1 ~100 ms later (pending_tick)
+      u.gadget = true
+      w.pending = w.pending or {}
+      w.pending[#w.pending + 1] = { at = w.clock + 250, kind = "rk1uas", n = n }
+      save()
+      return 0, "Downloading bootloader succeeded.\n"
+    end
     if a3:find("RK1%.mass%-storage%-gadget") or a3:find("rk1%-gadget") or a3:find("RK1/storage%-gadget") then
       -- the RK1 storage gadget: Linux, its gadget names each disk in the
       -- vendor field; node 1 with "sata 1 1": an NVMe as well
@@ -706,11 +745,17 @@ function hal.exec(argv)
       w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
       usb_strings(w, n, "rk1gadget")
       add_intf(w, n, 2, "02") -- ACM, not a disk
+      local luns = 0
       if not (w.noemmc and w.noemmc[n]) then
         add_disk(w, n, "mmcblk0 ", "                ", 61071360, 0, "mmc ")
+        luns = luns + 1
       end
-      -- an older gadget: "msd" in the revision, no bus
-      if w.sata and w.sata[n] then add_disk(w, n, "nvme0n1 ", "                ", 3907029168, 1) end
+      -- an older gadget: "msd" in the revision, no bus (UAS: nvme)
+      if w.sata and w.sata[n] then
+        add_disk(w, n, "nvme0n1 ", "                ", 3907029168, 1, w.uas and "nvme" or nil)
+        luns = luns + 1
+      end
+      uas_config(w, n, luns)
       save()
       return 0, "Downloading bootloader succeeded.\n"
     end
@@ -859,10 +904,38 @@ function hal.gpio_set(line, value)
   return true
 end
 
+-- timed USB events (w.pending: at, kind, n): the RK1 UAS gadget
+-- enumerating after the maskrom device, its LUNs one after the other
+local function pending_tick(w)
+  local keep = {}
+  for _, e in ipairs(w.pending or {}) do
+    local n, u = e.n, w.usb[e.n]
+    if w.clock < e.at then
+      keep[#keep + 1] = e
+    elseif u and e.kind == "rk1uas" then
+      w.files[devdir(w, n) .. "/idVendor"] = "1d6b\n"
+      w.files[devdir(w, n) .. "/idProduct"] = "0104\n"
+      usb_strings(w, n, "rk1gadget")
+      add_intf(w, n, 2, "02") -- ACM, not a disk
+      local luns = (w.noemmc and w.noemmc[n]) and 0 or 1
+      if luns == 1 then add_disk(w, n, "mmcblk0 ", "                ", 61071360, 0, "mmc ") end
+      if w.sata and w.sata[n] then
+        luns = luns + 1
+        keep[#keep + 1] = { at = w.clock + 100, kind = "rk1uas_lun1", n = n }
+      end
+      uas_config(w, n, luns)
+    elseif u and e.kind == "rk1uas_lun1" then
+      add_disk(w, n, "nvme0n1 ", "                ", 3907029168, 1, "nvme")
+    end
+  end
+  w.pending = #keep > 0 and keep or nil
+end
+
 function hal.sleep_ms(ms)
   local w = load()
   w.clock = w.clock + (ms or 0)
   link_tick(w)
+  pending_tick(w)
   save()
 end
 
@@ -1107,6 +1180,14 @@ function hal.ctl_emmc(n, on)
   local w = load()
   w.noemmc = w.noemmc or {}
   w.noemmc[n] = not on or nil
+  save()
+end
+
+-- the storage gadgets with the UAS function (f_tcm): one mass storage
+-- interface, the disks as its LUNs, "ACM+UAS;luns=N;..." (from now on)
+function hal.ctl_uas(on)
+  local w = load()
+  w.uas = on or nil
   save()
 end
 

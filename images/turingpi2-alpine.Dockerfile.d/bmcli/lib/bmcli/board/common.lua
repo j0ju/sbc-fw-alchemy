@@ -156,11 +156,13 @@ local usb_common = {
   -- then waiting for the USB device, the disks
   settle_ms = 500, boot_hold_ms = 1000, enum_timeout_ms = 15000, disk_timeout_ms = 30000,
   poll_ms = 250,
-  -- disks: a storage gadget brings one mass storage interface per disk,
-  -- bmcli waits for that many; otherwise (unknown count) after the first
-  -- disk until the list is unchanged disk_settle_ms
+  -- disks: a storage gadget brings one mass storage interface per disk
+  -- (with UAS: one, the number of its LUNs in the configuration string,
+  -- luns=), bmcli waits for that many; otherwise (unknown count) after the
+  -- first disk until the list is unchanged disk_settle_ms
   disk_settle_ms = 1500,
-  -- usb-storage's scan delay (s), 0 while msd starts, then restored
+  -- usb-storage's scan delay (s), 0 while msd starts, then restored (uas,
+  -- the storage gadgets' UAS function, scans at once)
   delay_use = "/sys/module/usb_storage/parameters/delay_use",
   -- the mdev hook linking the disks as /dev/nodeN/<name>: msd waits up
   -- to link_timeout_ms for the links of the whole disks, if it is there

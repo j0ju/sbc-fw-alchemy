@@ -19,6 +19,9 @@
 --                            [kind=K] [up] [bond=MODE/HASH/LACP] [vlans=V]",
 --                            V: VIDs, P = PVID, U = egress untagged
 --   mockctl.lua net reset  - the switch as the image sets it up
+--   mockctl.lua uas 0|1    - storage gadgets with the UAS function: one
+--                            mass storage interface, the disks its LUNs,
+--                            "ACM+UAS;luns=N;..." (default 0)
 --   mockctl.lua mdev 0|1   - the mdev hook's /dev/nodeN/<name> links of
 --                            the disks added from now on (default 0)
 
@@ -77,8 +80,10 @@ elseif cmd == "net" then
   end
 elseif cmd == "mdev" then
   mock.ctl_mdev(arg[2] == "1")
+elseif cmd == "uas" then
+  mock.ctl_uas(arg[2] == "1")
 else
-  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module|emmc|tty|net|mdev ...\n")
+  io.stderr:write("usage: mockctl.lua reset|reboot|log|clear|set|get|line|undriven|sata|module|emmc|tty|net|mdev|uas ...\n")
   os.exit(1)
 end
 

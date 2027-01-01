@@ -1708,6 +1708,22 @@ node power off all'
     expect "node1 /dev/sdb  nvme0n1"
     expect "1d6b:0104  -                    nvme0n1"
     run 0 node msd stop 1
+    # the gadget with the UAS function (f_tcm): one mass storage interface,
+    # both disks its LUNs, their number in the configuration string: no
+    # disk_settle_ms either
+    mock uas 1
+    mock clear
+    BMCLI_RK1_GADGET="$tmp/RK1.mass-storage-gadget64.bin" run 0 -t -v node msd 1
+    expect "node1: msd /dev/sda mmcblk0 29.1 GiB, /dev/sdb nvme0n1"
+    t="$(sed -n 's/.* \([0-9]*\)ms$/\1/p' "$tmp/out" | head -1)"
+    if [ -n "$t" ] && [ "$t" -lt 1000 ]; then ok; else current="msd uas: no fixed waits"; fail "took ${t}ms: $(cat "$tmp/out")"; fi
+    run 0 node msd
+    expect "rockusb 1d6b:0104, 2 disks"
+    expect "config ACM+UAS;luns=2;soc=rk3588;mem=16063212"
+    run 0 node inventory 1
+    expect "DISK       nvme0n1  1863.0GiB nvme"
+    run 0 node msd stop 1
+    mock uas 0
     mock sata 1 0
     # BMCLI_RK1_GADGET="": the usbplug loader
     mock clear
